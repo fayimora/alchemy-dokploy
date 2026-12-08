@@ -1567,38 +1567,46 @@ const followRun = Effect.fn(function* <E, R>(
  * Dokploy takes the tar and uploads it on the server the Compose runs on
  * (`runVolumeBackup` in `utils/volume-backups/utils.ts:109-171`, Dokploy
  * v0.31.4), so the destination must be reachable from there; the panel's
- * connection test reads it from the panel. Dokploy gives no run id, so a
- * new run row counts as the run's only while no scheduled run could have
- * left it: the job disabled, or its schedule with no run in any time zone
- * from {@link ROW_DELAY} before the first read of the run rows until the
- * row showed, both as the row read right before the send shows them. The
- * window is {@link CLOCK_SKEW} wider at each end, on the assumption that
- * this machine's clock and the Dokploy server's are no further apart.
- * Dokploy answers the request once the run is over
- * (`routers/volume-backups.ts:309-339`), so after an answer the run rows
- * are read once, by one request never sent again: exactly one new row,
- * final, that counts as the run's is the run's. `done` succeeds and
- * `error`, as when the server cannot reach the destination, fails with
- * {@link VolumeBackupRunFailed}. An answer of `false` is a failure: with
- * no new row it fails so too, with no row, and with the run's row ended
- * `error`, as when Dokploy could not make the run's log file, with that
- * row; anything else then is unconfirmed. Nothing waits for a later run to
- * stand in for a missing row. The request can fail while the
- * run goes on, as when it outlasts the client's timeout; then the rows are
- * read until one new row is final ({@link followRun}), and only an
- * `error` row that can be tied to the run fails with
+ * connection test reads it from the panel. Dokploy answers the request
+ * once the run is over (`routers/volume-backups.ts:309-339`). Any answer
+ * but `false` comes after the run made its row, which Dokploy keeps while
+ * it is among the newest ten, so after it the run rows are read once, by
+ * one request never sent again, and exactly one new row, final, is the
+ * run's, whatever the schedule. `done` succeeds and `error`, as when the
+ * server cannot reach the destination, fails with
+ * {@link VolumeBackupRunFailed}; more than one new row is unconfirmed. An
+ * answer of `false` means the run failed before or while it made its row:
+ * with no new row it fails so too, with no row, and with one new `error`
+ * row that counts as the run's, as when Dokploy could not make the run's
+ * log file, with that row; anything else then is unconfirmed. Nothing
+ * waits for a later run to stand in for a missing row. The request can
+ * fail while the run goes on, as when it outlasts the client's timeout;
+ * then the rows are read until one new row is final ({@link followRun}),
+ * and only an `error` row that counts as the run's fails with
  * {@link VolumeBackupRunFailed}: a failed request never succeeds. Anything
- * else fails with {@link VolumeBackupRunUnconfirmed}. The whole action,
+ * else fails with {@link VolumeBackupRunUnconfirmed}.
+ *
+ * Dokploy gives no run id, so after an answer of `false` or a failed
+ * request a new run row counts as the run's only while no scheduled run
+ * could have left it: the job disabled, or its schedule with no run in any
+ * time zone from {@link ROW_DELAY} before the first read of the run rows
+ * until the answer to the read that showed the row arrived, both as the
+ * row read right before the send shows them. The window is
+ * {@link CLOCK_SKEW} wider at each end, on the assumption that this
+ * machine's clock and the Dokploy server's are no further apart. A manual
+ * run of an enabled job is so confirmed whenever Dokploy answers anything
+ * but `false`. The whole action,
  * checks and request included, ends within ten minutes: one still going
  * then fails with {@link VolumeBackupRunUnconfirmed} once the run was
  * sent, and with `RequestFailed` (reason `Timeout`) before. Never
  * retried.
  *
  * Without a run id, some cases are not told apart: the run's own row
- * removed from the dashboard while another manual run, or a scheduled run
- * that inserts its row later than {@link ROW_DELAY} after its tick, leaves
- * one, and a request that never reached Dokploy while someone runs the job
- * from the dashboard. For a certain result, run it while the volume backup
+ * removed from the dashboard while another manual run or a scheduled run
+ * leaves one; and after an answer of `false` or a request that never
+ * reached Dokploy, a scheduled run that inserts its row later than
+ * {@link ROW_DELAY} after its tick, or someone running the job from the
+ * dashboard. For a certain result, run it while the volume backup
  * is disabled and no one else runs it, or check its run history.
  *
  * @example
@@ -1681,21 +1689,35 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
     // read by one request: a retry would read later, when a scheduled run
     // may have left a row.
     const after = yield* Effect.result(fresh.pipe(Dokploy.Retry.none));
+    // When the answer to the read arrived, after anything sent again below
+    // the SDK: the end of the window a tick is looked for in.
     const seenAt = yield* Clock.currentTimeMillis;
     const rows = Result.isSuccess(after) ? after.success : undefined;
-    // Dokploy answers `false` when the run failed: before it made a row, or
-    // with an `error` row when it could not make the run's log file
-    // (`services/deployment.ts:598-618`).
-    const failed = sent.success === false;
-    if (failed && rows?.length === 0) {
-      return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
-    }
     const [run] = rows ?? [];
-    if (rows?.length !== 1 || run === undefined || scheduled(seenAt)) return yield* unconfirmed;
+    // Dokploy answers `false` only when the run threw before or while it
+    // made its row: with no row, or with an `error` row when it could not
+    // make the run's log file (`services/deployment.ts:598-618`). That row
+    // may be a scheduled run's.
+    if (sent.success === false) {
+      if (rows?.length === 0) {
+        return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
+      }
+      if (rows?.length !== 1 || run?.status !== "error" || scheduled(seenAt)) {
+        return yield* unconfirmed;
+      }
+      return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
+    }
+    // Any other answer comes after the run made its row, and Dokploy prunes
+    // only rows beyond its newest ten
+    // (`runVolumeBackup` in `utils/volume-backups/utils.ts:109-199`,
+    // `removeLastTenDeployments` in `services/deployment.ts:697-711`), so one new
+    // final row is this run's whatever the schedule. More than one is not
+    // told apart.
+    if (rows?.length !== 1 || run === undefined) return yield* unconfirmed;
     if (run.status === "error") {
       return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
     }
-    if (run.status !== "done" || failed) return yield* unconfirmed;
+    if (run.status !== "done") return yield* unconfirmed;
     return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies VolumeBackupRun;
   }
   // The request failed, and the run may go on. A row seen while a tick of

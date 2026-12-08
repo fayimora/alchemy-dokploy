@@ -2127,24 +2127,28 @@ describe("runVolumeBackup", () => {
     }),
   );
 
-  test.provider("never takes the row of a scheduled run that showed before the answer", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      const backup = yield* stack.deploy(declare({ schedule: "* * * * *" }));
-      once("volumeBackups.runManually", (_body, _url, real) => {
-        fake.blocked.add("dest1@dokploy");
-        const answer = real();
-        // The manual run's error row is removed from the dashboard, and a
-        // scheduled run that uploaded has left its row before the read.
-        fake.runs.set("vb1", [{ deploymentId: "scheduled", status: "done" }] as never);
-        return answer;
-      });
-      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
-        _tag: "Dokploy.VolumeBackupRunUnconfirmed",
-      });
-      expect(fake.uploads).toEqual([]);
-    }),
-  );
+  // An answer other than false comes after the run made its row, so one
+  // new row is the run's even while a tick runs every minute.
+  for (const [title, blocked, ended] of [
+    ["uploaded", false, { success: { deploymentId: "run-vb1-1" } }],
+    [
+      "failed",
+      true,
+      { failure: { _tag: "Dokploy.VolumeBackupRunFailed", deploymentId: "run-vb1-1" } },
+    ],
+  ] as const) {
+    test.provider(
+      `reports an answered run that ${title} on a schedule that runs every minute`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* stack.deploy(declare({ schedule: "* * * * *" }));
+          if (blocked) fake.blocked.add("dest1@dokploy");
+          expect(yield* advance(Effect.result(act(runVolumeBackup(backup))))).toMatchObject(ended);
+          expect(runs()).toBe(1);
+        }),
+    );
+  }
 
   test.provider("reads the run rows after an answer with one request, never retried", (stack) =>
     Effect.gen(function* () {
@@ -2171,18 +2175,18 @@ describe("runVolumeBackup", () => {
   );
 
   test.provider(
-    "takes the one row that shows after an answer when no tick could have left it",
+    "takes the one row that shows after an answer, though the run's own row was removed",
     (stack) =>
       Effect.gen(function* () {
         reset();
-        const backup = yield* stack.deploy(declare({ schedule: QUIET }));
+        const backup = yield* stack.deploy(declare({ schedule: "* * * * *" }));
         once("volumeBackups.runManually", (_body, _url, real) => {
           fake.blocked.add("dest1@dokploy");
           const answer = real();
           // The manual run's error row is removed from the dashboard, and
-          // another run's row shows in its place: one inserted more than
-          // five minutes after its tick, or a manual run from the dashboard.
-          // Dokploy gives no run id, so this is a documented limit.
+          // another run's row shows in its place: a scheduled run's, or a
+          // manual run's from the dashboard. Dokploy gives no run id, so
+          // this is a documented limit.
           fake.runs.set("vb1", [{ deploymentId: "another", status: "done" }] as never);
           return answer;
         });
