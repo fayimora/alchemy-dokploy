@@ -419,6 +419,38 @@ describe("A Compose's network modes and interpolated names", () => {
     );
   }
 
+  test.provider(
+    "deploys a mode naming the default network Dokploy adds to a service a domain routes",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        lacking(null);
+        network(SERVER);
+        const domains = { main: { service: "web", host: "web.example.invalid", port: 80 } };
+        const composeFile =
+          withMode(NAME).replace("  web:", "  worker:") +
+          [
+            "  web:",
+            "    image: traefik/whoami:v1.11",
+            "    networks: [front]",
+            "networks:",
+            "  front: {}",
+            `  default: { name: ${NAME} }`,
+            "",
+          ].join("\n");
+        yield* stack.deploy(declare({ composeFile, domains }));
+        expect(fake.writes()).toContain("compose.deploy");
+        yield* stack.destroy();
+        // Without the domain, no service joins the default network.
+        reset();
+        lacking(null);
+        network(SERVER);
+        const error = yield* deployFailure(stack.deploy(declare({ composeFile })));
+        expect(error).toMatchObject({ _tag: "Dokploy.NetworkOnOtherServer", networkName: NAME });
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+
   test.provider("refuses a mode while another service's mode is empty", (stack: ScratchStack) =>
     Effect.gen(function* () {
       reset();
@@ -747,7 +779,7 @@ describe("networkReferences", () => {
     Effect.gen(function* () {
       const names = (name: string) =>
         Effect.map(parseComposeFile(file(name)), (model) =>
-          networkReferences(model, isProject).map((reference) => reference.name),
+          networkReferences(model, isProject, []).map((reference) => reference.name),
         );
       // A dollar before neither a brace, a letter, `_` nor another dollar is itself.
       expect(yield* names("lan-$5")).toEqual(["lan-$5"]);
@@ -805,12 +837,39 @@ describe("networkReferences", () => {
       );
       // `api`'s networks interpolate, so the file shows no service joins
       // `interpolated` or `unused`, and `box`'s mode may name a network it makes.
-      expect(networkReferences(model, isProject)).toEqual([
+      expect(networkReferences(model, isProject, [])).toEqual([
         { name: "alchemy-test-named", written: "alchemy-test-named" },
         { name: "bykey", written: "bykey" },
         { name: "alchemy-test-legacy", written: "alchemy-test-legacy" },
         { name: "alchemy-test-${NETWORK}-x", written: "alchemy-test-$${NETWORK}-x" },
       ]);
+    }),
+  );
+
+  it.effect("counts the default network Dokploy adds to a service a domain routes", () =>
+    Effect.gen(function* () {
+      const model = yield* parseComposeFile(
+        [
+          "services:",
+          "  web:",
+          "    image: traefik/whoami:v1.11",
+          "    networks: [front]",
+          "  box:",
+          "    image: traefik/whoami:v1.11",
+          "    network_mode: alchemy-test-own",
+          "networks:",
+          "  front: {}",
+          "  default:",
+          "    name: alchemy-test-own",
+          "",
+        ].join("\n"),
+      );
+      const names = (routed: ReadonlyArray<string> | undefined) =>
+        networkReferences(model, isProject, routed).map((reference) => reference.name);
+      expect(names([])).toEqual(["alchemy-test-own"]);
+      expect(names(["web"])).toEqual([]);
+      // Routed services that are not known may join it too.
+      expect(names(undefined)).toEqual([]);
     }),
   );
 
@@ -837,7 +896,7 @@ describe("networkReferences", () => {
               "",
             ].join("\n"),
           ),
-          (model) => networkReferences(model, isProject).map((reference) => reference.name),
+          (model) => networkReferences(model, isProject, []).map((reference) => reference.name),
         );
       expect(yield* names([])).toEqual(["alchemy-test-default"]);
       expect(yield* names(["    networks: [lan]"])).toEqual(["alchemy-test-lan"]);
@@ -874,7 +933,7 @@ describe("networkReferences", () => {
               "",
             ].join("\n"),
           ),
-          (model) => networkReferences(model, isProject).map((reference) => reference.name),
+          (model) => networkReferences(model, isProject, []).map((reference) => reference.name),
         );
       expect(yield* names("alchemy-test-own")).toEqual(["alchemy-test-other"]);
       // While the name it makes interpolates, either mode may name it.
@@ -934,7 +993,7 @@ describe("networkReferences", () => {
             "",
           ].join("\n"),
         );
-        expect(networkReferences(model, isProject).map((reference) => reference.name)).toEqual(
+        expect(networkReferences(model, isProject, []).map((reference) => reference.name)).toEqual(
           expected,
         );
       }),
@@ -974,7 +1033,7 @@ describe("networkReferences", () => {
                 "",
               ].join("\n"),
             ),
-            (model) => networkReferences(model, isProject).map((reference) => reference.name),
+            (model) => networkReferences(model, isProject, []).map((reference) => reference.name),
           );
         const box = [
           "  box:",
@@ -1004,7 +1063,7 @@ describe("networkReferences", () => {
           ].join("\n"),
         );
       const names = (model: Parameters<typeof networkReferences>[0]) =>
-        networkReferences(model, isProject).map((reference) => reference.name);
+        networkReferences(model, isProject, []).map((reference) => reference.name);
       // No service joins a network, so the project makes none.
       expect(names(yield* parse([]))).toEqual([
         "alchemy-test_default",

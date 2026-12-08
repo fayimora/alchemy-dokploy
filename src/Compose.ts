@@ -2160,13 +2160,19 @@ export const ComposeProvider = () =>
       // The file joins networks on the Compose's own server only. Compose
       // names a network it makes after the project, `compose -p <appName>`:
       // the recorded one on an update, the generated base and Dokploy's
-      // six characters on a create.
+      // six characters on a create. Dokploy adds the project's default
+      // network to each service a domain routes, and the deploy leaves
+      // the Compose exactly the declared domains.
       const base = yield* appNameBase(id, instanceId);
       const isProject = (name: string) =>
         output === undefined ? matchesBase(name, base) : name === output.appName;
       yield* checkNetworkServers(
         `Compose ${fqn}`,
-        networkReferences(desired.model, isProject),
+        networkReferences(
+          desired.model,
+          isProject,
+          Object.values(desired.domains).map((domain) => domain.service),
+        ),
         news.serverId ?? null,
       );
       const owner = yield* currentOwner(fqn);

@@ -122,7 +122,7 @@ interface Joins {
 }
 
 /**
- * The networks a service joins. One with no `network_mode` and no
+ * The networks a service joins as the file writes it. One with no `network_mode` and no
  * networks, or an empty list or mapping of them, joins `default`
  * (`compose-go` `loader/normalize.go` `normalizeNetworks`), and one with
  * a mode joins none. An empty `network_mode: ""` is no mode. A literal
@@ -131,7 +131,7 @@ interface Joins {
  * depth that does, may change which networks the service joins, so they
  * are not all known, and a mode that interpolates shows none joined.
  */
-const serviceJoins = (service: Record<string, unknown>): Joins => {
+const fileJoins = (service: Record<string, unknown>): Joins => {
   const mode = "network_mode" in service ? literal(service.network_mode) : "";
   if (mode === undefined) return { keys: [], known: false };
   if (mode !== "") return { keys: [], known: true };
@@ -147,6 +147,22 @@ const serviceJoins = (service: Record<string, unknown>): Joins => {
     return { keys: keys.length === 0 ? ["default"] : keys, known: !interpolates(networks) };
   }
   return { keys: [], known: false };
+};
+
+/**
+ * The networks a service joins once Dokploy has written its domains into
+ * the file. To a service a domain routes, Dokploy adds `dokploy-network`
+ * and the project's `default` to a list or mapping of networks, or to none
+ * (`packages/server/src/utils/docker/domain.ts` `addDomainToCompose` and
+ * `addDokployNetworkToService`), even when the service names others.
+ */
+const serviceJoins = (service: Record<string, unknown>, routed: boolean): Joins => {
+  const joins = fileJoins(service);
+  const { networks } = service;
+  const listed =
+    networks === undefined || networks === null || Array.isArray(networks) || isRecord(networks);
+  if (!routed || !listed || joins.keys.includes("default")) return joins;
+  return { ...joins, keys: [...joins.keys, "default"] };
 };
 
 /** A network's name as the file writes it: `name`, else the legacy `external.name`. */
@@ -205,17 +221,26 @@ const madeNetworks = (
  * service's networks, no mode is checked: any of them may be the name of
  * a network the file makes. That holds for the name of an external one
  * too, modern or legacy, since its value is not known before the deploy.
+ *
+ * `routed` names the services the Compose's domains route, which also
+ * join `default` (see {@link serviceJoins}). While they are not known,
+ * `undefined`, no mode is checked either.
  */
 export const networkReferences = (
   model: ComposeModel,
   isProject: (name: string) => boolean,
+  routed: ReadonlyArray<string> | undefined,
 ): ReadonlyArray<NetworkReference> => {
   const document = Redacted.value(model.document);
-  const services = isRecord(document.services)
-    ? Object.values(document.services).filter(isRecord)
-    : [];
+  const entries = isRecord(document.services) ? Object.entries(document.services) : [];
+  const named = entries.filter((entry): entry is [string, Record<string, unknown>] =>
+    isRecord(entry[1]),
+  );
+  const services = named.map(([, service]) => service);
   const declared = isRecord(document.networks) ? document.networks : {};
-  const joins = services.map(serviceJoins);
+  const joins = named.map(([key, service]) =>
+    serviceJoins(service, routed?.includes(key) ?? false),
+  );
   const joined = new Set(joins.flatMap((join) => join.keys));
   const references = new Map<string, NetworkReference>();
   const add = (written: unknown) => {
@@ -229,7 +254,7 @@ export const networkReferences = (
     }
     add(writtenName(network) ?? key);
   }
-  if (joins.some((join) => !join.known)) return [...references.values()];
+  if (routed === undefined || joins.some((join) => !join.known)) return [...references.values()];
   const made = madeNetworks(joined, declared, isProject);
   if (made === undefined) return [...references.values()];
   for (const service of services) {
