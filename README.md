@@ -90,3 +90,7 @@ Each name links to its reference page. A resource marked "lookup" is made in the
 ## Contributing
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers the tools, the test instance, and the test suites.
+
+## License
+
+[Apache-2.0](LICENSE)
