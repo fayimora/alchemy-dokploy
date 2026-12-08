@@ -82,13 +82,16 @@ const CREATES = new Map<string, DatabaseApi.Engine>(
  * Run `effect`, recording each database it creates before the create's
  * answer reaches the provider, and its own service using its data volume
  * before its remove is sent, and count the requests it sends that upload
- * code or start a plain deploy. While a test keeps a ledger, its stack's
- * destroy runs inside this too: the ledger's cleanup removes a database's
- * volume only once that record shows its own service using it.
+ * code or start a plain deploy. `mutations` names each request sent that
+ * is not a read, by its procedure only, never with its body. While a test
+ * keeps a ledger, its stack's destroy runs inside this too: the ledger's
+ * cleanup removes a database's volume only once that record shows its own
+ * service using it.
  */
 export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const sent = { uploads: 0, deploys: 0 };
+    const mutations: Array<string> = [];
     // Reads made before a remove use the fetch outside this one.
     const context = yield* Effect.context<Dokploy.DokployOpContext>();
     const result = yield* effect.pipe(
@@ -107,6 +110,9 @@ export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
           );
           if (withheld !== undefined) return withheld;
         }
+        // Dokploy reads with GET and changes anything with POST.
+        const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+        if (method.toUpperCase() !== "GET") mutations.push(procedure);
         if (procedure === "application.dropDeployment") sent.uploads += 1;
         if (procedure === "application.deploy" || procedure === "application.redeploy") {
           sent.deploys += 1;
@@ -120,7 +126,7 @@ export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         return response;
       }),
     );
-    return { result, sent };
+    return { result, sent, mutations };
   });
 
 /**

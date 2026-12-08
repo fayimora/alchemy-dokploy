@@ -191,6 +191,8 @@ test.provider(
           sides: "service-on-server",
         });
         expect(refused.sent).toEqual({ uploads: 0, deploys: 0 });
+        // Nothing was changed in Dokploy: no env write, no create, no deploy.
+        expect(refused.mutations).toEqual([]);
         expect(JSON.parse(readFileSync(opened.path, "utf8")).databases).toHaveLength(2);
         expect((yield* DeploymentApi.all(api.applicationId)).length).toBe(rows);
         yield* waitFor(host, "postgres:true redis:true", REMOTE_TRAEFIK);
