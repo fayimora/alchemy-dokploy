@@ -28,4 +28,4 @@ The entry exports two items:
 
 ## `alchemy-dokploy/Contributions`
 
-This entry exists for the alchemy CLI. The CLI finds the entry through `alchemy.contributes` in `package.json`.
+This entry exists for the alchemy CLI. The CLI finds the entry through `alchemy.contributes` in `package.json`. The entry registers the Dokploy auth provider, so `alchemy profile edit --add Dokploy` can store a URL and an API key.

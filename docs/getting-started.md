@@ -33,14 +33,44 @@ The command prints a version number.
 
 ## 2. Set the credentials
 
-Export the URL of the instance and the API key.
+Save the URL of the instance and the API key in an Alchemy profile.
+
+```sh
+pnpm exec alchemy profile edit --add Dokploy
+```
+
+The CLI asks for two values:
+
+- The URL of the instance. Give its origin, such as `https://dokploy.example.com`. It has no path, so leave out `/api`.
+- The API key.
+
+The CLI saves both in the `default` profile, in `~/.alchemy/profiles/default/dokploy.json`. The file holds the API key in plain text and only your user can read it. Every `alchemy` command uses the `default` profile unless you pass `--profile <name>` or set `ALCHEMY_PROFILE`.
+
+Check that the profile has Dokploy:
+
+```sh
+pnpm exec alchemy profile list
+```
+
+The command prints `default: Dokploy (stored)`.
+
+### Use environment variables instead
+
+In CI, or anywhere without a profile, export the credentials.
 
 ```sh
 export DOKPLOY_URL="https://dokploy.example.com"
 export DOKPLOY_API_KEY="..."
 ```
 
-`DOKPLOY_URL` is the origin of the instance. It has no path, so leave out `/api`.
+When both variables are set, Alchemy uses them and ignores the profile. That includes variables from a `.env` file or a mise config. If a deploy reaches the wrong instance, check for a leftover `DOKPLOY_URL` first.
+
+To fill a profile from a script, name the `stored` method and pass the fields. `env:` reads a value from an environment variable.
+
+```sh
+pnpm exec alchemy profile edit --no-input --add Dokploy --method stored \
+  --set url=https://dokploy.example.com --set apiKey=env:DOKPLOY_API_KEY
+```
 
 ## 3. Declare the stack
 

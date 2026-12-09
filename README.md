@@ -23,12 +23,13 @@ You need a Dokploy instance, an API key of its owner or an admin, Node.js 24 or 
    pnpm add alchemy-dokploy alchemy@2.0.0-beta.87 effect @effect/platform-node
    ```
 
-2. Set the credentials. `DOKPLOY_URL` is the origin of the instance, without `/api`.
+2. Save the credentials in an Alchemy profile. The CLI asks for the URL of the instance, without `/api`, and the API key.
 
    ```sh
-   export DOKPLOY_URL="https://dokploy.example.com"
-   export DOKPLOY_API_KEY="..."
+   pnpm exec alchemy profile edit --add Dokploy
    ```
+
+   In CI, set `DOKPLOY_URL` and `DOKPLOY_API_KEY` instead. See [Set the credentials](docs/getting-started.md#2-set-the-credentials).
 
 3. Create `alchemy.run.ts` in the `hello` folder.
 

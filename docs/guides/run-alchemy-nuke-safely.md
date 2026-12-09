@@ -7,12 +7,12 @@ Nuke is not scoped to one stack. It lists every resource that any Alchemy stack 
 ## Before you start
 
 - Use an owner's or an admin's API key. With another key, nuke fails with `ReferenceInventoryIncomplete` and deletes no database.
-- Check which instance `DOKPLOY_URL` names.
+- Check which instance the credentials reach. That is `DOKPLOY_URL` when it is set, and otherwise the URL in the selected Alchemy profile.
 - Run nuke in a folder with a stack file whose providers include `Dokploy.providers()`.
 
 ## Run nuke
 
-1. Set `DOKPLOY_NUKE_ORIGIN` to the origin of `DOKPLOY_URL`. Without it, the scans fail with `NukeOriginMismatch`.
+1. Set `DOKPLOY_NUKE_ORIGIN` to the origin of that instance. Without it, the scans fail with `NukeOriginMismatch`.
 
    ```sh
    export DOKPLOY_NUKE_ORIGIN="https://dokploy.example.com"
