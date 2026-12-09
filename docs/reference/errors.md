@@ -41,9 +41,9 @@ Dokploy checks some fields before it writes. Each of these errors means that Dok
 | Error | Cause |
 |---|---|
 | `InvalidCredentials` | `DOKPLOY_URL` or `DOKPLOY_API_KEY` is missing or unusable. The error names the variable and the rule that it breaks, never the value. |
-| `TargetMismatch` | The credentials reach another Dokploy instance or organization than the one that a resource's state records. The error names the part that differs. Point `DOKPLOY_URL` and `DOKPLOY_API_KEY` back at the original target. |
+| `TargetMismatch` | The credentials reach another Dokploy instance or organization than the one that a resource's state records. The error names the part that differs. Use the credentials of the original target, from the selected profile or from `DOKPLOY_URL` and `DOKPLOY_API_KEY`. |
 | `UntestedDokployVersion` | The instance runs a release that the provider was not tested against, so the provider refuses to write. Set `DOKPLOY_ALLOW_UNTESTED_VERSION=1` to write anyway. |
-| `NukeOriginMismatch` | `DOKPLOY_NUKE_ORIGIN` is not set, or names another origin than `DOKPLOY_URL`. |
+| `NukeOriginMismatch` | `DOKPLOY_NUKE_ORIGIN` is not set, or names another origin than the credentials reach. The `origin` field and the message give the origin they reach. |
 
 ## Gone objects
 

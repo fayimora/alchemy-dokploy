@@ -14,7 +14,7 @@ import { InvalidCredentials, parseInstanceUrl } from "./InstanceUrl.ts";
  * target that matches it.
  */
 export interface TargetStamp {
-  /** Canonical origin of `DOKPLOY_URL`, for example `https://dokploy.example.com`. */
+  /** Canonical origin of the instance URL, for example `https://dokploy.example.com`. */
   readonly origin: string;
   /** The organization the API key belongs to (`user.get`). */
   readonly organizationId: string;
@@ -34,11 +34,11 @@ export class TargetMismatch extends Data.TaggedError("Dokploy.TargetMismatch")<{
 }> {
   override get message() {
     const what = {
-      origin: "a different DOKPLOY_URL origin",
+      origin: "a different instance URL",
       organizationId: "a different organization",
       instanceId: "a different Dokploy instance",
     }[this.part];
-    return `The state of this resource was written for another Dokploy target: the credentials reach ${what}. Point DOKPLOY_URL and DOKPLOY_API_KEY back at the original target.`;
+    return `The state of this resource was written for another Dokploy target: the credentials reach ${what}. Use the credentials of the original target. Alchemy takes them from DOKPLOY_URL and DOKPLOY_API_KEY when both are set, and from the selected profile otherwise.`;
   }
 }
 
