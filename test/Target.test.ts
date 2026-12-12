@@ -24,11 +24,11 @@ describe("compareTargets", () => {
   });
 
   it.each([
-    ["origin", { origin: "https://other.test" }],
-    ["organizationId", { organizationId: "org-2" }],
-    ["instanceId", { instanceId: "instance-2" }],
-    ["instanceId", { instanceId: undefined }],
-  ] as const)("names %s when it differs", (part, change) => {
+    ["origin", "when changed", { origin: "https://other.test" }],
+    ["organizationId", "when changed", { organizationId: "org-2" }],
+    ["instanceId", "when changed", { instanceId: "instance-2" }],
+    ["instanceId", "when missing", { instanceId: undefined }],
+  ] as const)("names %s %s", (part, _, change) => {
     expect(compareTargets(stamp, { ...stamp, ...change })).toBe(part);
   });
 });

@@ -1197,22 +1197,6 @@ describe("Postgres on a remote server", () => {
     30_000,
   );
 
-  test.provider("counts a deploy only while the node still runs the server after it", (stack) =>
-    Effect.gen(function* () {
-      const server = fresh();
-      yield* stack.deploy(declare());
-      once("postgres.deploy", (_body, _url, real) => {
-        const answer = real();
-        server.nodes = ["node-other"];
-        return answer;
-      });
-      const error = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
-      expect(error).toMatchObject({ reason: "node-changed" });
-      expect((yield* recorded(stack))!.attr.rolloutPending).toBe(true);
-      server.nodes = [NODE];
-    }),
-  );
-
   test.provider(
     "destroys on the server once its service is shown gone there, keeping the volume",
     (stack) =>
@@ -1291,6 +1275,7 @@ describe("Postgres on a remote server", () => {
       });
       expect(error.message).toContain("was sent and verified");
       expect(error.message).not.toContain("Nothing was written");
+      expect((yield* recorded(stack))!.attr.rolloutPending).toBe(true);
       server.nodes = [NODE];
     }),
   );

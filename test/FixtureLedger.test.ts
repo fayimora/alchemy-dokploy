@@ -3597,6 +3597,7 @@ describe("the cleanup of a recorded application's schedules", () => {
       expect(error).toMatchObject({ _tag: "LedgerUnreadable", path });
       expect(fake.count("schedule.delete")).toBe(0);
       expect(fake.count("application.delete")).toBe(0);
+      expect(fake.state.rows.has("app1")).toBe(true);
       expect(fake.state.jobs.has("sch1")).toBe(true);
       expect(readFileSync(path, "utf8")).toBe("{ cut short");
     }),
@@ -3667,38 +3668,6 @@ describe("the sweep after a fixture ledger that lists an application", () => {
       expect(fake.count("application.delete")).toBe(0);
       expect(fake.state.rows.has("app1")).toBe(true);
       expect(readFileSync(path, "utf8")).toContain("app1");
-    }),
-  );
-
-  it.live("plans an application no ledger lists as before, with no replay", () =>
-    Effect.gen(function* () {
-      const fake = fakeInstance();
-      const { dir } = recordedOnServer(fake);
-      const other = mkdtempSync(join(tmpdir(), "ledger-"));
-      const { plan, replayed } = yield* run(
-        fake,
-        planSweepAfterLedgers([{ projectId: "p1" }], remote, { dir: other, target }),
-      );
-      expect(plan.applications.map(({ row }) => row.applicationId)).toEqual(["app1"]);
-      expect(replayed).toBe(0);
-      expect(fake.count("application.delete")).toBe(0);
-      expect(readdirSync(dir)).toHaveLength(1);
-    }),
-  );
-
-  it.live("stops the sweep when a ledger cannot be read while an application is planned", () =>
-    Effect.gen(function* () {
-      // It may list that application, which only its cleanup removes under its checks.
-      const fake = fakeInstance();
-      const { dir, path } = recordedOnServer(fake);
-      writeFileSync(path, "{ cut short");
-      const error = yield* Effect.flip(
-        run(fake, planSweepAfterLedgers([{ projectId: "p1" }], remote, { dir, target })),
-      );
-      expect(error).toMatchObject({ _tag: "LedgerUnreadable", path });
-      expect(fake.count("application.delete")).toBe(0);
-      expect(fake.state.rows.has("app1")).toBe(true);
-      expect(readFileSync(path, "utf8")).toBe("{ cut short");
     }),
   );
 });

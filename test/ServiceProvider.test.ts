@@ -1008,6 +1008,7 @@ describe("a Service on a remote server", () => {
         fake.remote.up = false;
         const found: any = (yield* drift(Drift.detect, stack)).resources.Api;
         expect(found.attr.drift).toEqual(["unverified"]);
+        fake.remote.up = true;
       }),
   );
 
@@ -1391,6 +1392,7 @@ describe("a Service on a remote server", () => {
       expect(error._tag).not.toBe(undefined);
       expect((yield* recorded(stack))?.attr?.proof).toBeUndefined();
       expect(fake.uploads).toHaveLength(1);
+      fake.remote.up = true;
     }),
   );
 
@@ -1428,6 +1430,7 @@ describe("a Service on a remote server", () => {
         serverId: SERVER,
       });
       expect(fake.rows.has("app1")).toBe(false);
+      fake.remote.up = true;
     }),
   );
 
@@ -1693,6 +1696,7 @@ describe("a Service on a remote server", () => {
       });
       expect(writesSince(before)).toEqual([]);
       expect(placedOn(count)).not.toContain(`${SERVER}/new-manager`);
+      setNodes(NODE);
     }),
   );
 

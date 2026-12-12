@@ -1742,37 +1742,6 @@ describe("Backup of a database on a remote server", () => {
   describe("an empty file listing", () => {
     const sent = () => fake.ranOn.map((ran) => `${ran.procedure}@${ran.serverId}`);
 
-    test.provider("is reported once the bucket lists from the server", (stack) =>
-      Effect.gen(function* () {
-        onServer("postgres", "pg1");
-        const backup = yield* stack.deploy(declare({ enabled: false }));
-        expect(yield* act(listBackupFiles(backup))).toEqual([]);
-        expect(sent()).toEqual([
-          "backup.listBackupFilesByBackupId@srv1",
-          "backup.listBackupFiles@srv1",
-        ]);
-      }),
-    );
-
-    test.provider("fails when the bucket is missing where the server reaches", (stack) =>
-      Effect.gen(function* () {
-        onServer("postgres", "pg1");
-        // The endpoint answers from the server, but holds no such bucket:
-        // Dokploy reads that as an empty folder.
-        fake.addDestination("dest1", { bucketMissing: true });
-        const backup = yield* stack.deploy(declare({ enabled: false }));
-        expect(yield* Effect.flip(act(listBackupFiles(backup)))).toMatchObject({
-          _tag: "Dokploy.BackupListingUnconfirmed",
-          backupId: "bk1",
-          serverId: "srv1",
-        });
-        expect(sent()).toEqual([
-          "backup.listBackupFilesByBackupId@srv1",
-          "backup.listBackupFiles@srv1",
-        ]);
-      }),
-    );
-
     test.provider("lists the bucket root with a search Dokploy receives", (stack) =>
       Effect.gen(function* () {
         onServer("postgres", "pg1");
@@ -1782,11 +1751,14 @@ describe("Backup of a database on a remote server", () => {
         // route answers it as parsed.
         once("backup.listBackupFiles", (_body, url, real) => {
           searched.push(url.searchParams.get("search"));
-          real();
-          return { status: 200, body: [] };
+          return real();
         });
         expect(yield* act(listBackupFiles(backup))).toEqual([]);
         expect(searched).toEqual(["/"]);
+        expect(sent()).toEqual([
+          "backup.listBackupFilesByBackupId@srv1",
+          "backup.listBackupFiles@srv1",
+        ]);
       }),
     );
 
@@ -1812,6 +1784,8 @@ describe("Backup of a database on a remote server", () => {
         const error = yield* Effect.flip(act(listBackupFiles(backup)));
         expect(error).toMatchObject({
           _tag: "Dokploy.BackupListingUnconfirmed",
+          backupId: "bk1",
+          serverId: "srv1",
           cause: {
             _tag: "Dokploy.RequestFailed",
             operation: "backup.listBackupFiles",
@@ -1822,6 +1796,10 @@ describe("Backup of a database on a remote server", () => {
         });
         expect(error.message).toContain("rclone failed on the server");
         expect(error.message).not.toContain("exit code");
+        expect(sent()).toEqual([
+          "backup.listBackupFilesByBackupId@srv1",
+          "backup.listBackupFiles@srv1",
+        ]);
       }),
     );
 

@@ -1128,14 +1128,14 @@ describe("InstanceMaintenancePolicy drift and destroy", () => {
 });
 
 describe("InstanceMaintenancePolicy props", () => {
-  for (const [field, value] of [
+  for (const [field, value, label = JSON.stringify(value).slice(0, 20)] of [
     ["buildsConcurrency", 0],
     ["buildsConcurrency", 101],
     ["buildsConcurrency", 1.5],
     ["buildsConcurrency", "2"],
     ["buildsConcurrency", null],
-    ["buildsConcurrency", Number.NaN],
-    ["buildsConcurrency", Number.POSITIVE_INFINITY],
+    ["buildsConcurrency", Number.NaN, "NaN"],
+    ["buildsConcurrency", Number.POSITIVE_INFINITY, "positive infinity"],
     ["enableDockerCleanup", null],
     ["enableDockerCleanup", 0],
     ["enableDockerCleanup", "true"],
@@ -1159,7 +1159,7 @@ describe("InstanceMaintenancePolicy props", () => {
     ["acknowledgeNoSshBuilds", false],
     ["serverId", "server-1"],
   ] as const) {
-    test.provider(`refuses ${field} ${JSON.stringify(value).slice(0, 20)} before any request`, () =>
+    test.provider(`refuses ${field} ${label} before any request`, () =>
       Effect.gen(function* () {
         fake.reset();
         const stack = yield* claimed;

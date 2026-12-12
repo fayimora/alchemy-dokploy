@@ -482,14 +482,15 @@ describe("databaseRollout", () => {
   );
 
   it.effect.each([
-    ["stopped", { replicas: 0 }],
-    ["replicas", { replicas: undefined }],
-    ["replicas", { replicas: 2 }],
+    ["a stopped service", "stopped", { replicas: 0 }],
+    ["a service with no replica count", "replicas", { replicas: undefined }],
+    ["a service with multiple replicas", "replicas", { replicas: 2 }],
     [
+      "a service with start-first updates",
       "update-order",
       { settings: { ...service(3).settings, updateConfig: { Order: "start-first" } } },
     ],
-  ] as const)("refuses a %s service before sending anything", ([reason, change]) =>
+  ] as const)("refuses %s before sending anything", ([, reason, change]) =>
     Effect.gen(function* () {
       const { reads, send, sends } = scripted(() => ({ service: service(3, change) }));
       expect(failureOf(yield* run(reads, send))).toMatchObject({

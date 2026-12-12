@@ -915,7 +915,7 @@ describe("Postgres adoption", () => {
   test.provider("adopts by id with only the marker, and keeps the database on destroy", (stack) =>
     Effect.gen(function* () {
       fake.reset();
-      const row = seed();
+      const row = seed({ args: [] });
       const forceUpdate = serviceOf(row).Spec.TaskTemplate.ForceUpdate;
       const db = yield* stack.deploy(adopting());
       const marker = workloadMarker(ownerOf(stack), "adopted", "pgx");

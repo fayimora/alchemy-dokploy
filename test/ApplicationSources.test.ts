@@ -45,12 +45,28 @@ describe("source props", () => {
   );
 
   it.effect.each([
-    ["source.credentials.registryUrl", { ...credentials, registryUrl: "registry.invalid" }],
-    ["source.credentials.registryUrl", { ...credentials, registryUrl: "https://127.0.0.1:30081" }],
+    [
+      "source.credentials.registryUrl (different host)",
+      { ...credentials, registryUrl: "registry.invalid" },
+      "source.credentials.registryUrl",
+    ],
+    [
+      "source.credentials.registryUrl (includes scheme)",
+      { ...credentials, registryUrl: "https://127.0.0.1:30081" },
+      "source.credentials.registryUrl",
+    ],
     ["source.credentials.username", { ...credentials, username: "" }],
-    ["source.credentials.password", { ...credentials, password: CANARY }],
-    ["source.credentials.password", { ...credentials, password: Redacted.make("") }],
-  ] as const)("refuses %s of pull credentials, quoting no value", ([field, value]) =>
+    [
+      "source.credentials.password (plain text)",
+      { ...credentials, password: CANARY },
+      "source.credentials.password",
+    ],
+    [
+      "source.credentials.password (empty redacted value)",
+      { ...credentials, password: Redacted.make("") },
+      "source.credentials.password",
+    ],
+  ] as const)("refuses %s of pull credentials, quoting no value", ([title, value, field = title]) =>
     Effect.gen(function* () {
       const error = yield* refusedSource({ type: "docker", image: IMAGE, credentials: value });
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });

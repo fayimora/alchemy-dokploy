@@ -53,28 +53,29 @@ describe("checkProps", () => {
     ["source.type", { source: { type: "zip", image: "x" } as never }],
     ["source.image", { source: { type: "docker", image: "two words" } as const }],
     ["name", { name: " " }],
-    ["command", { command: ["echo hello"] }],
-    ["command", { command: [""] }],
-    ["replicas", { replicas: 0 }],
-    ["replicas", { replicas: 1.5 }],
+    ["command (word with spaces)", { command: ["echo hello"] }, "command"],
+    ["command (empty word)", { command: [""] }, "command"],
+    ["replicas (zero)", { replicas: 0 }, "replicas"],
+    ["replicas (fractional)", { replicas: 1.5 }, "replicas"],
     ["env.A", { env: { A: "${{project.SECRET}}" } }],
     ["env.B", { env: { B: Redacted.make("x ${{environment.KEY}}") } }],
     ["resources.memoryLimitBytes", { resources: { memoryLimitBytes: 1.5 } }],
     ["resources.cpuLimit", { resources: { cpuLimit: 1e-10 } }],
-    ["ports", { ports: [{ published: 0, target: 80 }] }],
-    ["ports", { ports: [{ published: 30080, target: 70000 }] }],
+    ["ports (zero published port)", { ports: [{ published: 0, target: 80 }] }, "ports"],
+    ["ports (target port out of range)", { ports: [{ published: 30080, target: 70000 }] }, "ports"],
     [
-      "ports",
+      "ports (duplicate published port)",
       {
         ports: [
           { published: 30080, target: 80 },
           { published: 30080, target: 81, protocol: "tcp" as const },
         ],
       },
+      "ports",
     ],
     ["rollout.settle", { rollout: { settle: "6 minutes" as const } }],
     ["rollout.timeout", { rollout: { timeout: 0 } }],
-  ] as const)("refuses an invalid %s", ([field, change]) =>
+  ] as const)("refuses an invalid %s", ([title, change, field = title]) =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(checkProps({ ...props, ...change }));
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
@@ -123,17 +124,21 @@ describe("checkProps", () => {
 
   const git = { type: "git", url: "https://github.com/a/b.git", branch: "main" } as const;
   it.effect.each([
-    ["source.url", { ...git, url: "http://github.com/a/b.git" }],
-    ["source.url", { ...git, url: "https://user:token@github.com/a/b.git" }],
-    ["source.url", { ...git, url: "git@github.com:a/b.git" }],
+    ["source.url (plain HTTP)", { ...git, url: "http://github.com/a/b.git" }, "source.url"],
+    [
+      "source.url (embedded credentials)",
+      { ...git, url: "https://user:token@github.com/a/b.git" },
+      "source.url",
+    ],
+    ["source.url (SCP-style SSH)", { ...git, url: "git@github.com:a/b.git" }, "source.url"],
     ["source.branch", { ...git, branch: "main; rm -rf /" }],
-    ["source.buildPath", { ...git, buildPath: "../etc" }],
-    ["source.buildPath", { ...git, buildPath: "-x" }],
+    ["source.buildPath (parent traversal)", { ...git, buildPath: "../etc" }, "source.buildPath"],
+    ["source.buildPath (leading dash)", { ...git, buildPath: "-x" }, "source.buildPath"],
     ["source.build.type", { ...git, build: { type: "buildpacks" } }],
     ["source.build.dockerfile", { ...git, build: { type: "dockerfile", dockerfile: "a/../b" } }],
     ["source.build.target", { ...git, build: { type: "dockerfile", target: "-x" } }],
     ["source.build.version", { ...git, build: { type: "railpack", version: "1 2" } }],
-  ] as const)("refuses an invalid %s", ([field, source]) =>
+  ] as const)("refuses an invalid %s", ([title, source, field = title]) =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(checkProps({ ...props, source: source as never }));
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
@@ -193,11 +198,31 @@ describe("checkProps", () => {
 
   it.effect.each([
     ["healthCheck", { healthCheck: "CMD true" as never }],
-    ["healthCheck.test", { healthCheck: { test: ["CMD"] as never } }],
-    ["healthCheck.test", { healthCheck: { test: ["cmd", "true"] as never } }],
-    ["healthCheck.test", { healthCheck: { test: ["CMD-SHELL", "a", "b"] as never } }],
-    ["healthCheck.test", { healthCheck: { test: ["NONE", "x"] as never } }],
-    ["healthCheck.test", { healthCheck: { test: ["true"] as never } }],
+    [
+      "healthCheck.test (CMD without a command)",
+      { healthCheck: { test: ["CMD"] as never } },
+      "healthCheck.test",
+    ],
+    [
+      "healthCheck.test (lowercase mode)",
+      { healthCheck: { test: ["cmd", "true"] as never } },
+      "healthCheck.test",
+    ],
+    [
+      "healthCheck.test (CMD-SHELL with extra arguments)",
+      { healthCheck: { test: ["CMD-SHELL", "a", "b"] as never } },
+      "healthCheck.test",
+    ],
+    [
+      "healthCheck.test (NONE with an argument)",
+      { healthCheck: { test: ["NONE", "x"] as never } },
+      "healthCheck.test",
+    ],
+    [
+      "healthCheck.test (missing mode)",
+      { healthCheck: { test: ["true"] as never } },
+      "healthCheck.test",
+    ],
     ["healthCheck.interval", { healthCheck: { test: ["NONE"], interval: -1 } }],
     ["healthCheck.retries", { healthCheck: { test: ["NONE"], retries: 1.5 } }],
     ["restartPolicy.condition", { restartPolicy: { condition: "always" as never } }],
@@ -244,7 +269,7 @@ describe("checkProps", () => {
         placement: { platforms: [{ architecture: "arm64", os: "linux", variant: "v8" }] } as never,
       },
     ],
-  ] as const)("refuses an invalid Swarm setting %s", ([field, change]) =>
+  ] as const)("refuses an invalid Swarm setting %s", ([title, change, field = title]) =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(checkProps({ ...props, ...change }));
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
@@ -349,25 +374,31 @@ describe("checkSupported", () => {
 
   it.effect.each([
     ["sourceType", { sourceType: "gitlab" }],
-    ["modeSwarm", { modeSwarm: "global" }],
-    ["modeSwarm", { modeSwarm: "other" }],
+    ["modeSwarm (global)", { modeSwarm: "global" }, "modeSwarm"],
+    ["modeSwarm (unknown)", { modeSwarm: "other" }, "modeSwarm"],
     ["endpointSpecSwarm", { hasEndpointSpec: true }],
-    ["registry", { username: "me" }],
-    ["registry", { registryUrl: "ghcr.io" }],
-    ["registry", { hasPassword: true }],
-    ["registry", { registryId: "r1" }],
-    ["registry", { buildRegistryId: "r1" }],
-    ["registry", { rollbackRegistryId: "r1" }],
-    ["customGitUrl", { sourceType: "git", customGitUrl: { _tag: "Rejected" } }],
-    ["customGitUrl", { sourceType: "git", customGitUrl: null }],
+    ["registry (pull username)", { username: "me" }, "registry"],
+    ["registry (pull host)", { registryUrl: "ghcr.io" }, "registry"],
+    ["registry (pull password)", { hasPassword: true }, "registry"],
+    ["registry (push registry)", { registryId: "r1" }, "registry"],
+    ["registry (build registry)", { buildRegistryId: "r1" }, "registry"],
+    ["registry (rollback registry)", { rollbackRegistryId: "r1" }, "registry"],
+    [
+      "customGitUrl (rejected)",
+      { sourceType: "git", customGitUrl: { _tag: "Rejected" } },
+      "customGitUrl",
+    ],
+    ["customGitUrl (missing)", { sourceType: "git", customGitUrl: null }, "customGitUrl"],
     ["customGitSSHKeyId", { customGitSSHKeyId: "k1" }],
     ["buildServerId", { buildServerId: "b1" }],
     ["gitConnection", { bitbucketId: "bb1" }],
-  ] as const)("refuses an app whose %s this provider does not manage", ([field, change]) =>
-    Effect.gen(function* () {
-      const error = yield* Effect.flip(checkSupported({ ...supported, ...change }, "created"));
-      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field });
-    }),
+  ] as const)(
+    "refuses an app whose %s this provider does not manage",
+    ([title, change, field = title]) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(checkSupported({ ...supported, ...change }, "created"));
+        expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field });
+      }),
   );
 
   it.effect("refuses a modeSwarm override, which would make Dokploy ignore replicas", () =>

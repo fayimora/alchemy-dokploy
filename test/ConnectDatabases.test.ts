@@ -374,12 +374,14 @@ describe("ConnectMySQL, ConnectMongo and ConnectRedis with the engine", () => {
             ),
           ),
         );
-        expect(exit._tag === "Failure" ? Cause.squash(exit.cause) : undefined).toMatchObject({
+        const error = exit._tag === "Failure" ? Cause.squash(exit.cause) : undefined;
+        expect(error).toMatchObject({
           _tag: "Dokploy.ConnectionRefused",
           binding: name,
           reason: "server",
           sides: "database-on-server",
         });
+        expect((error as Error).message).not.toContain("srv-1");
         expect(
           dokploy
             .sent()

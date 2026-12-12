@@ -658,22 +658,6 @@ describe("every binding of a Service on a server, with the engine", () => {
     );
   }
 
-  test.provider(
-    "refuses a database on a server for a Service on the Dokploy server, at plan",
-    (stack) =>
-      Effect.gen(function* () {
-        fresh();
-        const error = yield* failureOf(timed(stack.plan(declare("redis", SERVER, undefined))));
-        expect(error).toMatchObject({
-          _tag: "Dokploy.ConnectionRefused",
-          binding: "ConnectRedis",
-          reason: "server",
-          sides: "database-on-server",
-        });
-        expect(error.message).not.toContain(SERVER);
-      }),
-  );
-
   test.provider("refuses a database on another server than the Service's, at plan", (stack) =>
     Effect.gen(function* () {
       fresh();

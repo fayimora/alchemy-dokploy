@@ -115,26 +115,6 @@ const serviceOf = (application: ApplicationApi.ApplicationRow) =>
   );
 
 test.provider(
-  "deploys whoami and returns its row once the new task runs",
-  () =>
-    withApplication("healthy", "traefik/whoami:v1.10", {}, (application) =>
-      Effect.gen(function* () {
-        const result = yield* deploy(application, "traefik/whoami:v1.10");
-        expect(result.title).toMatch(/^alchemy-[0-9a-f]{16}$/);
-        expect(result.forceUpdate).toBe(0);
-        expect(result.taskIds).toHaveLength(1);
-        const service = yield* serviceOf(application);
-        expect(service).toMatchObject({
-          forceUpdate: 0,
-          image: "traefik/whoami:v1.10",
-          replicas: 1,
-        });
-      }),
-    ),
-  { timeout: 180_000 },
-);
-
-test.provider(
   "fails a missing image tag with the row's error status",
   () =>
     withApplication("missing", "traefik/whoami:no-such-tag", {}, (application) =>
@@ -213,12 +193,22 @@ test.provider(
 );
 
 test.provider(
-  "fails an image that exits onto a running whoami as rolled back",
+  "verifies a healthy whoami deployment and reports a failed update as rolled back",
   () =>
     withApplication("rollback", "traefik/whoami:v1.10", {}, (application) =>
       Effect.gen(function* () {
         const { applicationId } = application;
-        yield* deploy(application, "traefik/whoami:v1.10");
+        const result = yield* deploy(application, "traefik/whoami:v1.10");
+        expect(result.title).toMatch(/^alchemy-[0-9a-f]{16}$/);
+        expect(result.forceUpdate).toBe(0);
+        expect(result.taskIds).toHaveLength(1);
+        const service = yield* serviceOf(application);
+        expect(service).toMatchObject({
+          forceUpdate: 0,
+          image: "traefik/whoami:v1.10",
+          replicas: 1,
+        });
+
         yield* ApplicationApi.saveDockerProvider({ applicationId, dockerImage: "busybox:1.37" });
         yield* ApplicationApi.update({ applicationId, command: "false" });
         const error = yield* failure(deploy(application, "busybox:1.37"));

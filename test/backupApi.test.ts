@@ -244,17 +244,24 @@ describe("manual runs", () => {
     [
       "postgres",
       "backup.manualBackupPostgres",
+      "wrong database",
       "backup/backup.manualBackupPostgres.wrong-database",
     ],
     [
       "postgres",
       "backup.manualBackupPostgres",
+      "missing bucket",
       "backup/backup.manualBackupPostgres.missing-bucket",
     ],
-    ["mysql", "backup.manualBackupMySql", "backup/backup.manualBackupMySql.mysql-wrong-database"],
+    [
+      "mysql",
+      "backup.manualBackupMySql",
+      "wrong database",
+      "backup/backup.manualBackupMySql.mysql-wrong-database",
+    ],
   ] as const)(
-    "reads a refused %s run (%s) as BackupRunFailed, with no Dokploy text",
-    ([engine, procedure, name]) =>
+    "reads a refused %s run (%s, %s) as BackupRunFailed, with no Dokploy text",
+    ([engine, procedure, , name]) =>
       Effect.gen(function* () {
         const reply = fixture(name);
         const body = structuredClone(reply.body) as any;
