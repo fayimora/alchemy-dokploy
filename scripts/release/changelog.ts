@@ -47,8 +47,6 @@ export const compareVersions = (a: Version, b: Version): number => {
   return a.pre.n - b.pre.n;
 };
 
-export const isPrerelease = (version: Version): boolean => version.pre !== undefined;
-
 const isFence = (line: string) => line.trimStart().startsWith("```");
 
 /** Index of the first `## ` heading outside a code block at or after `from`, or -1. */
