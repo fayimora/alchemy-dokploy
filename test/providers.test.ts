@@ -309,43 +309,46 @@ const listedProject = (projectId: string) => ({
 });
 
 describe("providers()", () => {
-  it.effect("holds a provider for every resource the package exports, and no other", () =>
-    Effect.gen(function* () {
-      const exported = Object.values(Dokploy).flatMap((value) => {
-        const type = (value as { readonly Type?: unknown }).Type;
-        return typeof type === "string" ? [type] : [];
-      });
-      expect(exported).toEqual(
-        expect.arrayContaining([
-          "Dokploy.Organization",
-          "Dokploy.ApiKey",
-          "Dokploy.Member",
-          "Dokploy.OrganizationInvitation",
-          "Dokploy.AiProvider",
-          "Dokploy.AiProviderAllowlist",
-          "Dokploy.DnsProvider",
-          "Dokploy.VaultProvider",
-          "Dokploy.TelemetryProvider",
-          "Dokploy.InstanceMaintenancePolicy",
-          "Dokploy.InstancePanelSettings",
-          "Dokploy.TraefikConfiguration",
-          "Dokploy.MonitoringConfiguration",
-        ]),
-      );
-      const collection = yield* Providers;
-      expect(Object.keys(collection.providers).toSorted()).toEqual(exported.toSorted());
-      for (const type of exported) expect(collection.get(type)).toBeDefined();
-    }).pipe(
-      Effect.provide(
-        providers().pipe(
-          Layer.provide(
-            Layer.mergeAll(NodeServices.layer, AuthProvidersLive, SecureRandom.layerWebCrypto),
+  it.effect(
+    "holds a provider for every resource the package exports and Random, and no other",
+    () =>
+      Effect.gen(function* () {
+        const exported = Object.values(Dokploy).flatMap((value) => {
+          const type = (value as { readonly Type?: unknown }).Type;
+          return typeof type === "string" ? [type] : [];
+        });
+        expect(exported).toEqual(
+          expect.arrayContaining([
+            "Dokploy.Organization",
+            "Dokploy.ApiKey",
+            "Dokploy.Member",
+            "Dokploy.OrganizationInvitation",
+            "Dokploy.AiProvider",
+            "Dokploy.AiProviderAllowlist",
+            "Dokploy.DnsProvider",
+            "Dokploy.VaultProvider",
+            "Dokploy.TelemetryProvider",
+            "Dokploy.InstanceMaintenancePolicy",
+            "Dokploy.InstancePanelSettings",
+            "Dokploy.TraefikConfiguration",
+            "Dokploy.MonitoringConfiguration",
+          ]),
+        );
+        const expected = [...exported, "Alchemy.Random"];
+        const collection = yield* Providers;
+        expect(Object.keys(collection.providers).toSorted()).toEqual(expected.toSorted());
+        for (const type of expected) expect(collection.get(type)).toBeDefined();
+      }).pipe(
+        Effect.provide(
+          providers().pipe(
+            Layer.provide(
+              Layer.mergeAll(NodeServices.layer, AuthProvidersLive, SecureRandom.layerWebCrypto),
+            ),
           ),
         ),
+        Effect.provideService(Stack, { name: "test-stack", resources: {} } as never),
+        Effect.provideService(Stage, "test"),
       ),
-      Effect.provideService(Stack, { name: "test-stack", resources: {} } as never),
-      Effect.provideService(Stage, "test"),
-    ),
   );
 });
 

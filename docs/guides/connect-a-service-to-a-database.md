@@ -13,7 +13,7 @@ The example uses Postgres. `Dokploy.ConnectMySQL`, `Dokploy.ConnectMongo`, and `
 
 ## Declare the database
 
-Declare the environment and the database in the stack, before the Service. Read the password with `Config.Redacted`.
+Declare the environment and the database in the stack, before the Service. Read the password with `Config.Redacted`, or [generate it](#generate-the-password-instead).
 
 ```ts
 // alchemy.run.ts
@@ -45,6 +45,20 @@ export default Alchemy.Stack(
 ```
 
 The password takes 16 to 128 letters, digits, `_`, or `-`.
+
+### Generate the password instead
+
+To let the stack make the password, give the database the `text` of an `Alchemy.Random`. It is made once and kept in state, and you set no `DB_PASSWORD`.
+
+```ts
+const dbPassword = yield* Alchemy.Random("DbPassword");
+yield* Dokploy.Postgres("Db", {
+  // ...the props above
+  password: dbPassword.text,
+});
+```
+
+[A generated password](../reference/resources/postgres.md#a-generated-password) lists the rules.
 
 ## Bind the database in the Service
 
@@ -107,7 +121,7 @@ To reach the Service from outside, add a [`Dokploy.Domain`](../reference/resourc
 
 ## Rotate the password
 
-1. Change the value of `DB_PASSWORD`.
+1. Change the value of `DB_PASSWORD`. With `Alchemy.Random`, rename its logical id instead.
 2. Deploy.
 
 The provider changes the password in the database first, and rolls out the Service after it. New connections from the old containers can fail until the new containers run.

@@ -1,6 +1,7 @@
 import { CredentialsStoreLive } from "alchemy/Auth/Credentials";
 import { ProfileStoreLive } from "alchemy/Auth/Profile";
 import * as Provider from "alchemy/Provider";
+import { Random, RandomProvider } from "alchemy/Random";
 import { Layer } from "effect";
 import { AiProvider, AiProviderProvider } from "./AiProvider.ts";
 import { AiProviderAllowlist, AiProviderAllowlistProvider } from "./AiProviderAllowlist.ts";
@@ -63,7 +64,7 @@ export type ProviderRequirements = Layer.Services<ReturnType<typeof providers>>;
 
 /**
  * Everything a stack needs to manage Dokploy resources: the resource
- * providers, the Dokploy auth provider, the resolved credentials, an HTTP
+ * providers, `Alchemy.Random`'s provider, the Dokploy auth provider, the resolved credentials, an HTTP
  * client and the target the credentials reach.
  *
  * @example
@@ -126,6 +127,8 @@ export const providers = () =>
       DnsProvider,
       VaultProvider,
       TelemetryProvider,
+      // For database passwords and other secrets the stack makes itself.
+      Random,
     ]),
   ).pipe(
     Layer.provide(
@@ -170,6 +173,7 @@ export const providers = () =>
         DnsProviderProvider(),
         VaultProviderProvider(),
         TelemetryProviderProvider(),
+        RandomProvider(),
       ),
     ),
     // A Service's plan builds its code while the stack's program declares it.

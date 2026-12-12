@@ -32,6 +32,7 @@ These resources carry an ownership marker that names the stack, the stage, the l
 These rules apply:
 
 - An application or a database must be in the environment that its declaration names.
+- A database password that came from `Alchemy.Random` was lost with the state. A new Random makes another one, and the deploy changes the password in the database. A MySQL or MariaDB root password cannot change, so that deploy fails. To keep a password, copy it from the database in the dashboard and declare it with `Config.Redacted` instead.
 - If the marker names another stack, stage, or logical id, the provider does not take the resource back, and the deploy fails. Check the stack name and the stage.
 - The provider records no ports for an application that it takes back. A declared port that the application already publishes fails the deploy with `PortConflict`. Leave `ports` out, or delete the port rows in the dashboard and deploy with `ports` again.
 

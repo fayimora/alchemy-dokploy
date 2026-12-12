@@ -9,7 +9,15 @@
  * a binding only reads that env key.
  */
 import * as Binding from "alchemy/Binding";
-import { collectRefs, isLiteralExpr, isOutput, upstreamAny } from "alchemy/Output";
+import {
+  collectRefs,
+  ExprSymbol,
+  isLiteralExpr,
+  isOutput,
+  isPropExpr,
+  isResourceExpr,
+  upstreamAny,
+} from "alchemy/Output";
 // Declares the global `__ALCHEMY_RUNTIME__`, which bundling folds to true.
 import type {} from "alchemy/Phase";
 import { getRefMetadata, isRef } from "alchemy/Ref";
@@ -117,7 +125,7 @@ const REFUSALS: Record<ConnectionRefusal, string> = {
   adopted: "returns a database adopted by id. Only a database this stack created can be bound",
   server: "returns a database declared on another server than the Service",
   password:
-    "returns a database whose password is neither a Redacted value nor a Config.Redacted read outside the Service, so the plan could hold it in clear. Give the database Redacted.make(...) or Config.Redacted(...)",
+    "returns a database whose password is not a Redacted value, a Config.Redacted read outside the Service, or an Alchemy.Random's text, so the plan could hold it in clear. Give the database Redacted.make(...), Config.Redacted(...) or Alchemy.Random(...).text",
   key: "uses an env key another binding of this Service already uses. Give each database its own alias",
   cycle:
     "returns a database whose props, or those of a resource or Action they name, refer back to this Service. Destroy could then remove the database first: remove that reference",
@@ -209,17 +217,33 @@ const readUrl = (key: string): DatabaseConnection["connectionString"] =>
   });
 
 /**
+ * Whether `value` is the `text` of an `Alchemy.Random` declared in the
+ * stack, as `random.text` gives it. Its provider only ever makes a
+ * Redacted string. Anything derived from it, such as `Output.map`, is not.
+ */
+const isRandomText = (value: unknown) => {
+  if (!isPropExpr(value)) return false;
+  const prop = (value as unknown as { readonly [ExprSymbol]: typeof value })[ExprSymbol];
+  if (prop.identifier !== "text" || !isResourceExpr(prop.expr)) return false;
+  const resource = (prop.expr as unknown as { readonly [ExprSymbol]: typeof prop.expr })[
+    ExprSymbol
+  ];
+  return isResourceOfType(resource.src, "Alchemy.Random");
+};
+
+/**
  * Whether a database's password input is sure to stay Redacted in the
- * plan: a Redacted string. A declaration outside any Service declares a
- * Config it resolved to one as that value. An output, a Config, or
- * anything else, could resolve to the password in clear, so it is never
- * evaluated.
+ * plan: a Redacted string, or an `Alchemy.Random`'s `text`. A declaration
+ * outside any Service declares a Config it resolved to one as that value.
+ * Any other output, a Config, or anything else, could resolve to the
+ * password in clear, so it is never evaluated.
  */
 const isSecretPassword = (password: unknown) =>
-  !isOutput(password) &&
-  !Effect.isEffect(password) &&
-  Redacted.isRedacted(password) &&
-  typeof Redacted.value(password) === "string";
+  isRandomText(password) ||
+  (!isOutput(password) &&
+    !Effect.isEffect(password) &&
+    Redacted.isRedacted(password) &&
+    typeof Redacted.value(password) === "string");
 
 /** The env keys of each Service's bindings, by the sid that holds each. */
 const reserved = new WeakMap<object, Map<string, string>>();

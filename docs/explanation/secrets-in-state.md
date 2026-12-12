@@ -7,7 +7,7 @@ The state of a stack holds secrets in plain text unless the state store encrypts
 Alchemy's engine stores the props of each resource as they are. Every secret that you pass as a prop is therefore in state:
 
 - Application env values and pull passwords.
-- Database passwords, and the database passwords that a Service binds.
+- Database passwords, and the database passwords that a Service binds. A password from `Alchemy.Random` is also in the Random's own row.
 - Compose files and env.
 - SSH private keys that you give, and certificate private keys.
 - Notification and Git connection secrets.

@@ -4,6 +4,7 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as Alchemy from "alchemy";
 import { Action } from "alchemy/Action";
 import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
@@ -60,8 +61,11 @@ const service = fakeService();
 const postgres = fakePostgres();
 const dokploy = combinedDokploy(service, { postgres });
 
-const providers = Layer.effect(Providers, Provider.collection([ServiceResource, Postgres])).pipe(
-  Layer.provide(Layer.mergeAll(ServiceProvider(), PostgresProvider())),
+const providers = Layer.effect(
+  Providers,
+  Provider.collection([ServiceResource, Postgres, Alchemy.Random]),
+).pipe(
+  Layer.provide(Layer.mergeAll(ServiceProvider(), PostgresProvider(), Alchemy.RandomProvider())),
   Layer.merge(ServicePlanBuildLive),
   Layer.provideMerge(Target.layer),
   Layer.provideMerge(dokploy.layer),
@@ -631,6 +635,33 @@ describe("ConnectPostgres with the engine", () => {
       expect(rowEnv()).toContain(`${KEY}='${url(ROTATED, out.db.appName)}'`);
       // Read outside the Service, the config is not captured into its env.
       expect(rowEnv()).not.toContain(name);
+      const row = yield* recorded(stack, "Api");
+      expect(Redacted.isRedacted(row.bindings[0].data.password)).toBe(true);
+    }),
+  );
+
+  test.provider("binds a database whose password is an Alchemy.Random's text", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const declaration = (password: (text: Output.Output) => unknown) =>
+        Effect.gen(function* () {
+          const random = yield* Alchemy.Random("DbPassword");
+          const db = yield* Postgres("Db", dbProps({ password: password(random.text) as never }));
+          const api = yield* boundApi();
+          return { db, api };
+        });
+
+      // Derived from the Random, the value could be anything, so it is refused.
+      const derived = yield* failureOf(
+        timed(stack.plan(declaration((text) => Output.map(text, (value) => value)))),
+      );
+      expect(derived).toMatchObject({ _tag: "Dokploy.ConnectionRefused", reason: "password" });
+
+      const out = yield* timed(stack.deploy(declaration((text) => text)));
+      const random = yield* recorded(stack, "DbPassword");
+      const password = Redacted.value(random.attr.text as Redacted.Redacted<string>);
+      expect(password).toMatch(/^[0-9a-f]{64}$/);
+      expect(rowEnv()).toContain(`${KEY}='${url(password, out.db.appName)}'`);
       const row = yield* recorded(stack, "Api");
       expect(Redacted.isRedacted(row.bindings[0].data.password)).toBe(true);
     }),

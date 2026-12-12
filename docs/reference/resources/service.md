@@ -267,7 +267,7 @@ The plan fails with `ConnectionRefused`, which names the alias and the reason, w
 - A database of another engine.
 - A database adopted by id.
 - A database that is not declared in the stack.
-- A database whose password is not a `Redacted` value or a `Config.Redacted` read outside the Service implementation.
+- A database whose password is not a `Redacted` value, a `Config.Redacted` read outside the Service implementation, or the `text` of an `Alchemy.Random`.
 - A database whose props refer back to the Service. The same applies when a resource or Action that those props name refers back to the Service. Destroy could then remove the database first.
 
 The binding never evaluates what it refuses. It never shows an alias that it refuses as malformed.

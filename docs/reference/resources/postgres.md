@@ -29,10 +29,31 @@ const db = yield* Dokploy.Postgres("Db", {
 ### `password`
 
 - `password` is 16 to 128 letters, digits, `_`, or `-`, and starts with a letter or digit. Dokploy puts the password in the container's env and in its own shell commands, so the provider refuses other characters.
-- `password` must be `Redacted`, as `Config.Redacted` or `Redacted.make` gives it.
+- `password` must be `Redacted`, as `Config.Redacted`, `Redacted.make`, or the `text` of an `Alchemy.Random` gives it. See [A generated password](#a-generated-password).
 - The provider reads a `Config` given as the prop once, where the database is declared. The database and every binding to it keep the `Redacted` value from that read. A plan that reads config from elsewhere therefore cannot change it.
 - The provider refuses a plain string with `DatabaseInvalidProps` when the database is declared, even while other props wait on another resource. It refuses the string again in the plan. The plan would otherwise print the password, and state would record it as it is.
 - The plain-string rule holds for every engine, and for `rootPassword` too.
+
+### A generated password
+
+`Alchemy.Random` makes a password once and keeps it in state, so every deploy uses the same one. `Dokploy.providers()` includes its provider.
+
+```ts
+const dbPassword = yield* Alchemy.Random("DbPassword");
+const db = yield* Dokploy.Postgres("Db", {
+  environmentId: project.defaultEnvironmentId,
+  image: "postgres:17.5-alpine",
+  databaseName: "app",
+  databaseUser: "app",
+  password: dbPassword.text,
+});
+```
+
+- Give `password` the `text` itself. A [Service binding](service.md#which-databases-a-binding-accepts) refuses a value made from it, for example with `Output.map`.
+- The default of 32 bytes makes a password of 64 characters. Keep `bytes` from 8 to 64, so that the password has 16 to 128 characters.
+- A change of `bytes` does not change the password. To rotate the password, rename the Random's logical id and deploy.
+- State holds the only copy of the password. See [Recover after lost state](../../guides/recover-after-lost-state.md) before you deploy from new state.
+- `rootPassword` on MySQL and MariaDB can come from a Random too. The root password cannot change, so a rename of that Random fails the plan.
 
 ### Other props
 
