@@ -6,6 +6,7 @@
     "test/**/*.ts",
     "probes/**/*.ts",
     "coverage/**/*.ts",
+    "scripts/**/*.ts",
     "*.config.ts"
   ],
   "compilerOptions": {
