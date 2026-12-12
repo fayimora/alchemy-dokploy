@@ -79,6 +79,7 @@
     "test:live": "vitest run --project live",
     "test:live:remote": "node test/live/remote/setup.ts && vitest run --project live-remote",
     "coverage": "node coverage/report.ts",
+    "release": "node scripts/release/release.ts",
     "probes:org-a": "node probes/org-a.ts && oxfmt probes/fixtures/org-a",
     "probes:settings": "node probes/settings.ts && oxfmt probes/fixtures/settings",
     "probes:runtime": "sh -c 'node probes/runtime.ts \"$@\" && oxfmt probes/fixtures/runtime' --",
