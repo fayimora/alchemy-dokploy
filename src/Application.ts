@@ -2890,14 +2890,22 @@ const converge = Effect.fn(function* (input: Converge) {
       ? live.mountCount
       : liveMounts.length - mountPlan.remove.length + mountPlan.create.length;
   const envRevision = yield* nextEnvRevision(env, input.olds, current);
-  const fingerprint = fingerprintOf(
-    desired,
-    envRevision ?? current.rollout?.env ?? "unmanaged",
-    desired.ports === undefined ? (current.rollout?.ports ?? []) : portsComponent(desired.ports),
-    desired.git && gitRollout(desired.git, envFile, desired.git.revision),
-    swarmComponent(desired.swarm, desired.labels, current.rollout?.swarm),
+  const fingerprintWith = (mounts: ReadonlyArray<string> | undefined) =>
+    fingerprintOf(
+      desired,
+      envRevision ?? current.rollout?.env ?? "unmanaged",
+      desired.ports === undefined ? (current.rollout?.ports ?? []) : portsComponent(desired.ports),
+      desired.git && gitRollout(desired.git, envFile, desired.git.revision),
+      swarmComponent(desired.swarm, desired.labels, current.rollout?.swarm),
+      mounts,
+    );
+  // Props that omit mounts leave the mounts component as the last rollout
+  // recorded it, so omitting them deploys nothing. A successful rollout
+  // records what it verified it mounts, `keptMounts`, even then.
+  const fingerprint = fingerprintWith(
     declaredMounts === undefined ? current.rollout?.mounts : mountsComponent(declaredMounts),
   );
+  const keptComponent = mountsComponent(keptMounts);
   // A file whose content the props change deploys even when Dokploy
   // already holds it, as after an edit in the dashboard: the running
   // process may have read the old one. The content is only compared.
@@ -2937,22 +2945,29 @@ const converge = Effect.fn(function* (input: Converge) {
   const deploying = rollouts(service !== undefined);
   const unpinned = yield* checkMountedPlacement(live, desired.swarm.placement, service, firstMount);
   // A service gone since a rollout mounted a volume would be made again on
-  // an empty one: Docker creates a missing named volume. Each volume the
-  // last rollout mounted and this deploy mounts again must be listed on
-  // the placement; a listing that fails or is empty proves nothing.
-  if (service === undefined && deploying > 0 && current.neverDeployed !== true) {
-    const deployedVolumes = mountedVolumes(current.rollout?.mounts ?? []);
-    for (const mount of keptMounts) {
-      if (mount.type !== "volume" || !deployedVolumes.has(mount.volumeName)) continue;
-      if (!(yield* DockerApi.volumeListed(mount.volumeName, placement))) {
-        return yield* new ApplicationMountVolumeMissing({
-          applicationId,
-          key: mount.key,
-          volumeName: mount.volumeName,
-        });
+  // an empty one: Docker creates a missing named volume. Each volume of
+  // `deployedVolumes` this deploy mounts again must be listed on the
+  // placement; a listing that fails or is empty proves nothing.
+  const requireVolumes = (deployedVolumes: ReadonlySet<string>) =>
+    Effect.gen(function* () {
+      for (const mount of keptMounts) {
+        if (mount.type !== "volume" || !deployedVolumes.has(mount.volumeName)) continue;
+        if (!(yield* DockerApi.volumeListed(mount.volumeName, placement))) {
+          return yield* new ApplicationMountVolumeMissing({
+            applicationId,
+            key: mount.key,
+            volumeName: mount.volumeName,
+          });
+        }
       }
-    }
-  }
+    });
+  // The volumes the last successful rollout mounted.
+  const lastVolumes =
+    current.neverDeployed === true
+      ? new Set<string>()
+      : mountedVolumes(current.rollout?.mounts ?? []);
+  // Checked before any write, and again on each round's own baseline below.
+  if (service === undefined && deploying > 0) yield* requireVolumes(lastVolumes);
   // A server's placement already holds one node, the one checked for it,
   // and the node state recorded. Mounts the props omit still deploy.
   if (
@@ -3174,6 +3189,17 @@ const converge = Effect.fn(function* (input: Converge) {
               return checkpointAttempt(input.fqn, TYPE, input.instanceId, attributes(live, book));
             })
           : Effect.void;
+      const sendChecked = Effect.andThen(
+        Effect.flatMap(guard, (fresh) => checkBuilt(fresh, desired, envFile, "send")),
+        sending,
+      );
+      // Both checks run before the send, so they share one error type.
+      type Admission = typeof sendChecked | ReturnType<typeof requireVolumes>;
+      const afterBaseline: Effect.Effect<
+        void,
+        Effect.Error<Admission>,
+        Effect.Services<Admission>
+      > = sendChecked;
       deployed = yield* rollout(placedReads(placement), ready, {
         applicationId,
         appName: live.appName,
@@ -3210,10 +3236,17 @@ const converge = Effect.fn(function* (input: Converge) {
         },
         timeout: desired.timeout,
         settle: desired.settle,
-        afterBaseline: Effect.andThen(
-          Effect.flatMap(guard, (fresh) => checkBuilt(fresh, desired, envFile, "send")),
-          sending,
-        ),
+        // The service may be gone since admission or the round before. A
+        // later round also checks what the first one verified it mounts.
+        checkBaseline: ({ service: seen }) =>
+          requireVolumes(
+            seen !== undefined
+              ? new Set()
+              : round === 0
+                ? lastVolumes
+                : mountedVolumes(keptComponent),
+          ),
+        afterBaseline,
       }).pipe(
         Effect.catchTag("Dokploy.DeploymentFailed", (failed) =>
           desired.git === undefined ? Effect.fail(failed) : buildFailure(failed, placement),
@@ -3232,7 +3265,7 @@ const converge = Effect.fn(function* (input: Converge) {
     ...book,
     envRevision,
     ports,
-    rollout: deployed === undefined ? current.rollout : fingerprint,
+    rollout: deployed === undefined ? current.rollout : fingerprintWith(keptComponent),
     deploymentId: deployed?.deploymentId ?? current.deploymentId,
     serviceId: deployed?.serviceId ?? current.serviceId,
     commit:

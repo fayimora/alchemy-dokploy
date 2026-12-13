@@ -172,7 +172,7 @@ const dockerMounts = (rows: ReadonlyArray<Row>) =>
  * where every deploy succeeds and makes the service mount what the rows
  * hold then. `disk` overrides what a file reads back as. The service
  * first mounts `running`, by default `initial`, or with `gone` does not
- * exist until the first deploy.
+ * exist until the first deploy. `lose` removes it until the next deploy.
  */
 const fakeApp = (
   initial: ReadonlyArray<Row>,
@@ -184,8 +184,10 @@ const fakeApp = (
   let deployed = (service.running ?? initial).map((row) => ({ ...row }));
   let deploys = 0;
   let next = 0;
-  // A service the first deploy makes starts at ForceUpdate 0.
-  const forced = () => (service.gone ? deploys - 1 : deploys);
+  let lost = service.gone === true;
+  // A service a deploy makes again starts at ForceUpdate 0.
+  let made = lost ? 1 : 0;
+  const forced = () => deploys - made;
   const time = "2026-11-30T02:46:27.570Z";
   const later = "2026-11-30T02:46:28.570Z";
   const fake = instance({
@@ -193,6 +195,7 @@ const fakeApp = (
     "application.update": ok(true),
     "application.deploy": () => {
       deploys++;
+      lost = false;
       deployed = rows.map((row) => ({ ...row }));
       return ok(true);
     },
@@ -245,7 +248,7 @@ const fakeApp = (
     "deployment.queueList": ok([]),
     "docker.getServiceContainersByAppName": () =>
       ok(
-        deploys === 0
+        deploys === 0 || lost
           ? []
           : [
               {
@@ -265,7 +268,7 @@ const fakeApp = (
           Spec: { ForceUpdate: forced(), ContainerSpec: { Image: "traefik/whoami:v1.10" } },
         });
       }
-      if ((asked !== SERVICE_ID && asked !== APP) || (service.gone && deploys === 0)) {
+      if ((asked !== SERVICE_ID && asked !== APP) || lost) {
         return ok({});
       }
       return ok({
@@ -290,7 +293,11 @@ const fakeApp = (
     "swarm.getNodes": ok([{ ID: "n1", Status: "Ready", Availability: "Active" }]),
     ...extra,
   });
-  return { fake, rows: () => rows };
+  const lose = () => {
+    lost = true;
+    made = deploys + 1;
+  };
+  return { fake, rows: () => rows, deploys: () => deploys, lose };
 };
 
 const writes = [
@@ -1052,9 +1059,117 @@ describe("Application mounts when the service is gone", () => {
       const { fake } = fakeApp([volumeRow(), fileRow()], volumes(DATA), undefined, { gone: true });
       const result = yield* reconcile(pending, { ...news, rollout: quick }).pipe(provide(fake));
       expect(fake.calls["application.deploy"]).toBe(1);
-      expect(fake.calls["dockerVolume.getVolumes"]).toBe(1);
+      // Once before any write, and again on the rollout's baseline.
+      expect(fake.calls["dockerVolume.getVolumes"]).toBe(2);
       expect(result.rolloutPending).toBe(undefined);
     }),
+  );
+
+  it.live(
+    "records the volumes an omitted retry deployed, and refuses a deploy after their loss",
+    () =>
+      Effect.gen(function* () {
+        // A first mount whose deploy failed: the last rollout mounted nothing.
+        const first: ApplicationAttributes = {
+          ...pending,
+          rollout: { ...output.rollout!, mounts: undefined },
+        };
+        const retry = fakeApp([volumeRow(), fileRow()], {}, undefined, { running: [] });
+        const retried = yield* reconcile(first, { ...omitted, rollout: quick }, omitted).pipe(
+          provide(retry.fake),
+        );
+        expect(written(retry.fake.calls)).toEqual({ "application.deploy": 1 });
+        expect(retried.rollout?.mounts).toEqual(mountsComponent(managed));
+        expect(retried.mounts).toEqual(managed);
+
+        // Omitting the mounts again deploys nothing.
+        const same = fakeApp([volumeRow(), fileRow()]);
+        yield* reconcile(retried, omitted, omitted).pipe(provide(same.fake));
+        expect(written(same.fake.calls)).toEqual({});
+
+        const lost = fakeApp([volumeRow(), fileRow()], volumes(), undefined, { gone: true });
+        const error = yield* Effect.flip(
+          reconcile(
+            retried,
+            { ...omitted, source: { type: "docker", image: "traefik/whoami:v1.11" } },
+            omitted,
+          ).pipe(provide(lost.fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationMountVolumeMissing",
+          key: "data",
+          volumeName: DATA,
+        });
+        expect(written(lost.fake.calls)).toEqual({});
+      }),
+  );
+
+  it.live.each([
+    ["refuses the deploy when the volume is missing", volumes(), 0],
+    ["deploys when the volume is listed", volumes(DATA), 1],
+  ] as const)(
+    "checks a service found before the writes and gone at the rollout's baseline: %s",
+    ([, extra, sent]) =>
+      Effect.gen(function* () {
+        const app = fakeApp([volumeRow(), fileRow()], {
+          ...extra,
+          "application.update": () => {
+            app.lose();
+            return ok(true);
+          },
+        });
+        const result = yield* Effect.exit(
+          reconcile(pending, { ...props, name: "web2", rollout: quick }).pipe(provide(app.fake)),
+        );
+        expect(app.fake.calls["application.update"]).toBe(1);
+        expect(app.fake.calls["dockerVolume.getVolumes"]).toBe(1);
+        expect(app.fake.calls["application.deploy"] ?? 0).toBe(sent);
+        if (sent === 0) {
+          expect(result).toMatchObject({
+            _tag: "Failure",
+            cause: {
+              reasons: [{ error: { _tag: "Dokploy.ApplicationMountVolumeMissing", key: "data" } }],
+            },
+          });
+        } else expect(result._tag).toBe("Success");
+      }),
+  );
+
+  it.live.each([
+    ["refuses the second deploy when the new volume is missing", volumes(DATA), 1, "cache"],
+    ["deploys twice when both volumes are listed", volumes(DATA, APP + "-cache"), 2, undefined],
+  ] as const)(
+    "checks the volumes the first port round verified when the service is gone at the second: %s",
+    ([, extra, sent, missing]) =>
+      Effect.gen(function* () {
+        let lostAfterFirst = false;
+        const app = fakeApp([volumeRow(), fileRow()], {
+          ...extra,
+          // The check after the first round's success reads the row once.
+          "application.one": () => {
+            if (app.deploys() === 1 && !lostAfterFirst) {
+              lostAfterFirst = true;
+              app.lose();
+            }
+            return ok(detail(app.rows()));
+          },
+        });
+        const result = yield* Effect.exit(
+          reconcile({ ...pending, portsPending: true }, { ...withCache, rollout: quick }).pipe(
+            provide(app.fake),
+          ),
+        );
+        expect(lostAfterFirst).toBe(true);
+        expect(app.fake.calls["application.deploy"]).toBe(sent);
+        if (missing !== undefined) {
+          expect(result).toMatchObject({
+            _tag: "Failure",
+            cause: {
+              reasons: [{ error: { _tag: "Dokploy.ApplicationMountVolumeMissing", key: missing } }],
+            },
+          });
+        } else expect(result._tag).toBe("Success");
+      }),
   );
 });
 
