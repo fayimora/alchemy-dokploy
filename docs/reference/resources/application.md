@@ -68,7 +68,7 @@ Identity and source:
 - `appName` is the Swarm service name.
 - On a remote server, `serverId` identifies the server. `nodeId` records the Swarm node that the provider verified for the application.
 - Each entry of `ports` carries its `portId`.
-- Each entry of `mounts` carries its `key`, `mountId`, `type`, and `mountPath`, with `volumeName` for a volume and `filePath` for a file. A file's content never reaches state, not even as a digest.
+- Each entry of `mounts` carries its `key`, `mountId`, `type`, and `mountPath`, with `volumeName` for a volume and `filePath` for a file. The attributes never hold a file's content, not even as a digest. State still stores the props as given, so it holds the content in plain text.
 - `envRevision` is a random value that changes whenever the env value changes. It is not derived from the values.
 - `source` is the source that the row holds. A Git URL that the provider does not accept reads as `null`, so its text never reaches state.
 - `commit` is the full hash of the commit that a Git build checked out. It is present when Dokploy has recorded the commit on the deployment by the time the rollout succeeds. It says what was cloned, not what the image holds. Switching to a Docker image clears it.
@@ -256,7 +256,7 @@ A deploy rolls out only in these cases:
 - The deploy had to rewrite an input that someone changed in the dashboard.
 - The last deploy did not finish.
 
-Leaving out `env`, `ports`, `mounts`, a Swarm setting, or `labels` keeps the last value, so it restarts nothing. A file's content is not an input: Dokploy writes the file on the server at once, and the running container sees it. A failed rollout records nothing, so the next deploy deploys again.
+Leaving out `env`, `ports`, `mounts`, a Swarm setting, or `labels` keeps the last value, so it restarts nothing. A file's content is not part of the record, but writing it deploys too: state marks the rollout unfinished before the write, so a deploy interrupted after the write deploys again next time. A failed rollout records nothing, so the next deploy deploys again.
 
 ## Ports
 
@@ -295,13 +295,14 @@ A deploy that changes the published ports deploys twice, because Swarm's ingress
 - `{ type: "file", mountPath, content }` makes Dokploy write `content` to `files/alchemy-<key>` in the application's folder on the server, and bind that file on `mountPath`. `content` is a string or a `Redacted` string.
 - `mountPath` is an absolute, normalized path in the container: not `/`, with no empty, `.`, or `..` segment, no trailing slash, and no whitespace, control character, comma, or colon. Each path and each `volumeName` appears once.
 - Bind mounts of host paths are not supported, and fail with `ApplicationInvalidProps`.
-- When you omit `mounts`, the provider leaves the live mounts unchanged, reads none, and they stay recorded.
+- When you omit `mounts`, the provider leaves the live mounts unchanged, and they stay recorded. It still reads the rows that state records. A recorded row that now holds another type, volume, or file fails the deploy with `ApplicationMountChanged`, and the rollout must still mount each recorded row that is live.
 - When you set `mounts`, it lists every mount that this resource manages.
 
 For the mounts that this resource made, the provider does the following:
 
 - It moves a mount in place when its `mountPath` changes, and deploys. The volume stays the same.
-- It writes a file's new content in place and deploys nothing. It then reads the file back from the server, and fails with `ApplicationMountContentUnverified` unless it holds the content. Every deploy that sets `mounts` also reads each file back, and writes the content again when the file on the server differs.
+- It writes a file's new content in place, reads the file back from the server, and fails with `ApplicationMountContentUnverified` unless it holds the content. It then deploys, so a process that reads the file only at startup gets the new content.
+- Every plan that sets `mounts` reads the rows and each file back, even when the props did not change. A file that differs on the server, or a managed row that is gone or changed, plans an update, which writes the content again or refuses, and deploys.
 - It makes a mount again when its row is gone, on the same volume or file, and deploys.
 - It deletes a mount when the map drops its key, and deploys. Dokploy deletes a file with its row. A volume stays, with its data.
 - After a deploy, the service must mount each volume whole on its path and each file from the application's `files` folder on its path, and mount nothing on a path that a managed mount left. Otherwise the rollout fails with `config-changed`.
@@ -310,7 +311,7 @@ The provider never switches a key to another volume, which could mount an empty 
 
 - A key whose `type` or `volumeName` changes fails with `ApplicationMountChanged` before any write. Declare the new mount under a new key.
 - A managed mount whose row now has another type, volume, or file than this resource wrote fails with `ApplicationMountChanged` before any write. Put it back in the dashboard, or remove it there and drop its key.
-- Because the default volume name holds the `appName`, a replaced application gets new, empty volumes. Set `volumeName` when the data must follow a replacement.
+- A new application gets a new `appName`, so a default volume name would name a new, empty volume. When an application this stack created is gone, the plan and drift repair therefore make it again only if state records no volume mount and no unsettled mount path, and the props declare no volume mount. Otherwise they fail with `ApplicationReplacementRefused` (reason `gone-with-volumes`, or `gone-mounts-unknown` while the props' mounts are not resolved), and nothing changes. Remove the resource from the stack, or move the data and declare it under a new logical id.
 
 The provider never changes or takes over a mount that this resource did not make:
 
@@ -318,13 +319,12 @@ The provider never changes or takes over a mount that this resource did not make
 - A mount made outside the stack on another path stays unchanged, and a note names its path.
 - After an interrupted deploy, a mount on a path in `mountsUnsettled` fails the next deploy with `ApplicationMountConflict`, even when the props no longer list it, because nothing proves who made it. Delete the row in the dashboard and deploy again.
 
-Volumes and files stay on the node that holds them. A deploy that sets `mounts` and writes or deploys therefore needs a Swarm of exactly one node. On the Dokploy server, other Swarms fail with `ApplicationMountsNeedSingleNode` before any write. A remote server is always one node.
+Volumes and files stay on the node that holds them. A deploy that writes or deploys therefore needs a Swarm of exactly one node while the props set mounts, or while state records mounts that the props omit. On the Dokploy server, other Swarms fail with `ApplicationMountsNeedSingleNode` before any write. A remote server is always one node, and a deploy fails before any write when the server reports another node than state recorded.
 
 Limits:
 
-- Dokploy shows a file's content in plain text in the dashboard and in its API. `Redacted` keeps it out of the plan and state only.
-- A file's content never reaches state, so a plan finds a content change only against the last props. A file changed in the dashboard or on the server is put back at the next deploy that sets `mounts`.
-- The provider does not back up or copy volumes. Use [`Dokploy.VolumeBackup`](volume-backup.md) separately.
+- Dokploy shows a file's content in plain text in the dashboard and in its API. `Redacted` keeps it out of the plan's display only. The attributes never hold it, but state stores the props, and so the content, in plain text. Treat state as secret.
+- The provider does not back up or copy volumes. [`Dokploy.VolumeBackup`](volume-backup.md) backs up only Compose volumes.
 
 ## Swarm settings
 
@@ -476,7 +476,7 @@ An application never moves to another environment.
 - Changing `environmentId` fails the plan with `ApplicationReplacementRefused` (reason `environment`), and nothing changes. So does declaring an `environmentId` that the plan cannot resolve yet. For an adoption candidate, a resolved environment mismatch fails with `ApplicationNotInEnvironment` instead.
 - Setting the old value back deploys again.
 - To move an application, delete it from the stack and declare it in the new environment.
-- When an application that the stack created is gone, the provider makes it again, because there is nothing to delete first.
+- When an application that the stack created is gone, the provider makes it again, because there is nothing to delete first. It refuses when volume mounts could come back empty; see [Mounts](#mounts).
 
 ## Lookup
 

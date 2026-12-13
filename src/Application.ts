@@ -165,15 +165,17 @@ export interface ApplicationVolumeMountProps {
 
 /**
  * A file Dokploy writes on the server and binds read-write on `mountPath`.
- * A change to the content reaches the running container with no deploy.
+ * A change to the content deploys, so a process that reads the file only
+ * at startup sees it too.
  */
 export interface ApplicationFileMountProps {
   type: "file";
   /** An absolute, normalized path in the container, not `/`. */
   mountPath: string;
   /**
-   * The file's content. `Redacted` keeps a secret out of the plan; it never
-   * reaches state either way, but Dokploy shows it in the dashboard.
+   * The file's content. `Redacted` keeps it out of the plan's display. The
+   * attributes never hold it, but state stores the props as given, this
+   * content included, in plain text, and Dokploy shows it in the dashboard.
    */
   content: string | Redacted.Redacted<string>;
 }
@@ -455,7 +457,9 @@ export interface ApplicationProps {
    * stay. A mount this resource did not make is never changed, and one on a
    * declared path, volume or file fails with `ApplicationMountConflict`.
    * Bind mounts of host paths are not supported. Mounts need a Swarm of one
-   * node, where the volumes and files are.
+   * node, where the volumes and files are, also while state still records
+   * mounts the props omit. A gone application with volume mounts is never
+   * replaced (`ApplicationReplacementRefused`).
    */
   mounts?: Readonly<Record<string, ApplicationMountProps>>;
   /**
@@ -617,7 +621,7 @@ export interface ApplicationAttributes {
   envRevision?: string;
   /** The port rows this resource made and manages. */
   ports: ReadonlyArray<ApplicationPort>;
-  /** The mount rows this resource made and manages. A file's content is never recorded. */
+  /** The mount rows this resource made and manages. A file's content is never in the attributes. */
   mounts?: ReadonlyArray<ApplicationMount>;
   /**
    * Mount paths a reconcile that writes mounts is still settling: a mount
@@ -845,17 +849,29 @@ export class ApplicationIdChanged extends Data.TaggedError("Dokploy.ApplicationI
  * does here: its `environmentId` changed or is not known yet
  * (`environment`), or its `serverId` did (`server`), which no
  * application allows, or it was adopted or is declared by `applicationId`
- * and no longer exists (`gone`). Nothing was changed.
+ * and no longer exists (`gone`). Or it no longer exists and state records
+ * a volume mount, a deploy that did not finish may have made one, or the
+ * props declare one (`gone-with-volumes`), or the props' mounts are not
+ * known yet (`gone-mounts-unknown`): a new application gets a new
+ * `appName`, so it could mount new, empty volumes in place of the data.
+ * Nothing was changed.
  */
 export class ApplicationReplacementRefused extends Data.TaggedError(
   "Dokploy.ApplicationReplacementRefused",
 )<{
   readonly applicationId: string;
-  readonly reason: "environment" | "server" | "gone";
+  readonly reason: "environment" | "server" | "gone" | "gone-with-volumes" | "gone-mounts-unknown";
 }> {
   override get message() {
     if (this.reason === "gone") {
       return `Dokploy application ${this.applicationId} no longer exists. It was adopted or is declared by applicationId, so it is never replaced, and nothing was changed. Make the change by hand in Dokploy, or set the props back.`;
+    }
+    if (this.reason === "gone-with-volumes" || this.reason === "gone-mounts-unknown") {
+      const why =
+        this.reason === "gone-with-volumes"
+          ? "it mounted named volumes, a deploy that did not finish may have made some, or the props declare some"
+          : "its mounts are known only once the deploy runs, so they may declare named volumes";
+      return `Dokploy application ${this.applicationId} no longer exists, and ${why}. A new application would get a new appName and could mount new, empty volumes while the old ones stay, so it was not made again, and nothing was changed. Remove the resource from the stack, or move the data and declare it under a new logical id.`;
     }
     return this.reason === "environment"
       ? `Dokploy application ${this.applicationId} would move to another environment, and an application never moves, so nothing was changed. Set environmentId back. To run it in the other environment, declare a new application there under another logical id, deploy, then remove this one.`
@@ -2716,12 +2732,14 @@ const converge = Effect.fn(function* (input: Converge) {
   const portPlan = planPorts(applicationId, desired.ports, current.ports, live.ports, unsettled);
   if (portPlan instanceof PortConflict) return yield* portPlan;
   // Mounts are owned per key, like ports, and read only when the props
-  // manage them or an interrupted reconcile left paths to settle.
+  // manage them, state records some, or an interrupted reconcile left
+  // paths to settle. Props that omit mounts still deploy the recorded
+  // ones, so those must still hold what this resource wrote.
   const declaredMounts = desired.mounts && resolveMounts(live.appName, desired.mounts);
   const recordedMounts = current.mounts ?? [];
   const mountsUnsettled = current.mountsUnsettled ?? [];
   const liveMounts =
-    declaredMounts !== undefined || mountsUnsettled.length > 0
+    declaredMounts !== undefined || recordedMounts.length + mountsUnsettled.length > 0
       ? yield* MountApi.ofApplication(applicationId)
       : undefined;
   const planned =
@@ -2829,15 +2847,18 @@ const converge = Effect.fn(function* (input: Converge) {
   const removedMounts = [...new Set([...leftPaths, ...mountsUnsettled])].filter(
     (path) => !keptPaths.has(path),
   );
+  // Any mount write deploys: a new path takes effect only then, and a
+  // process may read a file only at startup. Neither the content nor a
+  // digest of it is recorded, so the rollout stays pending in state from
+  // before the write until the deploy succeeds.
   const wroteMounts =
     mountPlan !== undefined &&
     mountPlan.create.length + mountPlan.update.length + mountPlan.remove.length > 0;
-  // A file's new content reaches the running container with no deploy;
-  // any other mount write takes effect only at the next one.
-  const movedMounts =
-    mountPlan !== undefined &&
-    (mountPlan.create.length + mountPlan.remove.length > 0 ||
-      mountPlan.update.some((change) => change.mountPath !== undefined));
+  // The mounts the service must run after a deploy: the declared ones, or
+  // when the props omit mounts, the recorded rows that are still live.
+  const keptMounts =
+    declaredMounts ??
+    recordedMounts.filter((mount) => liveMounts?.some((row) => row.mountId === mount.mountId));
   const mountCount =
     liveMounts === undefined || mountPlan === undefined
       ? live.mountCount
@@ -2851,7 +2872,7 @@ const converge = Effect.fn(function* (input: Converge) {
     swarmComponent(desired.swarm, desired.labels, current.rollout?.swarm),
     declaredMounts === undefined ? current.rollout?.mounts : mountsComponent(declaredMounts),
   );
-  const wroteInputs = Object.keys(inputs).length > 0 || wroteLabels || movedMounts;
+  const wroteInputs = Object.keys(inputs).length > 0 || wroteLabels || wroteMounts;
   const writes = relabel || Object.keys(config).length > 0 || wrotePorts || wroteMounts;
   const rollouts = (serviceExists: boolean) =>
     rolloutCount({
@@ -2881,12 +2902,9 @@ const converge = Effect.fn(function* (input: Converge) {
       : undefined;
   const deploying = rollouts(service !== undefined);
   yield* checkMountedPlacement(live, desired.swarm.placement, service);
-  // A server's placement already holds one node, the one checked for it.
-  if (
-    (declaredMounts?.length ?? 0) > 0 &&
-    (writes || deploying > 0) &&
-    placement._tag === "Local"
-  ) {
+  // A server's placement already holds one node, the one checked for it,
+  // and the node state recorded. Mounts the props omit still deploy.
+  if (keptMounts.length > 0 && (writes || deploying > 0) && placement._tag === "Local") {
     const nodes = yield* DockerApi.nodes(placement);
     if (nodes?.length !== 1) {
       return yield* new ApplicationMountsNeedSingleNode({ applicationId, nodes: nodes?.length });
@@ -3125,12 +3143,12 @@ const converge = Effect.fn(function* (input: Converge) {
           removedPorts,
           swarm: { settings: desired.swarm, mountCount },
           labels: { present: desired.labels ?? {}, absent: removedLabels },
-          ...(declaredMounts === undefined && removedMounts.length === 0
+          ...(keptMounts.length + removedMounts.length === 0
             ? {}
             : {
                 mounts: {
                   appName: live.appName,
-                  present: declaredMounts ?? [],
+                  present: keptMounts,
                   absent: removedMounts,
                 },
               }),
@@ -3255,6 +3273,83 @@ const checkGitTarget = Effect.fn(function* (
     return yield* new ApplicationUnsupported({ applicationId, field: "createEnvFile" });
   }
   yield* checkGitHost(applicationId, placement);
+});
+
+/**
+ * Fail with {@link ApplicationReplacementRefused} unless a gone application
+ * that `recorded` describes may be made again for `props`. A new one gets
+ * a new `appName`, so a default volume name would name a new, empty
+ * volume, and Docker keeps the old one. So it is refused while the
+ * attributes record a volume mount or unsettled mount paths, or the props
+ * declare a volume mount or their mounts are not known yet.
+ */
+const checkReplaceable = Effect.fn(function* (
+  applicationId: string,
+  recorded: Partial<Pick<ApplicationAttributes, "mounts" | "mountsUnsettled">>,
+  props: unknown,
+) {
+  const refuse = (reason: ApplicationReplacementRefused["reason"]) =>
+    new ApplicationReplacementRefused({ applicationId, reason });
+  const mounts = Array.isArray(recorded.mounts) ? recorded.mounts : [];
+  const unsettled = Array.isArray(recorded.mountsUnsettled) ? recorded.mountsUnsettled : [];
+  if (unsettled.length > 0 || mounts.some((mount) => mount.type === "volume")) {
+    return yield* refuse("gone-with-volumes");
+  }
+  const declared = (props as { readonly mounts?: unknown } | undefined)?.mounts;
+  if (declared === undefined) return;
+  // Only the type of each mount matters; a file's content may wait.
+  const plain = (value: unknown): value is Record<string, unknown> =>
+    isObject(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value));
+  const types = plain(declared)
+    ? Object.values(declared).map((mount) => (plain(mount) ? mount.type : mount))
+    : undefined;
+  if (types === undefined || !types.every((type) => isResolved(type))) {
+    return yield* refuse("gone-mounts-unknown");
+  }
+  if (types.includes("volume")) return yield* refuse("gone-with-volumes");
+});
+
+/**
+ * The attributes of each generation the state row at `fqn` still records,
+ * newest first: the row's own, as drift repair keeps it, and each one a
+ * replacement replaces.
+ */
+const recordedGenerations = Effect.fn(function* (fqn: string) {
+  const found: Array<Partial<ApplicationAttributes> & { readonly applicationId: string }> = [];
+  let row: unknown = yield* stateRow(fqn, TYPE);
+  while (isObject(row)) {
+    const attr = row.attr;
+    if (isObject(attr) && typeof attr.applicationId === "string") {
+      found.push(attr as Partial<ApplicationAttributes> & { readonly applicationId: string });
+    }
+    row = row.old;
+  }
+  return found;
+});
+
+/**
+ * Whether the live mount rows or files differ from what `declared` and
+ * state record, so that a reconcile would write, deploy or refuse: a
+ * managed row gone, moved, or holding another volume or file, a row on a
+ * declared or unsettled path that state does not record, or a file on the
+ * server that does not hold the declared content. Props that omit mounts
+ * check only the recorded rows. The content is only compared.
+ */
+const mountsDrifted = Effect.fn(function* (
+  output: ApplicationAttributes,
+  declared: ReadonlyArray<DesiredMount> | undefined,
+) {
+  const recorded = output.mounts ?? [];
+  const unsettled = output.mountsUnsettled ?? [];
+  if (declared === undefined && recorded.length + unsettled.length === 0) return false;
+  const live = yield* MountApi.ofApplication(output.applicationId);
+  const plan = planMounts(output.applicationId, declared, recorded, live, unsettled);
+  if (plan instanceof ApplicationMountConflict || plan instanceof ApplicationMountChanged) {
+    return true;
+  }
+  if (plan.create.length + plan.update.length + plan.remove.length > 0) return true;
+  if (declared === undefined) return false;
+  return (yield* checkFilesOnDisk(plan, declared)).update.length > 0;
 });
 
 /** The content the props `olds` gave file mount `key`, or `undefined`. */
@@ -3785,6 +3880,8 @@ export const ApplicationProvider = () =>
       );
       if (!exists) {
         if (output.adopted || applicationId !== undefined) return yield* refuse("gone");
+        // A new application gets a new appName, so its volumes could be new and empty.
+        yield* checkReplaceable(output.applicationId, output, news);
         return { action: "replace" as const };
       }
       if (output.rolloutPending === true) return { action: "update" as const };
@@ -3803,8 +3900,8 @@ export const ApplicationProvider = () =>
           portsComponent(desired.ports),
           portsComponent(output.ports.map(({ portId: _, ...port }) => port)),
         );
-      // A file's content never reaches state, so a change shows against
-      // the last props.
+      // The attributes never hold a file's content, so a change shows
+      // against the last props here, and against the file on the server below.
       const mountsChanged =
         desired.mounts !== undefined &&
         (!sameJson(
@@ -3859,7 +3956,14 @@ export const ApplicationProvider = () =>
         mountsChanged ||
         swarmChanged ||
         labelsChanged;
-      return changed ? { action: "update" as const } : undefined;
+      if (changed) return { action: "update" as const };
+      // State holds no file content, so an unchanged plan reads the rows
+      // and files: one changed in the dashboard or on the server is put
+      // back, and a row the reconcile would refuse fails it there.
+      const declaredMounts = desired.mounts && resolveMounts(output.appName, desired.mounts);
+      return (yield* mountsDrifted(output, declaredMounts))
+        ? { action: "update" as const }
+        : undefined;
     }),
 
     read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
@@ -3874,7 +3978,12 @@ export const ApplicationProvider = () =>
       const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
         const live = yield* findApplication(output.applicationId);
-        if (live === undefined) return undefined;
+        // Drift repair makes a resource read as gone again from its stored
+        // props, without a diff, so the diff's refusal holds here too.
+        if (live === undefined) {
+          yield* checkReplaceable(output.applicationId, output, olds);
+          return undefined;
+        }
         // An application moved in the dashboard is not recorded on its new server.
         yield* onServer(live, output.serverId ?? null);
         // State records a raw value only when it was the declared one.
@@ -4076,6 +4185,12 @@ export const ApplicationProvider = () =>
         });
       }
       if (current === undefined) {
+        // Drift repair and a replacement hand reconcile no output, but the
+        // state row still records the earlier generations, whose volumes a
+        // new appName could swap for new, empty ones.
+        for (const earlier of yield* recordedGenerations(fqn)) {
+          yield* checkReplaceable(earlier.applicationId, earlier, news);
+        }
         // An application runs on a server only when the server can take
         // it. A Git source needs one node, so none is created on another
         // Swarm, nor for a source that names something unusable.

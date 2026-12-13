@@ -84,6 +84,16 @@ export const defaultVolumeName = (appName: string, key: string) => `${appName}-$
 /** Where Dokploy keeps a managed file, under the application's `files` folder. */
 export const filePathOf = (key: string) => `alchemy-${key}`;
 
+/**
+ * The host path Dokploy binds a managed file from:
+ * `/etc/dokploy/applications/<appName>/files/<filePath>`, as probed on the
+ * Dokploy server (`extras/docker.getConfig.mount-after-deploy.json`). A
+ * remote server is not probed; another path there fails the rollout check
+ * rather than passing it.
+ */
+export const fileSource = (appName: string, filePath: string) =>
+  `/etc/dokploy/applications/${appName}/files/${filePath}`;
+
 /** The declared mounts with their volume names and file paths, for `appName`. */
 export const resolveMounts = (
   appName: string,
@@ -100,8 +110,10 @@ const sourceOf = (mount: DesiredMount | ManagedMount) =>
 
 /**
  * The mounts as one sorted list of `key=type:source:mountPath`, for
- * comparing rollouts. Content is not part of it: Dokploy writes a file to
- * the server at once, and the running container sees it with no deploy.
+ * comparing rollouts. Content is not part of it, so neither state nor a
+ * log ever holds it or a digest of it: a reconcile that writes a file's
+ * content deploys because it wrote, and records the rollout pending until
+ * the deploy succeeds.
  */
 export const mountsComponent = (
   mounts: ReadonlyArray<DesiredMount | ManagedMount>,
@@ -200,8 +212,10 @@ const holds = (live: LiveMount, mount: ManagedMount) =>
  *   volume or file, is an {@link ApplicationMountConflict}.
  *
  * `desired` undefined means the props leave mounts alone: nothing is
- * written, the recorded rows stay recorded, and only the conflict on an
- * `unsettled` path is checked.
+ * written and the recorded rows stay recorded. A recorded row that now
+ * holds another type, volume or file is still an
+ * {@link ApplicationMountChanged}, since a deploy would mount it, and a
+ * live row on an `unsettled` path still an {@link ApplicationMountConflict}.
  */
 export const planMounts = (
   applicationId: string,
@@ -233,7 +247,6 @@ export const planMounts = (
       mountPath: held.mountPath,
     });
   }
-  if (desired === undefined) return { keep: [], update: [], create: [], remove: [], siblings };
   const liveById = new Map(live.map((row) => [row.mountId, row]));
   const drifted = recorded.find((mount) => {
     const row = liveById.get(mount.mountId);
@@ -242,6 +255,7 @@ export const planMounts = (
   if (drifted !== undefined) {
     return new ApplicationMountChanged({ applicationId, key: drifted.key, reason: "live" });
   }
+  if (desired === undefined) return { keep: [], update: [], create: [], remove: [], siblings };
 
   const keep: Array<ManagedMount> = [];
   const update: Array<MountUpdate> = [];
@@ -287,8 +301,8 @@ export interface MountCheck {
 
 /**
  * Whether the service runs `check`: each named volume mounted whole on its
- * path, each file bound from the application's `files` folder on its
- * path, and nothing mounted on an absent path.
+ * path, each file bound from exactly its {@link fileSource} on its path,
+ * and nothing mounted on an absent path.
  */
 export const runsMounts = (check: MountCheck, mounts: ReadonlyArray<ServiceMount>): boolean =>
   check.present.every((wanted) =>
@@ -300,6 +314,6 @@ export const runsMounts = (check: MountCheck, mounts: ReadonlyArray<ServiceMount
           (mount.subpath === undefined || mount.subpath === "")
         : mount.type === "bind" &&
           mount.target === wanted.mountPath &&
-          (mount.source?.endsWith(`/${check.appName}/files/${wanted.filePath}`) ?? false),
+          mount.source === fileSource(check.appName, wanted.filePath),
     ),
   ) && !mounts.some((mount) => check.absent.includes(mount.target));

@@ -19,7 +19,15 @@ import {
 } from "../src/internal/Mounts.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { DOCKER_APP_COLUMNS, type Reply, type Route } from "./fakeDokploy.ts";
-import { diffArgs, instance, noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
+import {
+  diffArgs,
+  instance,
+  notFound,
+  noteTaker,
+  provide,
+  providerOf,
+  stamp,
+} from "./providerHarness.ts";
 
 const owner = { stack: "test-stack", stage: "test", logicalId: "Res" };
 const created = workloadMarker(owner, "created", "a1");
@@ -330,6 +338,34 @@ const diff = (current: ApplicationAttributes, news: object, olds: object = props
     provider.diff!({ ...diffArgs(current, olds), news: news as never }),
   );
 
+/** The props with the config file's content set to `content`. */
+const withContent = (content: string): ApplicationProps => ({
+  ...props,
+  mounts: {
+    ...props.mounts,
+    config: { type: "file", mountPath: "/app/config.json", content: Redacted.make(content) },
+  },
+});
+
+/** Routes under which `a1` is shown gone from environment `e1`. */
+const gone: Record<string, Route> = {
+  "application.one": notFound("application.one", "Service not found"),
+  "environment.one": ok({
+    environmentId: "e1",
+    name: "production",
+    description: null,
+    projectId: "p1",
+    isDefault: true,
+    env: "",
+  }),
+  "project.one": ok({ environments: [{ environmentId: "e1", applications: [] }] }),
+};
+
+const read = (current: ApplicationAttributes, olds: ApplicationProps) =>
+  Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+    provider.read!({ id: "Res", fqn: "Res", instanceId: "instance", olds, output: current }),
+  );
+
 const desiredOf = (value: ApplicationProps["mounts"]) =>
   Effect.map(checkProps({ ...props, mounts: value }), (desired) =>
     resolveMounts(APP, desired.mounts ?? []),
@@ -478,6 +514,22 @@ describe("planMounts", () => {
     });
   });
 
+  it("refuses a recorded row changed in the dashboard even when the props leave mounts alone", () => {
+    const swapped = [liveRow(volumeRow({ volumeName: "someone-else" })), liveRow(fileRow())];
+    expect(planMounts("a1", undefined, managed, swapped)).toMatchObject({
+      _tag: "Dokploy.ApplicationMountChanged",
+      key: "data",
+      reason: "live",
+    });
+    expect(planMounts("a1", undefined, managed, [volumeRow(), fileRow()].map(liveRow))).toEqual({
+      keep: [],
+      update: [],
+      create: [],
+      remove: [],
+      siblings: [],
+    });
+  });
+
   it.effect("refuses a key whose volume or type changes, and a row changed in the dashboard", () =>
     Effect.gen(function* () {
       const live = [volumeRow(), fileRow()].map(liveRow);
@@ -520,6 +572,10 @@ describe("runsMounts", () => {
     ["another volume", [{ ...mounts[0]!, source: "other" }, mounts[1]!]],
     ["a subpath of the volume", [{ ...mounts[0]!, subpath: "x" }, mounts[1]!]],
     ["another file", [mounts[0]!, { ...mounts[1]!, source: "/etc/passwd" }]],
+    [
+      "the file's path under another folder",
+      [mounts[0]!, { ...mounts[1]!, source: `/mnt/copy${FILES}/alchemy-config` }],
+    ],
     ["a mount on an absent path", [...mounts, { type: "bind", source: "/x", target: "/gone" }]],
   ])("fails with %s", (_, running) => {
     expect(runsMounts(check, running)).toBe(false);
@@ -587,24 +643,65 @@ describe("Application mounts reconcile", () => {
     }),
   );
 
-  it.effect("writes new content in place, reads it back, and deploys nothing", () =>
+  it.live("writes new content in place, reads it back, and deploys so a restart reads it", () =>
     Effect.gen(function* () {
       const { fake } = fakeApp([volumeRow(), fileRow()]);
-      const news: ApplicationProps = {
-        ...props,
-        mounts: {
-          ...props.mounts,
-          config: {
-            type: "file",
-            mountPath: "/app/config.json",
-            content: Redacted.make('{"v":2}'),
-          },
-        },
-      };
-      yield* reconcile(output, news).pipe(provide(fake));
-      expect(written(fake.calls)).toEqual({ "mounts.update": 1 });
+      const { notes, session } = noteTaker();
+      const result = yield* Effect.flatMap(
+        providerOf<Application>("Dokploy.Application"),
+        (provider) =>
+          provider.reconcile({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            news: { ...withContent('{"v":2}'), rollout: quick },
+            olds: props,
+            output,
+            session,
+            bindings: [],
+          }),
+      ).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "mounts.update": 1, "application.deploy": 1 });
       expect(fake.bodies["mounts.update"]).toEqual([{ mountId: "m-config", content: '{"v":2}' }]);
+      expect(result.deploymentId).not.toBe(output.deploymentId);
+      expect(result.rolloutPending).toBe(undefined);
+      expect(result.rollout).toEqual(output.rollout);
+      expect(JSON.stringify([result, notes])).not.toContain('{"v":2}');
     }),
+  );
+
+  it.live(
+    "records the rollout pending before new content, and deploys after an interrupted one",
+    () =>
+      Effect.gen(function* () {
+        const news = {
+          ...withContent('{"v":2}'),
+          rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+        } satisfies ApplicationProps;
+        // The fake never lists the deploy, so the rollout fails after the write.
+        const { fake } = fakeApp([volumeRow(), fileRow()], { "deployment.all": ok([]) });
+        const attr = yield* Effect.gen(function* () {
+          yield* Effect.flip(reconcile(output, news));
+          const state = yield* yield* State.State;
+          const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+          return (row as unknown as { readonly attr: ApplicationAttributes }).attr;
+        }).pipe(provide(fake, { Res: engineRow(output) }));
+        expect(written(fake.calls)).toEqual({ "mounts.update": 1, "application.deploy": 1 });
+        expect(attr.rolloutPending).toBe(true);
+        expect(attr.rollout).toEqual(output.rollout);
+        expect(JSON.stringify(attr)).not.toContain('{"v":2}');
+
+        // The row and file already hold the content, and the props are the
+        // same: only the pending rollout says the container has not read it.
+        const again = fakeApp([volumeRow(), fileRow({ content: '{"v":2}' })]);
+        const retry = { ...news, rollout: quick };
+        expect(yield* diff(attr, retry, retry).pipe(provide(again.fake))).toEqual({
+          action: "update",
+        });
+        const result = yield* reconcile(attr, retry, retry).pipe(provide(again.fake));
+        expect(written(again.fake.calls)).toEqual({ "application.deploy": 1 });
+        expect(result.rolloutPending).toBe(undefined);
+      }),
   );
 
   it.effect("writes the content again when the file on the server differs from the row", () =>
@@ -688,7 +785,7 @@ describe("Application mounts reconcile", () => {
     }),
   );
 
-  it.effect("leaves the mounts alone and reads none when the props omit them", () =>
+  it.effect("leaves the mounts alone and reads no file when the props omit them", () =>
     Effect.gen(function* () {
       const { fake } = fakeApp([volumeRow({ mountId: "theirs" })]);
       const { mounts: _, ...rest } = props;
@@ -696,6 +793,40 @@ describe("Application mounts reconcile", () => {
       expect(written(fake.calls)).toEqual({});
       expect(fake.calls["mounts.readFileContent"]).toBe(undefined);
       expect(result.mounts).toEqual(managed);
+    }),
+  );
+
+  it.effect(
+    "refuses a deploy of recorded mounts the props omit on a Swarm of more than one node",
+    () =>
+      Effect.gen(function* () {
+        const { fake } = fakeApp([volumeRow(), fileRow()], {
+          "swarm.getNodes": ok([
+            { ID: "n1", Status: "Ready", Availability: "Active" },
+            { ID: "n2", Status: "Ready", Availability: "Active" },
+          ]),
+        });
+        const { mounts: _, ...rest } = props;
+        const error = yield* Effect.flip(
+          reconcile(output, { ...rest, replicas: 2 }).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationMountsNeedSingleNode",
+          nodes: 2,
+        });
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
+  it.effect("refuses a deploy of a recorded volume swapped in the dashboard when omitted", () =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp([volumeRow({ volumeName: "theirs" }), fileRow()]);
+      const { mounts: _, ...rest } = props;
+      const error = yield* Effect.flip(
+        reconcile(output, { ...rest, replicas: 2 }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationMountChanged", key: "data" });
+      expect(written(fake.calls)).toEqual({});
     }),
   );
 
@@ -747,6 +878,124 @@ describe("Application mounts diff", () => {
       const { fake } = fakeApp([volumeRow(), fileRow()]);
       const news = { ...props, mounts: { ...props.mounts, ...change } };
       expect(yield* diff(output, news).pipe(provide(fake))).toEqual({ action: "update" });
+    }),
+  );
+
+  it.effect.each([
+    ["a file changed on the server", [volumeRow(), fileRow()], () => "tampered"],
+    ["a managed row gone", [fileRow()], undefined],
+    [
+      "a managed row moved in the dashboard",
+      [volumeRow({ mountPath: "/x" }), fileRow()],
+      undefined,
+    ],
+    ["a managed volume swapped", [volumeRow({ volumeName: "theirs" }), fileRow()], undefined],
+    [
+      "an unmanaged row on a declared path",
+      [
+        volumeRow(),
+        fileRow(),
+        volumeRow({ mountId: "x", mountPath: "/app/config.json", volumeName: "theirs" }),
+      ],
+      undefined,
+    ],
+  ] as const)("updates unchanged props for %s", ([, live, disk]) =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp(live, {}, disk);
+      expect(yield* diff(output, props).pipe(provide(fake))).toEqual({ action: "update" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("updates props that omit mounts when a recorded volume was swapped", () =>
+    Effect.gen(function* () {
+      const { mounts: _, ...rest } = props;
+      const { fake } = fakeApp([volumeRow({ volumeName: "theirs" }), fileRow()]);
+      expect(yield* diff(output, rest, rest).pipe(provide(fake))).toEqual({ action: "update" });
+      const same = fakeApp([volumeRow(), fileRow()]);
+      expect(yield* diff(output, rest, rest).pipe(provide(same.fake))).toBe(undefined);
+      expect(same.fake.calls["mounts.readFileContent"]).toBe(undefined);
+    }),
+  );
+});
+
+describe("Application mounts replacement", () => {
+  const { mounts: _, ...omitted } = props;
+  const files: ApplicationProps["mounts"] = { config: props.mounts!.config! };
+  const fileOnly: ApplicationAttributes = {
+    ...output,
+    mounts: [managed[1]!],
+  };
+
+  it.effect.each([
+    ["recorded volumes", output, props],
+    ["recorded volumes the props omit", output, omitted],
+    [
+      "a volume an interrupted deploy may have made",
+      { ...fileOnly, mountsUnsettled: ["/data"] },
+      { ...props, mounts: files },
+    ],
+    ["a volume the props declare", fileOnly, props],
+  ] as const)("refuses to replace a gone application with %s", ([, current, news]) =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp([], gone);
+      const error = yield* Effect.flip(diff(current, news).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationReplacementRefused",
+        applicationId: "a1",
+        reason: "gone-with-volumes",
+      });
+      // Drift repair reads the gone application from its stored props.
+      const read_ = yield* Effect.flip(read(current, news).pipe(provide(fake)));
+      expect(read_).toMatchObject({ reason: "gone-with-volumes" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses to replace a gone application whose mounts are not known yet", () =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp([], gone);
+      const news = { ...props, mounts: Effect.succeed(props.mounts) };
+      const error = yield* Effect.flip(diff(fileOnly, news).pipe(provide(fake)));
+      expect(error).toMatchObject({ reason: "gone-mounts-unknown" });
+    }),
+  );
+
+  it.effect("replaces a gone application that only had files", () =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp([], gone);
+      expect(yield* diff(fileOnly, { ...props, mounts: files }).pipe(provide(fake))).toEqual({
+        action: "replace",
+      });
+    }),
+  );
+
+  it.effect.each([
+    ["drift repair", { ...engineRow(output), status: "created" }],
+    [
+      "a replacement",
+      {
+        ...engineRow({ ...fileOnly, applicationId: "a0" }),
+        status: "replacing",
+        instanceId: "instance",
+        attr: undefined,
+        old: { ...engineRow(output), status: "created", instanceId: "old" },
+      },
+    ],
+  ] as const)("creates nothing in %s of a gone application with volumes", ([, row]) =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp([], { ...gone, "project.all": ok([]) });
+      const { mounts: _, ...rest } = props;
+      const error = yield* Effect.flip(
+        reconcile(undefined, rest).pipe(provide(fake, { Res: row })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationReplacementRefused",
+        applicationId: "a1",
+        reason: "gone-with-volumes",
+      });
+      expect(fake.calls["application.create"]).toBe(undefined);
+      expect(written(fake.calls)).toEqual({});
     }),
   );
 });
