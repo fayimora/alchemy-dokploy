@@ -1,22 +1,19 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
-import * as Provider from "alchemy/Provider";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as DockerApi from "../../src/api/docker.ts";
 import * as LibSQLApi from "../../src/api/libsql.ts";
 import { LIBSQL_DATA_PATH, LIBSQL_IMAGE } from "../../src/api/libsql.ts";
+import { LibSQL, Project, type LibSQLProps } from "../../src/index.ts";
+import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 
 const SQLD =
   "sqld --db-path iku.db --http-listen-addr 0.0.0.0:8080 --grpc-listen-addr 0.0.0.0:5001 --admin-listen-addr 0.0.0.0:5000";
-import { LibSQL, LibSQLProvider, type LibSQLProps } from "../../src/LibSQL.ts";
-import { Project } from "../../src/Project.ts";
-import { Providers, providers } from "../../src/Providers.ts";
-import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 
 // `Dokploy.LibSQL` against the test instance: create, deploy, the image,
 // arguments, env and volume the service runs, drift repair of what a
-// dashboard update resets, and destroy keeping the volume. LibSQL is not
-// registered in `providers()` yet, so this file adds it.
+// dashboard update resets, and destroy keeping the volume, through the
+// package entry and the providers `providers()` registers.
 //
 // Only the stack's guarded destroy removes the database: no fixture ledger
 // records a LibSQL database yet, so nothing here can prove a row is still
@@ -25,18 +22,7 @@ import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./help
 // project by its own rules. The data volume `<appName>-data` is kept
 // either way, as destroy keeps it; remove it by hand.
 
-/** The Dokploy providers with LibSQL added. */
-const withLibSQL = Layer.effect(
-  Providers,
-  Effect.gen(function* () {
-    const base = yield* Providers;
-    const own = yield* Provider.collection([LibSQL]);
-    const all = { ...base.providers, ...own.providers };
-    return { ...base, get: ((type: string) => all[type]) as typeof base.get, providers: all };
-  }),
-).pipe(Layer.provide(LibSQLProvider()), Layer.provideMerge(providers()));
-
-const { test } = liveTest({ providers: withLibSQL as never });
+const { test } = liveTest();
 
 const password = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>

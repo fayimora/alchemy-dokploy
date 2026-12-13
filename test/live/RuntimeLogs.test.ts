@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
-import { Application } from "../../src/Application.ts";
-import { Compose } from "../../src/Compose.ts";
-import { Project } from "../../src/Project.ts";
-import { readApplicationLogs, readComposeLogs } from "../../src/RuntimeLogs.ts";
+import {
+  Application,
+  Compose,
+  Project,
+  readApplicationLogs,
+  readComposeLogs,
+} from "../../src/index.ts";
 import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 
 const { test } = liveTest();

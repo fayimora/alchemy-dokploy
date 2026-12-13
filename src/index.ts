@@ -37,8 +37,11 @@ export {
   type ApplicationGitLabSource,
   type ApplicationGitSource,
   type ApplicationHealthCheck,
+  type ApplicationFileMountProps,
   type ApplicationLimits,
   type ApplicationLookup,
+  type ApplicationMount,
+  type ApplicationMountProps,
   type ApplicationPlacement,
   type ApplicationPort,
   type ApplicationPortProps,
@@ -50,6 +53,7 @@ export {
   type ApplicationSourceProps,
   type ApplicationSwarm,
   type ApplicationUpdateConfig,
+  type ApplicationVolumeMountProps,
   type RolloutFingerprint,
   type UndeclaredValue,
 } from "./Application.ts";
@@ -138,6 +142,10 @@ export {
   ApplicationLabelConflict,
   ApplicationLiveSettingOverridesProps,
   ApplicationManagedElsewhere,
+  ApplicationMountChanged,
+  ApplicationMountConflict,
+  ApplicationMountContentUnverified,
+  ApplicationMountsNeedSingleNode,
   ApplicationNotInEnvironment,
   ApplicationNotInOrganization,
   ApplicationNodeChanged,
@@ -158,6 +166,54 @@ export {
   ApplicationUnsupported,
 } from "./Application.ts";
 export { ApplicationNotFound } from "./api/application.ts";
+export { MountNotFound } from "./api/mount.ts";
+export {
+  readApplicationLogs,
+  readComposeLogs,
+  RuntimeLogsInvalidOptions,
+  RuntimeLogsUnavailable,
+  type ComposeLogOptions,
+  type ComposeLogs,
+  type LogOptions,
+  type RuntimeLogs,
+  type RuntimeLogsReason,
+} from "./RuntimeLogs.ts";
+export {
+  InvalidRedirectProps,
+  Redirect,
+  RedirectApplicationChanged,
+  RedirectConflict,
+  RedirectGone,
+  RedirectRenameUnsupported,
+  RedirectTypeChanged,
+  type RedirectAttributes,
+  type RedirectProps,
+} from "./Redirect.ts";
+export { RedirectNotFound } from "./api/redirect.ts";
+export {
+  BasicAuth,
+  BasicAuthApplicationChanged,
+  BasicAuthGone,
+  BasicAuthRenameUnsupported,
+  BasicAuthTypeChanged,
+  BasicAuthUpdateUnconfirmed,
+  BasicAuthUsernameShared,
+  BasicAuthUsernameTaken,
+  InvalidBasicAuthProps,
+  type BasicAuthAttributes,
+  type BasicAuthProps,
+} from "./BasicAuth.ts";
+export { SecurityNotFound } from "./api/security.ts";
+export {
+  MiddlewareAbsenceNotConfirmed,
+  MiddlewareAttemptOpen,
+  MiddlewareAttemptUnreadable,
+  MiddlewareCreateAmbiguous,
+  MiddlewareCreateUnconfirmed,
+  MiddlewareRepairNeedsDeploy,
+  MiddlewareRowMismatch,
+  type MiddlewareObject,
+} from "./internal/ApplicationMiddleware.ts";
 export { WorkloadServerUnusable } from "./internal/ServerPlacement.ts";
 export {
   ServiceDrifted,
@@ -259,6 +315,13 @@ export {
 } from "./MariaDB.ts";
 export { Mongo, type MongoAttributes, type MongoLookup, type MongoProps } from "./Mongo.ts";
 export { Redis, type RedisAttributes, type RedisLookup, type RedisProps } from "./Redis.ts";
+export { LibSQL, type LibSQLAttributes, type LibSQLProps } from "./LibSQL.ts";
+export {
+  LibSQLAbsenceUnconfirmed,
+  LibSQLChangeUnsupported,
+  LibSQLCreateUnconfirmed,
+  LibSQLRowLost,
+} from "./internal/LibSQLChecks.ts";
 export type { DatabaseRollout } from "./internal/Database.ts";
 export {
   Compose,

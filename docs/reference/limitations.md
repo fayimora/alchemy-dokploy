@@ -6,8 +6,9 @@ This page lists what the provider does not do, and the gaps that you have to cov
 
 The engine stores props as they are, so these secrets sit in state. Use a state store approved for secrets.
 
-- Application env values and pull passwords.
-- Database passwords, and a Service's bound database passwords.
+- Application env values and pull passwords, and the content of an application's managed files.
+- Database passwords, LibSQL passwords included, and a Service's bound database passwords.
+- BasicAuth passwords.
 - Compose files and env.
 - Given SSH private keys, and certificate private keys.
 - Notification and Git connection secrets.
@@ -130,6 +131,23 @@ Two more limits apply to builds:
 
 - A remote server must build with Docker's default builder, as Dokploy's server setup installs it. A non-default Buildx builder that does not load images into the server's Docker can finish a build without replacing the application's image tag. The service then keeps running the previous image while `commit` reports the new checkout.
 - Do not register the same machine twice as a server when its applications use SSH sources. Dokploy serializes builds per registration, not per machine.
+
+## Redirects and BasicAuth
+
+- Ownership of a redirect or BasicAuth entry is the id in state: nothing in Dokploy marks it, so nuke never lists them.
+- Writes on one instance take turns only in one process. Deploys in other processes are not locked out, and the duplicate checks are made just before each write.
+- A lost create whose row lands after the resource was destroyed is left with its marker. Delete it in the dashboard.
+
+## LibSQL
+
+- LibSQL is a first release: one primary on the Dokploy server, no remote server, published port, adoption, replica, Service binding, or backup.
+- Its password, user, and namespaces cannot change after the create.
+- Its data volume outlives it, as for the other databases.
+
+## Runtime logs
+
+- The actions read at most 1,000 lines and 1,000,000 characters, and expose neither `since` nor `search`.
+- A container that starts after the action's listing is not ruled out.
 
 ## Repair
 

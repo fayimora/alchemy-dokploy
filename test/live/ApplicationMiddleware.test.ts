@@ -1,27 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { expect } from "@effect/vitest";
-import * as Provider from "alchemy/Provider";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as MiddlewareApi from "../../src/api/applicationMiddleware.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as RedirectApi from "../../src/api/redirect.ts";
 import * as SecurityApi from "../../src/api/security.ts";
-import { BasicAuth, BasicAuthProvider } from "../../src/BasicAuth.ts";
-import { apiClients, Providers } from "../../src/Providers.ts";
-import { Redirect, RedirectProvider } from "../../src/Redirect.ts";
+import { BasicAuth, Redirect } from "../../src/index.ts";
 import { failure, failureTag, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 
-// Redirect and BasicAuth are not registered in `providers()` yet, so this
-// file builds its own layer. Traefik's answers to redirects and BasicAuth
-// are recorded by the application extras probe (`probes/RESULTS.md`,
-// claim 16); these tests check the rows the provider manages.
-const { test } = liveTest({
-  providers: Layer.effect(Providers, Provider.collection([Redirect, BasicAuth])).pipe(
-    Layer.provide(Layer.mergeAll(RedirectProvider(), BasicAuthProvider())),
-    Layer.provideMerge(apiClients()),
-  ),
-});
+// Redirect and BasicAuth from the package entry, with the providers
+// `providers()` registers. Traefik's answers to redirects and BasicAuth are
+// recorded by the application extras probe (`probes/RESULTS.md`, claim
+// 16); these tests check the rows the provider manages.
+const { test } = liveTest();
 
 /** Make a project with one application, run `body` on it, and delete both whatever happens. */
 const withApplication = <A, E, R>(

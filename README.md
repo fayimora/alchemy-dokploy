@@ -71,8 +71,8 @@ Each name links to its reference page. A resource marked "lookup" is made in the
 | Area | Resources |
 |---|---|
 | Projects | [`Project`](docs/reference/resources/project.md), [`Environment`](docs/reference/resources/environment.md), [`Tag`](docs/reference/resources/tag.md), [`ProjectTag`](docs/reference/resources/project-tag.md) |
-| Workloads | [`Application`](docs/reference/resources/application.md), [`Service`](docs/reference/resources/service.md), [`Compose`](docs/reference/resources/compose.md), [`Domain`](docs/reference/resources/domain.md), [`Schedule`](docs/reference/resources/schedule.md), [`Network`](docs/reference/resources/network.md) |
-| Databases | [`Postgres`](docs/reference/resources/postgres.md), [`MySQL`](docs/reference/resources/mysql.md), [`MariaDB`](docs/reference/resources/mariadb.md), [`Mongo`](docs/reference/resources/mongo.md), [`Redis`](docs/reference/resources/redis.md) |
+| Workloads | [`Application`](docs/reference/resources/application.md), [`Service`](docs/reference/resources/service.md), [`Compose`](docs/reference/resources/compose.md), [`Domain`](docs/reference/resources/domain.md), [`Redirect`](docs/reference/resources/redirect.md), [`BasicAuth`](docs/reference/resources/basic-auth.md), [`Schedule`](docs/reference/resources/schedule.md), [`Network`](docs/reference/resources/network.md) |
+| Databases | [`Postgres`](docs/reference/resources/postgres.md), [`MySQL`](docs/reference/resources/mysql.md), [`MariaDB`](docs/reference/resources/mariadb.md), [`Mongo`](docs/reference/resources/mongo.md), [`Redis`](docs/reference/resources/redis.md), [`LibSQL`](docs/reference/resources/libsql.md) |
 | Backups | [`Backup`](docs/reference/resources/backup.md), [`VolumeBackup`](docs/reference/resources/volume-backup.md), [`Destination`](docs/reference/resources/destination.md) (lookup) |
 | Servers | [`Server`](docs/reference/resources/server.md) |
 | Credentials and connections | [`SshKey`](docs/reference/resources/ssh-key.md), [`Certificate`](docs/reference/resources/certificate.md), [`Registry`](docs/reference/resources/registry.md) (lookup), [`GiteaConnection`](docs/reference/resources/gitea-connection.md), [`GitLabConnection`](docs/reference/resources/gitlab-connection.md), [`BitbucketConnection`](docs/reference/resources/bitbucket-connection.md), [`GitHubConnection`](docs/reference/resources/github-connection.md) (lookup) |
@@ -83,7 +83,7 @@ Each name links to its reference page. A resource marked "lookup" is made in the
 
 - [Getting started](docs/getting-started.md) deploys a first application.
 - [Guides](docs/README.md#guides) cover single tasks, such as adopting existing resources or deploying to a remote server.
-- [Reference](docs/README.md#reference) describes every resource, error, and package export.
+- [Reference](docs/README.md#reference) describes every resource, action, error, and package export, including [runtime logs](docs/reference/runtime-logs.md).
 - [Explanation](docs/README.md#explanation) covers ownership, secrets in state, lost answers, and remote servers.
 
 ## Contributing

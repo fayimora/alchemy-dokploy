@@ -21,7 +21,7 @@ yield* Dokploy.Redirect("WWW", {
 
 ## State
 
-The attributes hold `redirectId`, `applicationId`, `regex`, `replacement`, `permanent`, and the Dokploy target. A create in flight also records its create intent: the application, the ids of its redirects before the create, the attempt's marker regex, and, once seen, the id of the redirect the attempt made.
+The attributes hold `redirectId`, `applicationId`, `regex`, `replacement`, `permanent`, and the Dokploy target. A create in flight also records its create intent: the Dokploy target, the application, the ids of its redirects before the create, the attempt's marker regex, and, once seen, the id of the redirect the attempt made.
 
 ## Ownership
 
@@ -34,6 +34,8 @@ A redirect has no place for an ownership marker, so ownership is the id in state
   3. It lists the redirects again, records the id of the one new redirect with the marker, and only then sets the declared props.
 - The provider never claims a redirect by its declared props. A redirect someone adds with the declared regex, even after a refused or lost create, is never claimed, changed, or deleted: the create fails with `RedirectConflict`.
 - If the create's answer is lost, the provider looks for the marked redirect at once. If it is not there yet, the deploy fails with `MiddlewareCreateUnconfirmed` and state keeps the attempt. The next deploy, or a destroy, looks for it again. A deploy that must create again sends the same marker.
+- Every attempt records the Dokploy instance and organization it was sent to. A later deploy or destroy binds to that target before it reads anything for the attempt, so an attempt's id or marker is never looked for on another target: the hook fails with `TargetMismatch`. An attempt that state records without its target, application, or marker fails with `MiddlewareAttemptUnreadable`, and nothing is read or sent.
+- The provider sends a create only after state records the attempt, and changes the new redirect only after state records its id. If state cannot record either, as in drift repair, the hook fails with `MiddlewareRepairNeedsDeploy` and sends nothing more. Run a deploy.
 - If more than one new redirect has the marker, the deploy fails with `MiddlewareCreateAmbiguous` and claims none. Delete all but one in the dashboard, then deploy again.
 - If an open attempt was on another application than the declared one, the deploy fails with `MiddlewareAttemptOpen` and sends nothing. Set `applicationId` back and deploy, or destroy the resource, which looks for the redirect once more. An attempt Dokploy refused does not block.
 - If the declared regex is taken between the marked create and the change, the deploy fails with `RedirectConflict`. State keeps the id of the marked redirect, and the next deploy sets it, or a destroy deletes it.

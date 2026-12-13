@@ -9,6 +9,7 @@ import { ApiKey, ApiKeyProvider } from "./ApiKey.ts";
 import { Application, ApplicationProvider } from "./Application.ts";
 import { DokployAuth } from "./AuthProvider.ts";
 import { Backup, BackupProvider } from "./Backup.ts";
+import { BasicAuth, BasicAuthProvider } from "./BasicAuth.ts";
 import { BitbucketConnection, BitbucketConnectionProvider } from "./BitbucketConnection.ts";
 import { Certificate, CertificateProvider } from "./Certificate.ts";
 import { Compose, ComposeProvider } from "./Compose.ts";
@@ -27,6 +28,7 @@ import {
 import { InstancePanelSettings, InstancePanelSettingsProvider } from "./InstancePanelSettings.ts";
 import { Target } from "./internal/Target.ts";
 import { transport } from "./internal/Transport.ts";
+import { LibSQL, LibSQLProvider } from "./LibSQL.ts";
 import { MariaDB, MariaDBProvider } from "./MariaDB.ts";
 import { Member, MemberProvider } from "./Member.ts";
 import { Mongo, MongoProvider } from "./Mongo.ts";
@@ -45,6 +47,7 @@ import {
 import { Postgres, PostgresProvider } from "./Postgres.ts";
 import { Project, ProjectProvider } from "./Project.ts";
 import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
+import { Redirect, RedirectProvider } from "./Redirect.ts";
 import { Redis, RedisProvider } from "./Redis.ts";
 import { Registry, RegistryProvider } from "./Registry.ts";
 import { Schedule, ScheduleProvider } from "./Schedule.ts";
@@ -94,11 +97,14 @@ export const providers = () =>
       Application,
       ServiceResource,
       Domain,
+      Redirect,
+      BasicAuth,
       Postgres,
       MySQL,
       MariaDB,
       Mongo,
       Redis,
+      LibSQL,
       Compose,
       Schedule,
       Destination,
@@ -140,11 +146,14 @@ export const providers = () =>
         ApplicationProvider(),
         ServiceProvider(),
         DomainProvider(),
+        RedirectProvider(),
+        BasicAuthProvider(),
         PostgresProvider(),
         MySQLProvider(),
         MariaDBProvider(),
         MongoProvider(),
         RedisProvider(),
+        LibSQLProvider(),
         ComposeProvider(),
         ScheduleProvider(),
         DestinationProvider(),

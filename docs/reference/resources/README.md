@@ -21,6 +21,8 @@ Two rules apply to every resource: [Renames](#renames) and [Unfinished destroys]
 | [`Dokploy.Service`](service.md) | An Effect HTTP program that Dokploy builds and runs as one application. The page also covers the database bindings `Dokploy.ConnectPostgres`, `Dokploy.ConnectMySQL`, `Dokploy.ConnectMongo`, and `Dokploy.ConnectRedis`. |
 | [`Dokploy.Compose`](compose.md) | A raw Docker Compose file, with the Traefik domains of its services. |
 | [`Dokploy.Domain`](domain.md) | A host and path of an application, routed through Traefik. |
+| [`Dokploy.Redirect`](redirect.md) | A regex redirect on an application's Traefik routers. |
+| [`Dokploy.BasicAuth`](basic-auth.md) | A username and password that Traefik asks for before it forwards a request to an application. |
 | [`Dokploy.Schedule`](schedule.md) | A cron job in a container of an application or of a Compose service. |
 | [`Dokploy.Network`](network.md) | A Docker network that Compose services in different projects share. |
 
@@ -33,6 +35,7 @@ Two rules apply to every resource: [Renames](#renames) and [Unfinished destroys]
 | [`Dokploy.MariaDB`](mariadb.md) | A MariaDB database. |
 | [`Dokploy.Mongo`](mongo.md) | A Mongo database. |
 | [`Dokploy.Redis`](redis.md) | A Redis database. |
+| [`Dokploy.LibSQL`](libsql.md) | A LibSQL (`sqld`) primary on the Dokploy server. A first release, with fewer props than the other databases. |
 
 ## Backups
 

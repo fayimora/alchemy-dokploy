@@ -1,3 +1,4 @@
+import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
@@ -16,6 +17,7 @@ import {
   type BasicAuthAttributes,
   type BasicAuthProps,
 } from "../src/BasicAuth.ts";
+import * as Dokploy from "../src/index.ts";
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
 import {
@@ -28,9 +30,9 @@ import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { inPlan, instance, stamp } from "./providerHarness.ts";
 import { secretTrail } from "./secretTrail.ts";
 
-// Redirect and BasicAuth are not registered in `providers()` yet, so this
-// file wires their providers alone, against a fake Dokploy that keeps the
-// rows of one application as `application.one` lists them. Rows of other
+// This file wires the Redirect and BasicAuth providers alone, against a
+// fake Dokploy that keeps the rows of one application as `application.one`
+// lists them. Rows of other
 // applications are kept too, and only a direct read by id answers them.
 
 const APP = "app-1";
@@ -379,6 +381,7 @@ describe("Redirect", () => {
       // The marker never matches a URL Traefik sees, which starts with a scheme.
       expect(new RegExp(sent.regex).test("https://example.com/")).toBe(false);
       expect(result.row.createIntent).toEqual({
+        target: stamp,
         applicationId: APP,
         before: ["r0"],
         token: sent.regex,
@@ -422,6 +425,7 @@ describe("Redirect", () => {
         answered: false,
       });
       expect(result.intent).toEqual({
+        target: stamp,
         applicationId: APP,
         before: [],
         token: expect.stringMatching(REDIRECT_MARKER),
@@ -474,7 +478,12 @@ describe("Redirect", () => {
 
   it.effect("refuses to drop an open attempt on another application, not a refused one", () =>
     Effect.gen(function* () {
-      const open = { applicationId: "app-old", before: [], token: "^alchemy-attempt-0$" };
+      const open = {
+        target: stamp,
+        applicationId: "app-old",
+        before: [],
+        token: "^alchemy-attempt-0$",
+      };
       const fake = fakeApplication();
       const error = yield* Effect.flip(
         Effect.flatMap(redirectProvider, (provider) => provider.reconcile(hookArgs(WWW))).pipe(
@@ -585,7 +594,13 @@ describe("Redirect", () => {
     Effect.gen(function* () {
       const fake = fakeApplication();
       fake.redirects.push(redirectRow("r5", { applicationId: OTHER_APP }));
-      const proven = { applicationId: APP, before: [], token: "^alchemy-attempt-0$", id: "r5" };
+      const proven = {
+        target: stamp,
+        applicationId: APP,
+        before: [],
+        token: "^alchemy-attempt-0$",
+        id: "r5",
+      };
       const errors = yield* Effect.gen(function* () {
         const provider = yield* redirectProvider;
         return [
@@ -757,6 +772,7 @@ describe("BasicAuth", () => {
       expect(sent.password).not.toBe(CANARY);
       expect(sent.password.length).toBeGreaterThanOrEqual(32);
       expect(result.row.createIntent).toEqual({
+        target: stamp,
         applicationId: APP,
         before: [],
         token: sent.username,
@@ -782,6 +798,7 @@ describe("BasicAuth", () => {
       }).pipe(provide(fake, { Res: creating("Dokploy.BasicAuth", STAGE) }));
       expect(result.output).toMatchObject({ securityId: "s1", username: "stage" });
       expect(result.row.createIntent).toEqual({
+        target: stamp,
         applicationId: APP,
         before: [],
         token: expect.stringMatching(BASIC_MARKER),
@@ -855,7 +872,7 @@ describe("BasicAuth", () => {
       const fake = fakeApplication();
       const token = "alchemy-attempt-00000000000000000000000000000000";
       fake.security.push(entry("s5", token, "unknown"));
-      const proven = { applicationId: APP, before: [], token, id: "s5" };
+      const proven = { target: stamp, applicationId: APP, before: [], token, id: "s5" };
       const output = yield* Effect.flatMap(basicAuthProvider, (provider) =>
         provider.reconcile(hookArgs(STAGE)),
       ).pipe(provide(fake, { Res: creating("Dokploy.BasicAuth", STAGE, proven) }));
@@ -1054,6 +1071,192 @@ describe("BasicAuth", () => {
       }
       const accepted = yield* Effect.exit(declare("Stage", STAGE).pipe(provide(fake)));
       expect(Exit.isSuccess(accepted)).toBe(true);
+    }),
+  );
+});
+
+describe("create attempts of either kind", () => {
+  const OTHER_TARGET = { ...stamp, origin: "https://other-dokploy.test" };
+  const kinds = [
+    {
+      type: "Dokploy.Redirect",
+      props: WWW,
+      provider: redirectProvider as Effect.Effect<any, never, any>,
+      token: "^alchemy-attempt-00000000000000000000000000000000$",
+      create: "redirects.create",
+      one: "redirects.one",
+      add: (fake: Fake, id: string, token: string) =>
+        fake.redirects.push(redirectRow(id, { regex: token })),
+      markers: (fake: Fake) => fake.redirects.map((row) => row.regex),
+    },
+    {
+      type: "Dokploy.BasicAuth",
+      props: STAGE,
+      provider: basicAuthProvider as Effect.Effect<any, never, any>,
+      token: "alchemy-attempt-00000000000000000000000000000000",
+      create: "security.create",
+      one: "security.one",
+      add: (fake: Fake, id: string, token: string) => fake.security.push(entry(id, token)),
+      markers: (fake: Fake) => fake.security.map((row) => row.username),
+    },
+  ] as const;
+
+  for (const kind of kinds) {
+    it.effect(
+      `${kind.type}: never looks for an attempt on another target than the one it was sent to`,
+      () =>
+        Effect.gen(function* () {
+          // The credentials now reach another instance, where a row with the
+          // same id, carrying the same marker, happens to exist.
+          const fake = fakeApplication();
+          kind.add(fake, "x1", kind.token);
+          const sent = { target: OTHER_TARGET, applicationId: APP, before: [], token: kind.token };
+          for (const intent of [sent, { ...sent, id: "x1" }]) {
+            const errors = yield* Effect.gen(function* () {
+              const provider = yield* kind.provider;
+              return [
+                // A deploy, and a destroy, recover a `creating` row through read.
+                yield* Effect.flip(provider.read({ ...hookArgs(kind.props), olds: kind.props })),
+                yield* Effect.flip(provider.reconcile(hookArgs(kind.props))),
+              ];
+            }).pipe(provide(fake, { Res: creating(kind.type, kind.props, intent) }));
+            expect(errors).toMatchObject([
+              { _tag: "Dokploy.TargetMismatch", part: "origin" },
+              { _tag: "Dokploy.TargetMismatch", part: "origin" },
+            ]);
+          }
+          expect(fake.calls["application.one"]).toBeUndefined();
+          expect(fake.calls[kind.one]).toBeUndefined();
+          expect(writes(fake)).toEqual([]);
+        }),
+    );
+
+    it.effect(`${kind.type}: refuses an attempt state records without its target`, () =>
+      Effect.gen(function* () {
+        const fake = fakeApplication();
+        kind.add(fake, "x1", kind.token);
+        const unstamped = { applicationId: APP, before: [], token: kind.token };
+        const errors = yield* Effect.gen(function* () {
+          const provider = yield* kind.provider;
+          return [
+            yield* Effect.flip(provider.read({ ...hookArgs(kind.props), olds: kind.props })),
+            yield* Effect.flip(provider.reconcile(hookArgs(kind.props))),
+          ];
+        }).pipe(provide(fake, { Res: creating(kind.type, kind.props, unstamped) }));
+        expect(errors).toMatchObject([
+          { _tag: "Dokploy.MiddlewareAttemptUnreadable", fqn: "Res" },
+          { _tag: "Dokploy.MiddlewareAttemptUnreadable", fqn: "Res" },
+        ]);
+        expect(fake.calls["application.one"]).toBeUndefined();
+        expect(writes(fake)).toEqual([]);
+      }),
+    );
+
+    it.effect(`${kind.type}: sends no create when state cannot record the attempt`, () =>
+      Effect.gen(function* () {
+        const fake = fakeApplication();
+        // A row out of flight, as in drift repair, takes no create intent.
+        const settledRow = { ...creating(kind.type, kind.props), status: "created" };
+        const error = yield* Effect.flip(
+          Effect.flatMap(kind.provider, (provider) =>
+            provider.reconcile(hookArgs(kind.props)),
+          ).pipe(provide(fake, { Res: settledRow })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.MiddlewareRepairNeedsDeploy",
+          applicationId: APP,
+          step: "create",
+        });
+        expect(writes(fake)).toEqual([]);
+      }),
+    );
+
+    it.effect(`${kind.type}: leaves a created row marked when state cannot record its id`, () =>
+      Effect.gen(function* () {
+        const rows: Record<string, any> = { Res: creating(kind.type, kind.props) };
+        // The row leaves flight once the create is sent, so the id cannot be recorded.
+        const fake = fakeApplication({
+          afterCreate: () => {
+            rows.Res = { ...rows.Res, status: "created" };
+          },
+        });
+        const error = yield* Effect.flip(
+          Effect.flatMap(kind.provider, (provider) =>
+            provider.reconcile(hookArgs(kind.props)),
+          ).pipe(provide(fake, rows)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.MiddlewareRepairNeedsDeploy",
+          applicationId: APP,
+          step: "proof",
+        });
+        expect(rows.Res.createIntent).toMatchObject({ target: stamp, applicationId: APP });
+        expect(rows.Res.createIntent).not.toHaveProperty("id");
+        expect(kind.markers(fake)).toEqual([rows.Res.createIntent.token]);
+        expect(writes(fake)).toEqual([kind.create]);
+      }),
+    );
+  }
+});
+
+// The engine drives the public resources through a whole lifecycle, with
+// state kept between deploys, against one fake kept for this block.
+const engineFake = fakeApplication();
+
+const { test } = Test.make({
+  providers: Layer.effect(
+    Providers,
+    Provider.collection([Dokploy.Redirect, Dokploy.BasicAuth]),
+  ).pipe(
+    Layer.provide(Layer.mergeAll(RedirectProvider(), BasicAuthProvider())),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(engineFake.layer),
+  ) as never,
+});
+
+describe("Redirect and BasicAuth through the engine", () => {
+  test.provider("deploy creates, a change updates in place, and destroy deletes", (stack) =>
+    Effect.gen(function* () {
+      const declare = (permanent: boolean, password: string) =>
+        Effect.gen(function* () {
+          const redirect = yield* Dokploy.Redirect("WWW", { ...WWW, permanent });
+          const auth = yield* Dokploy.BasicAuth("Stage", {
+            ...STAGE,
+            password: Redacted.make(password),
+          });
+          return { redirect, auth };
+        });
+
+      const first = yield* stack.deploy(declare(false, CANARY));
+      expect(first.redirect).toEqual({
+        redirectId: expect.any(String),
+        applicationId: APP,
+        regex: WWW.regex,
+        replacement: WWW.replacement,
+        permanent: false,
+        target: stamp,
+      });
+      expect(first.auth).toEqual({
+        securityId: expect.any(String),
+        applicationId: APP,
+        username: "stage",
+        target: stamp,
+      });
+      expect(JSON.stringify(first)).not.toContain(CANARY);
+      const plan = yield* stack.plan(declare(false, CANARY));
+      expect([plan.resources.WWW?.action, plan.resources.Stage?.action]).toEqual(["noop", "noop"]);
+
+      const second = yield* stack.deploy(declare(true, ROTATED));
+      expect(second.redirect.redirectId).toBe(first.redirect.redirectId);
+      expect(second.auth.securityId).toBe(first.auth.securityId);
+      expect(engineFake.redirects).toMatchObject([{ regex: WWW.regex, permanent: true }]);
+      expect(engineFake.security).toMatchObject([{ username: "stage", password: ROTATED }]);
+
+      yield* stack.destroy();
+      expect(engineFake.redirects).toEqual([]);
+      expect(engineFake.security).toEqual([]);
+      expect(engineFake.calls["redirects.create"]).toBe(1);
+      expect(engineFake.calls["security.create"]).toBe(1);
     }),
   );
 });

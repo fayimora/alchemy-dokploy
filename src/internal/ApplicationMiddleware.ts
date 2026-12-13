@@ -3,7 +3,7 @@ import { Data, Effect, Semaphore } from "effect";
 import * as MiddlewareApi from "../api/applicationMiddleware.ts";
 import { outcomeUnknown } from "./DeployQueue.ts";
 import { createIntent, recordCreateIntent } from "./StateRow.ts";
-import type { TargetStamp } from "./Target.ts";
+import { Target, type TargetStamp } from "./Target.ts";
 
 // Shared by `Dokploy.Redirect` and `Dokploy.BasicAuth`: both are rows of an
 // application that Dokploy turns into Traefik middlewares at once, with no
@@ -110,12 +110,60 @@ export class MiddlewareAttemptOpen extends Data.TaggedError("Dokploy.MiddlewareA
 }
 
 /**
+ * State records a create attempt of this resource without the Dokploy
+ * target, application or marker it was sent with, so the attempt cannot be
+ * looked for where it was sent. Nothing was read, claimed or sent.
+ */
+export class MiddlewareAttemptUnreadable extends Data.TaggedError(
+  "Dokploy.MiddlewareAttemptUnreadable",
+)<{
+  readonly object: MiddlewareObject;
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `State records a create of Dokploy ${this.object} ${this.fqn} without the Dokploy target, application or marker it was sent with, so it cannot be looked for where it was sent. Nothing was read, claimed or sent. Check the applications on that Dokploy instance for a ${this.object} this resource made and delete it, then remove ${this.fqn} from state and deploy again.`;
+  }
+}
+
+/**
+ * State could not record a step of a create before the write that needs
+ * it, as in drift repair, whose row is not in flight. Without the record, a
+ * create whose answer is lost, or a row set to the declared values before
+ * its id is recorded, could not be found again. Nothing more was sent.
+ */
+export class MiddlewareRepairNeedsDeploy extends Data.TaggedError(
+  "Dokploy.MiddlewareRepairNeedsDeploy",
+)<{
+  readonly object: MiddlewareObject;
+  readonly applicationId: string;
+  /**
+   * `create`: the attempt was not recorded, so no create was sent.
+   * `proof`: the attempt's row exists and keeps its marker, unchanged.
+   */
+  readonly step: "create" | "proof";
+}> {
+  override get message() {
+    const what =
+      this.step === "create"
+        ? "state could not record the attempt first, so no create was sent"
+        : "state could not record the id of the row it made, so the row keeps its marker and was not changed";
+    return `A create of a Dokploy ${this.object} on application ${this.applicationId} needs state to record each step, and ${what}. Run a deploy, which records them.`;
+  }
+}
+
+/**
  * The create intent state records for an attempt, never a secret. The
  * provider first creates a row that carries `token`, a marker made for
  * this attempt that no one else writes, then records the id of the one row
  * that carries it, and only then sets the row to the declared values.
  */
 export interface CreateIntent {
+  /**
+   * The Dokploy instance and organization the create was sent to. Every
+   * recovery binds to it before any read or write, so an attempt's id or
+   * marker is never looked for on another target.
+   */
+  readonly target: TargetStamp;
   readonly applicationId: string;
   /** The ids of the application's rows of this kind before the create was sent. */
   readonly before: ReadonlyArray<string>;
@@ -205,6 +253,34 @@ export const ownedRow = <Row extends { readonly applicationId: string }, E, R>(
         ),
   );
 
+const isString = (value: unknown): value is string => typeof value === "string";
+
+const isStamp = (value: unknown): value is TargetStamp => {
+  if (typeof value !== "object" || value === null) return false;
+  const stamp = value as Record<string, unknown>;
+  return (
+    isString(stamp.origin) &&
+    isString(stamp.organizationId) &&
+    (stamp.instanceId === undefined || isString(stamp.instanceId))
+  );
+};
+
+/** `recorded` when it is a whole {@link CreateIntent}, else {@link MiddlewareAttemptUnreadable}. */
+const readIntent = (object: MiddlewareObject, fqn: string, recorded: object) => {
+  const intent = recorded as Record<string, unknown>;
+  const whole =
+    isStamp(intent.target) &&
+    isString(intent.applicationId) &&
+    Array.isArray(intent.before) &&
+    intent.before.every(isString) &&
+    isString(intent.token) &&
+    (intent.id === undefined || isString(intent.id)) &&
+    (intent.refused === undefined || intent.refused === true);
+  return whole
+    ? Effect.succeed(recorded as CreateIntent)
+    : Effect.fail(new MiddlewareAttemptUnreadable({ object, fqn }));
+};
+
 /** The one row of `rows`, not in the intent's `before`, that carries its marker. */
 const markedRow = <Row extends { readonly applicationId: string }>(
   kind: MiddlewareKind<Row>,
@@ -249,7 +325,9 @@ export interface Attempt<Row> {
  * resource at `fqn`, with its row: the row of the recorded id, read with
  * `find`, which must refuse a row of another application; or, before an
  * id is recorded, the one new row of the application that carries the
- * attempt's marker. `undefined` when state records no attempt. Reads only.
+ * attempt's marker. `undefined` when state records no attempt. Binds to
+ * the target the attempt was sent to before any read, and fails with
+ * `TargetMismatch` when the credentials reach another. Reads only.
  */
 export const recoverAttempt = Effect.fn(function* <
   Row extends { readonly applicationId: string },
@@ -261,10 +339,10 @@ export const recoverAttempt = Effect.fn(function* <
   instanceId: string,
   find: (id: string, applicationId: string) => Effect.Effect<Row | undefined, E, R>,
 ) {
-  const intent = (yield* createIntent(fqn, kind.resourceType, instanceId)) as
-    | CreateIntent
-    | undefined;
-  if (intent === undefined) return undefined;
+  const recorded = yield* createIntent(fqn, kind.resourceType, instanceId);
+  if (recorded === undefined) return undefined;
+  const intent = yield* readIntent(kind.object, fqn, recorded);
+  yield* (yield* Target).bind(intent.target);
   if (intent.id !== undefined) {
     const row = yield* find(intent.id, intent.applicationId);
     return { intent, row } satisfies Attempt<Row>;
@@ -275,17 +353,25 @@ export const recoverAttempt = Effect.fn(function* <
 
 /**
  * Record the id of the row an attempt's marker proved, before the row is
- * set to the declared values, so a later run finds it by id.
+ * set to the declared values, so a later run finds it by id. Fails with
+ * {@link MiddlewareRepairNeedsDeploy} when state cannot record it.
  */
-export const recordProof = <Row extends { readonly applicationId: string }>(
+export const recordProof = Effect.fn(function* <Row extends { readonly applicationId: string }>(
   kind: MiddlewareKind<Row>,
   fqn: string,
   instanceId: string,
   attempt: Attempt<Row>,
-) =>
-  attempt.row === undefined || attempt.intent.id !== undefined
-    ? Effect.succeed(false)
-    : record(kind, fqn, instanceId, { ...attempt.intent, id: kind.idOf(attempt.row) });
+) {
+  if (attempt.row === undefined || attempt.intent.id !== undefined) return;
+  const proof = { ...attempt.intent, id: kind.idOf(attempt.row) };
+  if (!(yield* record(kind, fqn, instanceId, proof))) {
+    return yield* new MiddlewareRepairNeedsDeploy({
+      object: kind.object,
+      applicationId: attempt.intent.applicationId,
+      step: "proof",
+    });
+  }
+});
 
 /**
  * The marker for a create on `applicationId`. An attempt whose row has not
@@ -322,7 +408,8 @@ export const attemptToken = <Row extends { readonly applicationId: string }>(
  * first; Dokploy answers `true` with no id, so the row is the one new row
  * that carries the marker, and its id is recorded with the attempt before
  * this returns. A refusal is recorded and fails as Dokploy's; an answer
- * lost, or one not read, is followed by the same lookup.
+ * lost, or one not read, is followed by the same lookup. Nothing is sent
+ * unless state records the attempt, with the `target` it goes to.
  */
 export const createMarked = Effect.fn(function* <
   Row extends { readonly applicationId: string },
@@ -333,6 +420,8 @@ export const createMarked = Effect.fn(function* <
   input: {
     readonly fqn: string;
     readonly instanceId: string;
+    /** The target the create goes to, which the caller bound. */
+    readonly target: TargetStamp;
     readonly applicationId: string;
     readonly before: ReadonlyArray<string>;
     readonly token: string;
@@ -340,8 +429,19 @@ export const createMarked = Effect.fn(function* <
   },
 ) {
   const { fqn, instanceId, applicationId } = input;
-  const intent: CreateIntent = { applicationId, before: input.before, token: input.token };
-  yield* record(kind, fqn, instanceId, intent);
+  const intent: CreateIntent = {
+    target: input.target,
+    applicationId,
+    before: input.before,
+    token: input.token,
+  };
+  if (!(yield* record(kind, fqn, instanceId, intent))) {
+    return yield* new MiddlewareRepairNeedsDeploy({
+      object: kind.object,
+      applicationId,
+      step: "create",
+    });
+  }
   const answered = yield* input.send.pipe(
     Effect.as(true),
     Effect.catchIf(createOutcomeOpen, () => Effect.succeed(false)),

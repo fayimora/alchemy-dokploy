@@ -332,6 +332,9 @@ describe("providers()", () => {
             "Dokploy.InstancePanelSettings",
             "Dokploy.TraefikConfiguration",
             "Dokploy.MonitoringConfiguration",
+            "Dokploy.Redirect",
+            "Dokploy.BasicAuth",
+            "Dokploy.LibSQL",
           ]),
         );
         const expected = [...exported, "Alchemy.Random"];

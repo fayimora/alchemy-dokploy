@@ -79,6 +79,9 @@ Each of these errors means that Dokploy has no object with the id that the provi
 | `DnsProviderNotFound` | A DNS provider. |
 | `VaultProviderNotFound` | A vault provider. |
 | `TelemetryProviderNotFound` | A telemetry provider. |
+| `MountNotFound` | A mount of an application. |
+| `RedirectNotFound` | A redirect on the instance. |
+| `SecurityNotFound` | A BasicAuth entry on the instance. |
 
 ## Refusals shared by the core resources
 
@@ -99,6 +102,10 @@ An application's sources add `ApplicationSshBuildsConcurrency` and `ApplicationC
 An application on a remote server adds these errors. See [`Dokploy.Application`](resources/application.md).
 
 `ApplicationRemoteCredentialRefused`, `ApplicationNotOnServer`, `ApplicationCreateUnrecorded`, `ApplicationRepairNeedsDeploy`, `ApplicationNodeChanged`, `ApplicationServiceRemovalUnconfirmed`, `ApplicationServiceNotOwned`, `WorkloadServerUnusable`
+
+An application's `mounts` add these errors. See [Mounts](resources/application.md#mounts).
+
+`ApplicationMountChanged`, `ApplicationMountConflict`, `ApplicationMountContentUnverified`, `ApplicationMountsNeedSingleNode`
 
 The domains of an application on a remote server add these errors. See [`Dokploy.Domain`](resources/domain.md).
 
@@ -156,6 +163,37 @@ Deploys and deletes add these errors. Each one names the engine and the database
   - `outcome-unknown` means that the service runs the expected spec, but the deploy request never answered.
 - **`DatabaseNotRunning`.** The database has no running container, so Dokploy could not change its password. Deploy the database, then run again.
 - **`DatabaseDeleteUnconfirmed`.** Dokploy answered the delete but still lists the database. Run the destroy again.
+
+### `Dokploy.LibSQL`
+
+See [`Dokploy.LibSQL`](resources/libsql.md). LibSQL raises the shared database errors that apply to it, and adds these:
+
+`LibSQLChangeUnsupported`, `LibSQLCreateUnconfirmed`, `LibSQLRowLost`, `LibSQLAbsenceUnconfirmed`
+
+### `Dokploy.Redirect` and `Dokploy.BasicAuth`
+
+See [`Dokploy.Redirect`](resources/redirect.md) and [`Dokploy.BasicAuth`](resources/basic-auth.md).
+
+- Redirect: `InvalidRedirectProps`, `RedirectConflict`, `RedirectGone`, `RedirectApplicationChanged`, `RedirectRenameUnsupported`, `RedirectTypeChanged`
+- BasicAuth: `InvalidBasicAuthProps`, `BasicAuthUsernameTaken`, `BasicAuthUsernameShared`, `BasicAuthGone`, `BasicAuthApplicationChanged`, `BasicAuthUpdateUnconfirmed`, `BasicAuthRenameUnsupported`, `BasicAuthTypeChanged`
+
+Both share these errors about their rows and create attempts. The `object` field says `redirect` or `BasicAuth entry`.
+
+| Error | Cause |
+|---|---|
+| `MiddlewareRowMismatch` | Dokploy answered a stored id with a row of another application, or another id. Nothing was read into state, changed, or deleted. |
+| `MiddlewareAbsenceNotConfirmed` | A read said a stored row is gone while its application still lists it. Nothing was planned. |
+| `MiddlewareCreateUnconfirmed` | A create was sent, and the application lists no new row with the attempt's marker. State keeps the attempt, and the next deploy or destroy looks for it again. |
+| `MiddlewareCreateAmbiguous` | Several new rows carry the attempt's marker, so none was claimed. |
+| `MiddlewareAttemptOpen` | A create on another application lost its answer and may still land, so nothing was sent to the declared application. |
+| `MiddlewareAttemptUnreadable` | State records a create attempt without the target, application, or marker it was sent with. Nothing was read, claimed, or sent. |
+| `MiddlewareRepairNeedsDeploy` | State could not record the attempt before the create, or the new row's id before the row is changed, as in drift repair. `step` says which. Run a deploy. |
+
+A create attempt recorded on another Dokploy instance or organization than the credentials reach fails with `TargetMismatch` before any read.
+
+### Runtime logs
+
+See [Runtime logs](runtime-logs.md). `readApplicationLogs` and `readComposeLogs` add `RuntimeLogsInvalidOptions` and `RuntimeLogsUnavailable`.
 
 ### `Dokploy.Service`
 
