@@ -34,6 +34,11 @@ import { MARKER_LABEL } from "./WorkloadMarker.ts";
 // stops it), and its row status says nothing either. So the waiter sends
 // once and then reads the service itself. Every deploy raises the service's
 // `ForceUpdate` by one, which tells a deploy's generation of tasks apart.
+// LibSQL's builder (v0.31.4 `buildLibsql`) is the exception: it sends no
+// `ForceUpdate`, which Docker reads as 0, so an update whose task template
+// is unchanged starts no task. Its generation is the expected spec at
+// `ForceUpdate` 0, run by a task not listed before the send, or, when the
+// service already ran that spec, by the task it already ran.
 // Nothing about a deploy names who sent it, so a generation is taken as
 // this deploy's only after Dokploy answered 200, or after a failure that
 // says the service update had passed.
@@ -290,8 +295,17 @@ export interface DatabaseBaseline {
   /** The service's `ForceUpdate`, or -1 when there was no service. */
   readonly forceUpdate: number;
   readonly serviceId?: string;
-  /** Tasks listed before the send; none of them is the new generation's. */
+  /**
+   * Tasks listed before the send; none of them is the new generation's,
+   * unless `current` is set.
+   */
   readonly taskIds: ReadonlyArray<string>;
+  /**
+   * LibSQL only: the service already ran the expected task template at
+   * `ForceUpdate` 0, settled, so the deploy starts no task and the task
+   * it already runs is the new generation's.
+   */
+  readonly current?: boolean;
 }
 
 /** The fixed inputs of {@link judgeDatabase}. */
@@ -373,6 +387,26 @@ export const runsConfig = (service: Service, expected: Omit<ExpectedSpec, "marke
     service.workingDir === expected.workingDir);
 
 /**
+ * Whether the engine's deploy raises `ForceUpdate` by one. Dokploy's
+ * LibSQL builder sends none, so Docker sets it to 0 on every deploy.
+ */
+const raisesForceUpdate = (engine: DatabaseKind) => engine !== "libsql";
+
+/**
+ * Whether a LibSQL deploy of `expected` leaves the task template of
+ * `service` as it is, so Swarm starts no task: it runs the expected config
+ * and owner label at `ForceUpdate` 0, and no update of it is under way.
+ * The update and rollback orders are not part of the task template.
+ */
+const runsTemplate = (service: Service, expected: ExpectedSpec) =>
+  service.forceUpdate === 0 &&
+  (service.updateState === undefined ||
+    service.updateState === "completed" ||
+    service.updateState === "rollback_completed") &&
+  runsConfig(service, expected) &&
+  service.labels[MARKER_LABEL] === expected.marker;
+
+/**
  * Whether the service runs `expected`, and updates and rolls back
  * stop-first. A rollback of this deploy follows the rollback order this
  * deploy wrote.
@@ -402,6 +436,13 @@ const runsSpec = (service: Service, expected: ExpectedSpec) =>
  *   and every such task must keep its id and state for the settle
  *   interval. Three of them failed are a crash loop. A settled generation
  *   after an unknown outcome is not known to be ours.
+ * - LibSQL's deploy sets `ForceUpdate` to 0 instead (see
+ *   {@link raisesForceUpdate}). Its service is as it was while it keeps the
+ *   baseline's `ForceUpdate` and lists no new task; any other
+ *   `ForceUpdate` after the send is another writer's. Its generation is
+ *   the tasks not listed before the send, or, when the baseline is
+ *   `current` and no new task is listed, the tasks it already ran; only
+ *   new tasks count towards a crash loop.
  * - One deadline, from just before the send, bounds every verdict,
  *   including polls that cannot find the service.
  */
@@ -423,8 +464,12 @@ export const judgeDatabase = (
   if (service !== undefined && bound !== undefined && service.id !== bound) {
     return ambiguous("service-replaced");
   }
-  const expected = baseline.forceUpdate + 1;
-  const applied = memory.applied || service?.forceUpdate === expected;
+  const respec = !raisesForceUpdate(engine);
+  const expected = respec ? 0 : baseline.forceUpdate + 1;
+  const fresh = observation.tasks.filter((task) => !baseline.taskIds.includes(task.taskId));
+  const applied =
+    memory.applied ||
+    (service?.forceUpdate === expected && (!respec || runsSpec(service, policy.expected)));
   let next: DatabaseMemory = { ...memory, serviceId: service?.id ?? bound, applied };
   const waited = elapsed(policy.startedAt, now);
   const open = (memory: DatabaseMemory): DatabaseVerdict =>
@@ -439,15 +484,17 @@ export const judgeDatabase = (
         )
       : proceed(memory);
 
-  if (service !== undefined && service.forceUpdate > expected) return ambiguous("competing-deploy");
+  if (!respec && service !== undefined && service.forceUpdate > expected) {
+    return ambiguous("competing-deploy");
+  }
   const unchanged =
     service === undefined
       ? observation.service === "absent" && bound === undefined
-      : service.forceUpdate < expected;
+      : respec
+        ? service.forceUpdate === baseline.forceUpdate && fresh.length === 0
+        : service.forceUpdate < expected;
   if (outcome === "pull-failed") {
-    if (service !== undefined && service.forceUpdate === expected) {
-      return ambiguous("competing-deploy");
-    }
+    if (service !== undefined && !unchanged) return ambiguous("competing-deploy");
     if (!unchanged) return open({ ...next, unchanged: undefined });
     const seen = {
       polls: (memory.unchanged?.polls ?? 0) + 1,
@@ -462,21 +509,30 @@ export const judgeDatabase = (
   next = { ...next, settle: undefined };
   if (service === undefined) return open(next);
   // Swarm's rollback restores the previous spec, `ForceUpdate` included.
-  if (unchanged) return outcome === "unknown" ? open(next) : failed("rolled-back");
+  if (!respec && unchanged) return outcome === "unknown" ? open(next) : failed("rolled-back");
   if (service.updateState?.startsWith("rollback") === true) return failed("rolled-back");
   if (service.updateState === "paused") return failed("update-paused");
-  if (!runsSpec(service, policy.expected)) return failed("config-changed");
+  if (respec && service.forceUpdate !== expected) {
+    return outcome === "unknown" && service.forceUpdate === baseline.forceUpdate
+      ? open(next)
+      : ambiguous("competing-deploy");
+  }
+  if (!runsSpec(service, policy.expected)) {
+    return respec && outcome === "unknown" ? open(next) : failed("config-changed");
+  }
 
-  const generation = observation.tasks.filter((task) => {
+  // A LibSQL deploy that left the task template as it was keeps the task
+  // it ran; once a new task is listed, only new tasks count.
+  const carried = respec && baseline.current === true && fresh.length === 0;
+  const generation = (carried ? observation.tasks : fresh).filter((task) => {
     const spec = observation.specs.get(task.taskId);
     return (
-      !baseline.taskIds.includes(task.taskId) &&
       spec !== undefined &&
       spec.serviceId === service.id &&
       spec.forceUpdate === service.forceUpdate
     );
   });
-  const failures = generation.filter(isFailedTask);
+  const failures = carried ? [] : generation.filter(isFailedTask);
   if (failures.length >= CRASH_LOOP_FAILURES) {
     const exitCode = failures.find((task) => task.exitCode !== undefined)?.exitCode;
     return failed("crash-loop", {
@@ -619,6 +675,11 @@ export const databaseRollout = <
       forceUpdate: service?.forceUpdate ?? -1,
       ...(service === undefined ? {} : { serviceId: service.id }),
       taskIds: listed.map((task) => task.taskId),
+      ...(service !== undefined &&
+      !raisesForceUpdate(engine) &&
+      runsTemplate(service, input.expected)
+        ? { current: true }
+        : {}),
     };
     if (input.admit !== undefined) yield* input.admit(service);
 
@@ -651,9 +712,14 @@ export const databaseRollout = <
         reads.tasks(appName),
       ]);
       // A task's spec never changes, so each is read once; tasks listed
-      // before the send are not read at all.
+      // before the send are read only when they may be the new generation.
       for (const task of tasks) {
-        if (specs.has(task.taskId) || baseline.taskIds.includes(task.taskId)) continue;
+        if (
+          specs.has(task.taskId) ||
+          (baseline.current !== true && baseline.taskIds.includes(task.taskId))
+        ) {
+          continue;
+        }
         const spec = yield* reads.taskSpec(task.taskId);
         if (spec !== undefined) specs.set(task.taskId, spec);
       }

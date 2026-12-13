@@ -244,6 +244,32 @@ export const fixedChange = (
     : undefined;
 };
 
+/**
+ * Fail unless the live row holds the declared user and password, which
+ * Dokploy builds the service's basic auth from. Nothing about either is
+ * shown.
+ */
+export const checkCredentials = (
+  live: Pick<LibSQLDetail, "databaseId" | "databaseUser" | "databasePassword">,
+  desired: Pick<DesiredLibSQL, "databaseUser" | "password">,
+): Effect.Effect<void, DatabaseIdentityMismatch | LibSQLChangeUnsupported> => {
+  if (live.databaseUser !== desired.databaseUser) {
+    return Effect.fail(
+      new DatabaseIdentityMismatch({
+        engine: "libsql",
+        databaseId: live.databaseId,
+        field: "databaseUser",
+      }),
+    );
+  }
+  if (!sameSecret(live.databasePassword, desired.password)) {
+    return Effect.fail(
+      new LibSQLChangeUnsupported({ databaseId: live.databaseId, field: "password" }),
+    );
+  }
+  return Effect.void;
+};
+
 type RowError =
   | DatabaseUnsupported
   | DatabaseIncomplete
@@ -310,14 +336,14 @@ export const checkRow = (
   if (field !== undefined) {
     return Effect.fail(new DatabaseUnsupported({ engine: "libsql", databaseId, field }));
   }
-  if (live.databaseUser !== desired.databaseUser) {
-    return Effect.fail(
-      new DatabaseIdentityMismatch({ engine: "libsql", databaseId, field: "databaseUser" }),
-    );
-  }
-  if (!sameSecret(live.databasePassword, desired.password)) {
-    return Effect.fail(new LibSQLChangeUnsupported({ databaseId, field: "password" }));
-  }
+  return Effect.andThen(checkCredentials(live, desired), checkMounts(live));
+};
+
+/** Fail unless the row mounts only the data volume on {@link LIBSQL_DATA_PATH}. */
+const checkMounts = (
+  live: LibSQLDetail,
+): Effect.Effect<void, DatabaseIncomplete | DatabaseUnsupported> => {
+  const databaseId = live.databaseId;
   if (live.mounts.length === 0) {
     return Effect.fail(new DatabaseIncomplete({ engine: "libsql", databaseId }));
   }

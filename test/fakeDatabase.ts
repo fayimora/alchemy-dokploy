@@ -310,11 +310,26 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     return serverId !== null && servers.get(serverId)?.up === false;
   };
 
-  const deploy = (row: DbRow) => {
+  /**
+   * Build the service of `row` as the engine's builder does. `build.env`
+   * replaces the env it builds. A builder that omits `ForceUpdate`, as
+   * LibSQL's does, leaves it 0, and an update whose task template is
+   * unchanged starts no task: the running one stays, and Docker clears the
+   * update status.
+   */
+  const deploy = (
+    row: DbRow,
+    build: { readonly env?: ReadonlyArray<string>; readonly forceUpdate?: "omitted" } = {},
+  ) => {
     const existing = services.get(row.appName);
     const forceUpdate =
-      existing === undefined ? 0 : existing.inspect.Spec.TaskTemplate.ForceUpdate + 1;
-    const env = swarmEnv(Redacted.make(`${shape.env(row)}${row.env ? `\n${row.env}` : ""}`));
+      existing === undefined || build.forceUpdate === "omitted"
+        ? 0
+        : existing.inspect.Spec.TaskTemplate.ForceUpdate + 1;
+    const env =
+      build.env === undefined
+        ? swarmEnv(Redacted.make(`${shape.env(row)}${row.env ? `\n${row.env}` : ""}`))
+        : Redacted.make(build.env);
     // Docker gives a service made again a new id.
     const times = existing === undefined ? (made.get(row.appName) ?? 0) : undefined;
     if (times !== undefined) made.set(row.appName, times + 1);
@@ -369,6 +384,15 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       },
       ...(existing === undefined ? {} : { UpdateStatus: { State: "completed" } }),
     };
+    if (
+      existing !== undefined &&
+      JSON.stringify(existing.inspect.Spec.TaskTemplate) ===
+        JSON.stringify(inspect.Spec.TaskTemplate)
+    ) {
+      const { UpdateStatus: _cleared, ...unchanged } = inspect;
+      existing.inspect = unchanged;
+      return ok({ ...row });
+    }
     for (const task of existing?.tasks ?? []) task.state = "shutdown";
     const task = {
       // Unique across engines, for a test that runs several fakes at once.

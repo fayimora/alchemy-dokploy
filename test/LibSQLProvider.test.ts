@@ -144,19 +144,22 @@ const real: Record<string, (body: any, url: URL) => Reply> = {
 /**
  * Build the service as Dokploy does from `row`: its fixed image, `/bin/sh
  * -c` with the `sqld` line, `--enable-namespaces` appended when the row
- * enables them, and the env of the node kind and the basic auth of the
- * user and password.
+ * enables them, the env of the node kind and the basic auth of the user
+ * and password, and no `ForceUpdate`: an unchanged task template restarts
+ * nothing.
  */
 const deployAs = (row: Row) => {
-  fake.deploy({
-    ...row,
-    redisId: row.libsqlId,
-    dockerImage: IMAGE,
-    command: "/bin/sh",
-    args: ["-c", row.enableNamespaces ? NAMESPACED : SQLD],
-  } as never);
   const auth = Buffer.from(`${row.databaseUser}:${row.databasePassword}`).toString("base64");
-  containerSpec(row.appName).Env = [`SQLD_NODE=primary`, `SQLD_HTTP_AUTH=basic:${auth}`];
+  fake.deploy(
+    {
+      ...row,
+      redisId: row.libsqlId,
+      dockerImage: IMAGE,
+      command: "/bin/sh",
+      args: ["-c", row.enableNamespaces ? NAMESPACED : SQLD],
+    } as never,
+    { env: [`SQLD_NODE=primary`, `SQLD_HTTP_AUTH=basic:${auth}`], forceUpdate: "omitted" },
+  );
 };
 
 const containerSpec = (appName: string) =>
@@ -470,4 +473,162 @@ describe("LibSQL", () => {
       expect(writes()).toHaveLength(before);
     }),
   );
+  /** The service of `appName`, with the `ForceUpdate` and tasks the fake keeps. */
+  const swarm = (appName: string) => {
+    const service = fake.services.get(appName)!;
+    return {
+      forceUpdate: service.inspect.Spec.TaskTemplate.ForceUpdate as number,
+      tasks: service.tasks.map((task) => `${task.taskId}:${task.state}`),
+    };
+  };
+
+  test.provider("verifies a warm redeploy, which leaves ForceUpdate 0, by its new task", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare({ enableNamespaces: true }));
+      // A dashboard update and deploy run the database without namespaces.
+      const row = rows.get(db.libsqlId)!;
+      row.enableNamespaces = false;
+      deployAs(row);
+      const before = swarm(db.appName).tasks;
+      yield* stack.deploy(declare({ enableNamespaces: true }));
+      const after = swarm(db.appName);
+      expect(after.forceUpdate).toBe(0);
+      expect(after.tasks.slice(0, -1)).toEqual(
+        before.map((task) => task.replace(":running", ":shutdown")),
+      );
+      expect(after.tasks.at(-1)).toMatch(/:running$/);
+      expect(before).not.toContain(after.tasks.at(-1));
+      expect((yield* recorded(stack))!.attr).toMatchObject({ enableNamespaces: true });
+      expect((yield* recorded(stack))!.attr.rolloutPending).toBeUndefined();
+    }),
+  );
+
+  test.provider("accepts the deploy of an unchanged spec, which restarts nothing", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare());
+      const before = swarm(db.appName);
+      // A dashboard update resets the image; Dokploy runs the fixed one anyway.
+      rows.get(db.libsqlId)!.dockerImage = "ghcr.io/tursodatabase/libsql-server:v0.24.31";
+      const sent = writes().length;
+      yield* stack.deploy(declare());
+      expect(writes().slice(sent)).toEqual(["libsql.update", "libsql.deploy"]);
+      expect(swarm(db.appName)).toEqual(before);
+      expect((yield* recorded(stack))!.attr.rolloutPending).toBeUndefined();
+    }),
+  );
+
+  test.provider(
+    "deploys again after a lost answer, keeping the task the first one started",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const db = yield* stack.deploy(declare());
+        const spec = containerSpec(db.appName);
+        spec.Env = spec.Env.filter((line: string) => !line.startsWith("SQLD_HTTP_AUTH="));
+        once("libsql.deploy", appliedThenLost);
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(String(error)).toContain("DatabaseDeployAmbiguous");
+        expect(String(error)).toContain("never answered");
+        expect((yield* recorded(stack))!.attr.rolloutPending).toBe(true);
+        const started = swarm(db.appName);
+        const sent = writes().length;
+        yield* stack.deploy(declare());
+        expect(writes().slice(sent)).toEqual(["libsql.deploy"]);
+        expect(swarm(db.appName)).toEqual(started);
+        expect((yield* recorded(stack))!.attr.rolloutPending).toBeUndefined();
+        expect(JSON.stringify((yield* recorded(stack))!.attr)).not.toContain(PASSWORD);
+      }),
+  );
+
+  const interfered: ReadonlyArray<readonly [string, (appName: string) => void, string]> = [
+    [
+      "another writer forced",
+      (appName) => {
+        fake.services.get(appName)!.inspect.Spec.TaskTemplate.ForceUpdate = 1;
+      },
+      "Another deploy of the database updated its service",
+    ],
+    [
+      "Swarm rolled back",
+      (appName) => {
+        fake.services.get(appName)!.inspect.UpdateStatus = { State: "rollback_completed" };
+      },
+      "Swarm rolled the update back",
+    ],
+  ];
+  for (const [what, interfere, reported] of interfered) {
+    test.provider(`fails a deploy ${what}, and settles on the next run`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const db = yield* stack.deploy(declare());
+        const spec = containerSpec(db.appName);
+        spec.Env = spec.Env.filter((line: string) => line !== "SQLD_NODE=primary");
+        once("libsql.deploy", (_body, _url, real) => {
+          const reply = real();
+          interfere(db.appName);
+          return reply;
+        });
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(String(error)).toContain(reported);
+        expect(String(error)).not.toContain(PASSWORD);
+        expect((yield* recorded(stack))!.attr.rolloutPending).toBe(true);
+        yield* stack.deploy(declare());
+        expect(swarm(db.appName).forceUpdate).toBe(0);
+        expect([...containerSpec(db.appName).Env].toSorted()).toEqual(ENV);
+        expect((yield* recorded(stack))!.attr.rolloutPending).toBeUndefined();
+      }),
+    );
+  }
+
+  const interrupted: ReadonlyArray<readonly [string, string]> = [
+    ["its config write", "libsql.update"],
+    ["its deploy", "libsql.deploy"],
+  ];
+  for (const [step, procedure] of interrupted) {
+    test.provider(`keeps the recorded namespaces when a repair fails at ${step}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const db = yield* stack.deploy(declare({ enableNamespaces: true }));
+        rows.get(db.libsqlId)!.enableNamespaces = false;
+        deployAs(rows.get(db.libsqlId)!);
+        once(procedure, () => refusal(procedure, 400, "refused"));
+        yield* Effect.flip(stack.deploy(declare({ enableNamespaces: true })));
+        expect((yield* recorded(stack))!.attr).toMatchObject({
+          enableNamespaces: true,
+          rolloutPending: true,
+        });
+        const repaired = yield* stack.deploy(declare({ enableNamespaces: true }));
+        expect(repaired).toMatchObject({ enableNamespaces: true, rollout: { image: IMAGE } });
+        expect(containerSpec(db.appName).Args).toEqual(["-c", NAMESPACED]);
+        expect((yield* recorded(stack))!.attr.rolloutPending).toBeUndefined();
+      }),
+    );
+  }
+
+  const credentials: ReadonlyArray<readonly [string, Row, string]> = [
+    ["password", { databasePassword: "dashboardsecret0123456" }, "LibSQLChangeUnsupported"],
+    ["user", { databaseUser: "other" }, "DatabaseIdentityMismatch"],
+  ];
+  for (const [field, change, reported] of credentials) {
+    test.provider(
+      `refuses a ${field} changed in the row and the service, sending nothing`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const db = yield* stack.deploy(declare());
+          const row = rows.get(db.libsqlId)!;
+          Object.assign(row, change);
+          // A dashboard deploy builds the service from the changed row.
+          deployAs(row);
+          const sent = writes().length;
+          const error = yield* Effect.flip(stack.deploy(declare()));
+          expect(String(error)).toContain(reported);
+          expect(String(error)).not.toContain(PASSWORD);
+          expect(String(error)).not.toContain("dashboardsecret0123456");
+          expect(writes()).toHaveLength(sent);
+        }),
+    );
+  }
 });
