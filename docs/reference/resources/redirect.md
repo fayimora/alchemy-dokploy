@@ -21,17 +21,29 @@ yield* Dokploy.Redirect("WWW", {
 
 ## State
 
-The attributes hold `redirectId`, `applicationId`, `regex`, `replacement`, `permanent`, and the Dokploy target. A create in flight also records the ids of the application's redirects before the create, with the declared `regex`, `replacement`, and `permanent`.
+The attributes hold `redirectId`, `applicationId`, `regex`, `replacement`, `permanent`, and the Dokploy target. A create in flight also records its create intent: the application, the ids of its redirects before the create, the attempt's marker regex, and, once seen, the id of the redirect the attempt made.
 
 ## Ownership
 
 A redirect has no place for an ownership marker, so ownership is the id in state.
 
-- `redirects.create` answers `true` with no id. The provider lists the application's redirects through `application.one` before the create and records them with the attempt. After the create, it claims the one new redirect with the declared props.
-- If the create's answer is lost, the provider looks for that redirect at once. If it is not there yet, the deploy fails with `MiddlewareCreateUnconfirmed` and state keeps the attempt. The next deploy, or a destroy, looks for it again before it sends another create.
-- If more than one new redirect matches, the deploy fails with `MiddlewareCreateAmbiguous` and claims none. Delete all but one in the dashboard, then deploy again.
+- Every read, change, and delete first reads the redirect by its id. If Dokploy answers a redirect of another application, or another id, the hook fails with `MiddlewareRowMismatch` and changes nothing. A read never takes over what Dokploy answered.
+- `redirects.create` answers `true` with no id, so a create runs in steps:
+  1. The provider lists the application's redirects through `application.one` and records an intent with their ids and a new marker regex, `^alchemy-attempt-` and 32 random hex digits, then `$`.
+  2. It creates a redirect with the marker as its regex. Traefik matches the regex against a URL that starts with its scheme, so the marker matches nothing.
+  3. It lists the redirects again, records the id of the one new redirect with the marker, and only then sets the declared props.
+- The provider never claims a redirect by its declared props. A redirect someone adds with the declared regex, even after a refused or lost create, is never claimed, changed, or deleted: the create fails with `RedirectConflict`.
+- If the create's answer is lost, the provider looks for the marked redirect at once. If it is not there yet, the deploy fails with `MiddlewareCreateUnconfirmed` and state keeps the attempt. The next deploy, or a destroy, looks for it again. A deploy that must create again sends the same marker.
+- If more than one new redirect has the marker, the deploy fails with `MiddlewareCreateAmbiguous` and claims none. Delete all but one in the dashboard, then deploy again.
+- If an open attempt was on another application than the declared one, the deploy fails with `MiddlewareAttemptOpen` and sends nothing. Set `applicationId` back and deploy, or destroy the resource, which looks for the redirect once more. An attempt Dokploy refused does not block.
+- If the declared regex is taken between the marked create and the change, the deploy fails with `RedirectConflict`. State keeps the id of the marked redirect, and the next deploy sets it, or a destroy deletes it.
 - Before a create, and before a change of `regex`, the provider fails with `RedirectConflict` when another redirect of the application has the same regex. The error has `managedBy` when another resource in the stack records that redirect. Without it, the redirect is not claimed: it may be someone else's.
 - Redirect and BasicAuth writes on one Dokploy instance take turns in one process. Dokploy rewrites one shared middlewares file for each of them.
+
+### Limits
+
+- A lost create whose redirect lands only after the resource was destroyed, or after a refused attempt was given up, is left with its marker regex. It matches nothing; delete it in the dashboard.
+- Deploys in other processes are not locked out. The duplicate checks are made just before each write, not as one step with it.
 
 ## Drift
 

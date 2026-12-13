@@ -1,17 +1,22 @@
+import { randomBytes } from "node:crypto";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Data, Effect, Redacted } from "effect";
 import * as SecurityApi from "./api/security.ts";
 import {
+  attemptToken,
   confirmedPresent,
-  createAndFind,
-  recoverCreate,
+  createMarked,
+  ownedRow,
+  recordProof,
+  recoverAttempt,
   rowsOfApplication,
   withMiddlewareLock,
   type MiddlewareKind,
 } from "./internal/ApplicationMiddleware.ts";
 import { recordedElsewhere } from "./internal/Claim.ts";
+import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   destroyUnfinishedAdvice,
@@ -21,6 +26,8 @@ import {
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
+
+const TYPE = "Dokploy.BasicAuth";
 
 export interface BasicAuthProps {
   /**
@@ -37,7 +44,8 @@ export interface BasicAuthProps {
   /**
    * The password. Changing it rotates the credentials in place. Dokploy
    * stores it in plain text and returns it on reads; Traefik gets a bcrypt
-   * hash of it.
+   * hash of it. A plain string makes the declaration die with
+   * {@link InvalidBasicAuthProps} before the plan can print it.
    */
   password: Redacted.Redacted<string>;
 }
@@ -64,19 +72,23 @@ export type BasicAuth = Resource<
  * the application's routers, as soon as the entry is created, changed or
  * deleted, with no deploy.
  *
- * Ownership is the id in state. Dokploy's create answers `true` with no
- * id: the provider records the application's entries before the create,
- * and claims the one new entry with the declared username that
- * `application.one` lists after it, even when the create's answer was
- * lost. Dokploy removes a user from the middleware by name, so before a
- * create, rename or delete the provider fails with
+ * Ownership is the id in state, and an entry is read, changed or deleted
+ * only when Dokploy answers that id on the recorded application. Dokploy's
+ * create answers `true` with no id, so a create first adds a user named
+ * with a random marker made for that attempt, with a random password that
+ * is never stored, records the id of the one entry with that name, and
+ * only then renames it to the declared username and password. A create
+ * whose answer was lost is found again by that marker, never by the
+ * declared username. Dokploy removes a user from the middleware by name, so
+ * before a create, rename or delete the provider fails with
  * {@link BasicAuthUsernameTaken} or {@link BasicAuthUsernameShared} when
  * another entry of the application has the same username. Writes on one
  * instance take turns in one process.
  *
- * The password is never in the attributes, in an error or in a log line.
- * A password or username changed in the dashboard is set back on the next
- * deploy; an entry deleted there is replaced.
+ * The password is in the props, which state keeps as it keeps any
+ * `Redacted` value; it is never in the attributes, the create intent, an
+ * error or a log line. A password or username changed in the dashboard is
+ * set back on the next deploy; an entry deleted there is replaced.
  *
  * @example
  * ```typescript
@@ -90,7 +102,11 @@ export type BasicAuth = Resource<
  * });
  * ```
  */
-export const BasicAuth = Resource<BasicAuth>("Dokploy.BasicAuth");
+export const BasicAuth = guardDeclaration(
+  Resource<BasicAuth>(TYPE),
+  (props) => refusePlainPassword(props),
+  { resolved: true, secrets: ["password"] },
+);
 
 /** The BasicAuth props are not valid. Nothing was sent to Dokploy. */
 export class InvalidBasicAuthProps extends Data.TaggedError("Dokploy.InvalidBasicAuthProps")<{
@@ -215,7 +231,23 @@ export class BasicAuthRenameUnsupported extends Data.TaggedError(
   }
 }
 
-const TYPE = "Dokploy.BasicAuth";
+const PASSWORD_REASON = "must be a Redacted string, for example Redacted.make(value).";
+
+/**
+ * {@link InvalidBasicAuthProps} when the password is known and not
+ * `Redacted`, as a plain string the plan would print. Checked at
+ * declaration, while other props may still wait on other resources, and in
+ * every hook.
+ */
+const refusePlainPassword = (props: unknown) => {
+  const password =
+    typeof props === "object" && props !== null
+      ? (props as { readonly password?: unknown }).password
+      : undefined;
+  return password !== undefined && isResolved(password) && !Redacted.isRedacted(password)
+    ? Effect.fail(new InvalidBasicAuthProps({ field: "password", reason: PASSWORD_REASON }))
+    : Effect.void;
+};
 
 /**
  * The credentials the props ask for, or {@link InvalidBasicAuthProps} for
@@ -239,12 +271,7 @@ export const desiredCredentials = (
     );
   }
   if (!Redacted.isRedacted(password)) {
-    return Effect.fail(
-      new InvalidBasicAuthProps({
-        field: "password",
-        reason: "must be a Redacted string, for example Redacted.make(value).",
-      }),
-    );
+    return Effect.fail(new InvalidBasicAuthProps({ field: "password", reason: PASSWORD_REASON }));
   }
   const text: unknown = Redacted.value(password);
   if (typeof text !== "string" || text === "") {
@@ -261,18 +288,22 @@ const sameSecret = (a: Redacted.Redacted<string>, b: Redacted.Redacted<string>) 
 const sameCredentials = (live: SecurityApi.SecurityRow, desired: SecurityApi.Credentials) =>
   live.username === desired.username && sameSecret(live.password, desired.password);
 
-/** A create intent matches by username only: state never records the password. */
-interface Match {
-  readonly username: string;
-}
-
-const kind: MiddlewareKind<SecurityApi.SecurityRow, Match> = {
+const kind: MiddlewareKind<SecurityApi.SecurityRow> = {
   resourceType: TYPE,
   object: "BasicAuth entry",
   idOf: (row) => row.securityId,
   rowsOf: (middlewares) => middlewares.security,
-  matches: (row, match) => row.username === match.username,
+  markerOf: (row) => row.username,
+  // A username no one else picks: no colon, so Traefik and Dokploy keep it
+  // whole.
+  newToken: () => `alchemy-attempt-${randomBytes(16).toString("hex")}`,
 };
+
+/**
+ * The password of an attempt's first entry: random, never stored or
+ * logged, and replaced by the declared one before the create returns.
+ */
+const attemptPassword = () => Redacted.make(randomBytes(32).toString("base64url"));
 
 const toAttributes = (row: SecurityApi.SecurityRow, target: TargetStamp): BasicAuthAttributes => ({
   securityId: row.securityId,
@@ -281,9 +312,18 @@ const toAttributes = (row: SecurityApi.SecurityRow, target: TargetStamp): BasicA
   target,
 });
 
-const findEntry = (securityId: string) =>
-  SecurityApi.one(securityId).pipe(
-    Effect.catchTag("Dokploy.SecurityNotFound", () => Effect.undefined),
+/**
+ * The entry `securityId` on `applicationId`, `undefined` when it is gone,
+ * or `MiddlewareRowMismatch` when Dokploy answers another application's.
+ */
+const findEntry = (securityId: string, applicationId: string) =>
+  ownedRow(
+    kind,
+    securityId,
+    applicationId,
+    SecurityApi.one(securityId).pipe(
+      Effect.catchTag("Dokploy.SecurityNotFound", () => Effect.undefined),
+    ),
   );
 
 /** Whether the entry exists, with a reported absence confirmed by its application. */
@@ -292,7 +332,7 @@ const entryPresent = (output: BasicAuthAttributes) =>
     "BasicAuth entry",
     output.target,
     output.securityId,
-    Effect.map(findEntry(output.securityId), (live) => live !== undefined),
+    Effect.map(findEntry(output.securityId, output.applicationId), (live) => live !== undefined),
     Effect.map(rowsOfApplication(kind, output.applicationId), (rows) =>
       rows.some((row) => row.securityId === output.securityId),
     ),
@@ -305,17 +345,6 @@ const managedElsewhere = (fqn: string, securityId: string, stamp: TargetStamp) =
     stamp,
     (attr) => attr.securityId === securityId,
   );
-
-/**
- * The entry a create of this generation made when its answer was lost,
- * unless another resource in this stack records it.
- */
-const recovered = Effect.fn(function* (fqn: string, instanceId: string, stamp: TargetStamp) {
-  const found = yield* recoverCreate(kind, fqn, instanceId);
-  if (found === undefined) return undefined;
-  if ((yield* managedElsewhere(fqn, found.row.securityId, stamp)) !== undefined) return undefined;
-  return found.row;
-});
 
 /**
  * Fail before a write when an entry other than `own` has `username`
@@ -360,6 +389,8 @@ export const BasicAuthProvider = () =>
     diff: Effect.fn(function* ({ fqn, news, output }) {
       yield* refuseRename(fqn, (formerFqns) => new BasicAuthRenameUnsupported({ fqn, formerFqns }));
       yield* refuseTypeChange(fqn, TYPE, BasicAuthTypeChanged);
+      // The plan checks no prop of a new resource, and would print this one.
+      yield* refusePlainPassword(news);
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       const applicationId = (news as { readonly applicationId?: unknown }).applicationId;
@@ -371,27 +402,28 @@ export const BasicAuthProvider = () =>
       if (desired.username !== output.username) return { action: "update" as const };
       // State holds no password, so the live row is compared: a rotation
       // and a change made in the dashboard both show there.
-      const live = yield* findEntry(output.securityId);
+      const live = yield* findEntry(output.securityId, output.applicationId);
       if (live !== undefined && !sameCredentials(live, desired)) {
         return { action: "update" as const };
       }
       return undefined;
     }),
 
-    read: Effect.fn(function* ({ fqn, instanceId, output, previous }) {
+    read: Effect.fn(function* ({ fqn, instanceId, olds, output, previous }) {
       yield* refuseRename(fqn, (formerFqns) => new BasicAuthRenameUnsupported({ fqn, formerFqns }));
       yield* refuseTypeChange(fqn, TYPE, BasicAuthTypeChanged);
+      yield* refusePlainPassword(olds);
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
-        const live = yield* findEntry(output.securityId);
+        const live = yield* findEntry(output.securityId, output.applicationId);
         return live === undefined ? undefined : toAttributes(live, output.target);
       }
-      // Only the entry a create of this generation made, found through the
-      // attempt the state records, is claimed.
-      const row = yield* recovered(fqn, instanceId, stamp);
-      return row === undefined ? undefined : toAttributes(row, stamp);
+      // Only the entry an attempt of this generation made, proven by its
+      // marker or its recorded id, is claimed; never one by its username.
+      const attempt = yield* recoverAttempt(kind, fqn, instanceId, findEntry);
+      return attempt?.row === undefined ? undefined : toAttributes(attempt.row, stamp);
     }),
 
     /**
@@ -416,27 +448,31 @@ export const BasicAuthProvider = () =>
         Effect.gen(function* () {
           let current = output;
           if (current === undefined) {
-            const row = yield* recovered(fqn, instanceId, stamp);
-            if (row !== undefined) current = toAttributes(row, stamp);
-          }
-
-          if (current === undefined) {
-            const rows = yield* rowsOfApplication(kind, applicationId);
-            yield* refuseCollision(fqn, stamp, applicationId, rows, desired.username);
-            yield* target.assertWritable;
-            const created = yield* createAndFind(kind, {
-              fqn,
-              instanceId,
-              applicationId,
-              before: rows.map((row) => row.securityId),
-              match: { username: desired.username },
-              send: SecurityApi.create({ applicationId, ...desired }),
-            });
-            // A new entry with the username is this create's: Dokploy keeps
-            // usernames unique per application. Its password is checked as
-            // for any other entry.
-            if (sameCredentials(created, desired)) return toAttributes(created, stamp);
-            current = toAttributes(created, stamp);
+            const attempt = yield* recoverAttempt(kind, fqn, instanceId, findEntry);
+            if (attempt?.row !== undefined) {
+              yield* recordProof(kind, fqn, instanceId, attempt);
+              current = toAttributes(attempt.row, stamp);
+            } else {
+              const token = yield* attemptToken(kind, attempt, applicationId);
+              const rows = yield* rowsOfApplication(kind, applicationId);
+              yield* refuseCollision(fqn, stamp, applicationId, rows, desired.username);
+              yield* target.assertWritable;
+              // The entry is made under the marker, with a password no one
+              // knows, and renamed below once its id is recorded.
+              const created = yield* createMarked(kind, {
+                fqn,
+                instanceId,
+                applicationId,
+                before: rows.map((row) => row.securityId),
+                token,
+                send: SecurityApi.create({
+                  applicationId,
+                  username: token,
+                  password: attemptPassword(),
+                }),
+              });
+              current = toAttributes(created, stamp);
+            }
           }
 
           const { securityId } = current;
@@ -447,7 +483,7 @@ export const BasicAuthProvider = () =>
               declared: applicationId,
             });
           }
-          const live = yield* findEntry(securityId);
+          const live = yield* findEntry(securityId, current.applicationId);
           if (live === undefined) {
             return yield* new BasicAuthGone({
               securityId,
@@ -460,7 +496,7 @@ export const BasicAuthProvider = () =>
           yield* target.assertWritable;
           yield* SecurityApi.update({ securityId, ...desired });
           // The answer is empty, so only a read shows the change.
-          const after = yield* findEntry(securityId);
+          const after = yield* findEntry(securityId, applicationId);
           if (after === undefined) {
             return yield* new BasicAuthGone({ securityId, destroyUnfinished: false });
           }
@@ -480,7 +516,7 @@ export const BasicAuthProvider = () =>
         Effect.gen(function* () {
           // Dokploy looks the entry up on the whole instance, so "not found"
           // means it is gone, as when its application was deleted first.
-          const live = yield* findEntry(output.securityId);
+          const live = yield* findEntry(output.securityId, output.applicationId);
           if (live === undefined) return;
           const rows = yield* rowsOfApplication(kind, live.applicationId);
           const sharing = rows.filter(

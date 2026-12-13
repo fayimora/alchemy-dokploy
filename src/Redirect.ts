@@ -1,12 +1,16 @@
+import { randomBytes } from "node:crypto";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Data, Effect } from "effect";
 import * as RedirectApi from "./api/redirect.ts";
 import {
+  attemptToken,
   confirmedPresent,
-  createAndFind,
-  recoverCreate,
+  createMarked,
+  ownedRow,
+  recordProof,
+  recoverAttempt,
   rowsOfApplication,
   withMiddlewareLock,
   type MiddlewareKind,
@@ -65,13 +69,16 @@ export type Redirect = Resource<
  * effect as soon as it is created, changed or deleted, with no deploy.
  *
  * A redirect has no place for an ownership marker, so ownership is the id
- * in state. Dokploy's create answers `true` with no id: the provider
- * records the application's redirects before the create, and claims the
- * one new redirect with the declared props that `application.one` lists
- * after it, even when the create's answer was lost. Before a create, or a
- * change of `regex`, the provider fails with {@link RedirectConflict} when
- * another redirect of the application has the same regex. Writes on one
- * instance take turns in one process.
+ * in state, and a redirect is read, changed or deleted only when Dokploy
+ * answers that id on the recorded application. Dokploy's create answers
+ * `true` with no id, so a create first adds a redirect whose regex is a
+ * random marker made for that attempt, which matches no URL, records the
+ * id of the one redirect with that regex, and only then sets the declared
+ * props. A create whose answer was lost is found again by that marker,
+ * never by the declared props. Before a create, or a change of `regex`,
+ * the provider fails with {@link RedirectConflict} when another redirect of
+ * the application has the same regex. Writes on one instance take turns in
+ * one process.
  *
  * A redirect changed in the dashboard is set back on the next deploy; one
  * deleted there is replaced. The logical id cannot be renamed with
@@ -212,12 +219,15 @@ export const desiredRedirect = (
 const sameTuple = (a: RedirectApi.RedirectTuple, b: RedirectApi.RedirectTuple) =>
   a.regex === b.regex && a.replacement === b.replacement && a.permanent === b.permanent;
 
-const kind: MiddlewareKind<RedirectApi.RedirectRow, RedirectApi.RedirectTuple> = {
+const kind: MiddlewareKind<RedirectApi.RedirectRow> = {
   resourceType: TYPE,
   object: "redirect",
   idOf: (row) => row.redirectId,
   rowsOf: (middlewares) => middlewares.redirects,
-  matches: sameTuple,
+  markerOf: (row) => row.regex,
+  // Traefik matches the regex against a URL with its scheme, which never
+  // starts with this, so the attempt's redirect does nothing.
+  newToken: () => `^alchemy-attempt-${randomBytes(16).toString("hex")}$`,
 };
 
 const toAttributes = (row: RedirectApi.RedirectRow, target: TargetStamp): RedirectAttributes => ({
@@ -229,9 +239,19 @@ const toAttributes = (row: RedirectApi.RedirectRow, target: TargetStamp): Redire
   target,
 });
 
-const findRedirect = (redirectId: string) =>
-  RedirectApi.one(redirectId).pipe(
-    Effect.catchTag("Dokploy.RedirectNotFound", () => Effect.undefined),
+/**
+ * The redirect `redirectId` on `applicationId`, `undefined` when it is
+ * gone, or `MiddlewareRowMismatch` when Dokploy answers another
+ * application's.
+ */
+const findRedirect = (redirectId: string, applicationId: string) =>
+  ownedRow(
+    kind,
+    redirectId,
+    applicationId,
+    RedirectApi.one(redirectId).pipe(
+      Effect.catchTag("Dokploy.RedirectNotFound", () => Effect.undefined),
+    ),
   );
 
 /** Whether the redirect exists, with a reported absence confirmed by its application. */
@@ -240,7 +260,7 @@ const redirectPresent = (output: RedirectAttributes) =>
     "redirect",
     output.target,
     output.redirectId,
-    Effect.map(findRedirect(output.redirectId), (live) => live !== undefined),
+    Effect.map(findRedirect(output.redirectId, output.applicationId), (live) => live !== undefined),
     Effect.map(rowsOfApplication(kind, output.applicationId), (rows) =>
       rows.some((row) => row.redirectId === output.redirectId),
     ),
@@ -248,17 +268,6 @@ const redirectPresent = (output: RedirectAttributes) =>
 
 const managedElsewhere = (fqn: string, redirectId: string, stamp: TargetStamp) =>
   recordedElsewhere<RedirectAttributes>(TYPE, fqn, stamp, (attr) => attr.redirectId === redirectId);
-
-/**
- * The redirect a create of this generation made when its answer was lost,
- * unless another resource in this stack records it.
- */
-const recovered = Effect.fn(function* (fqn: string, instanceId: string, stamp: TargetStamp) {
-  const found = yield* recoverCreate(kind, fqn, instanceId);
-  if (found === undefined) return undefined;
-  if ((yield* managedElsewhere(fqn, found.row.redirectId, stamp)) !== undefined) return undefined;
-  return found.row;
-});
 
 /** Fail with {@link RedirectConflict} when a redirect other than `ownId` has `regex`. */
 const refuseConflict = Effect.fn(function* (
@@ -303,7 +312,7 @@ export const RedirectProvider = () =>
       const desired = yield* desiredRedirect(news);
       if (!sameTuple(output, desired)) return { action: "update" as const };
       // A redirect changed in the dashboard is written back.
-      const live = yield* findRedirect(output.redirectId);
+      const live = yield* findRedirect(output.redirectId, output.applicationId);
       if (live !== undefined && !sameTuple(live, desired)) return { action: "update" as const };
       return undefined;
     }),
@@ -315,14 +324,13 @@ export const RedirectProvider = () =>
       if (previous !== undefined) yield* target.bind(previous.target);
       const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
-        const live = yield* findRedirect(output.redirectId);
+        const live = yield* findRedirect(output.redirectId, output.applicationId);
         return live === undefined ? undefined : toAttributes(live, output.target);
       }
-      // Nothing proves who made a redirect the state does not record, so
-      // only the row a create of this generation made, found through the
-      // attempt the state records, is claimed.
-      const row = yield* recovered(fqn, instanceId, stamp);
-      return row === undefined ? undefined : toAttributes(row, stamp);
+      // Only the redirect an attempt of this generation made, proven by its
+      // marker or its recorded id, is claimed; never one by its props.
+      const attempt = yield* recoverAttempt(kind, fqn, instanceId, findRedirect);
+      return attempt?.row === undefined ? undefined : toAttributes(attempt.row, stamp);
     }),
 
     /**
@@ -347,23 +355,27 @@ export const RedirectProvider = () =>
         Effect.gen(function* () {
           let current = output;
           if (current === undefined) {
-            const row = yield* recovered(fqn, instanceId, stamp);
-            if (row !== undefined) current = toAttributes(row, stamp);
-          }
-
-          if (current === undefined) {
-            const rows = yield* rowsOfApplication(kind, applicationId);
-            yield* refuseConflict(fqn, stamp, applicationId, rows, desired.regex);
-            yield* target.assertWritable;
-            const created = yield* createAndFind(kind, {
-              fqn,
-              instanceId,
-              applicationId,
-              before: rows.map((row) => row.redirectId),
-              match: desired,
-              send: RedirectApi.create({ applicationId, ...desired }),
-            });
-            return toAttributes(created, stamp);
+            const attempt = yield* recoverAttempt(kind, fqn, instanceId, findRedirect);
+            if (attempt?.row !== undefined) {
+              yield* recordProof(kind, fqn, instanceId, attempt);
+              current = toAttributes(attempt.row, stamp);
+            } else {
+              const token = yield* attemptToken(kind, attempt, applicationId);
+              const rows = yield* rowsOfApplication(kind, applicationId);
+              yield* refuseConflict(fqn, stamp, applicationId, rows, desired.regex);
+              yield* target.assertWritable;
+              // The redirect is made with the marker as its regex, and set
+              // to the declared props below once its id is recorded.
+              const created = yield* createMarked(kind, {
+                fqn,
+                instanceId,
+                applicationId,
+                before: rows.map((row) => row.redirectId),
+                token,
+                send: RedirectApi.create({ applicationId, ...desired, regex: token }),
+              });
+              current = toAttributes(created, stamp);
+            }
           }
 
           const { redirectId } = current;
@@ -374,7 +386,7 @@ export const RedirectProvider = () =>
               declared: applicationId,
             });
           }
-          const live = yield* findRedirect(redirectId);
+          const live = yield* findRedirect(redirectId, current.applicationId);
           if (live === undefined) {
             return yield* new RedirectGone({
               redirectId,
@@ -397,13 +409,18 @@ export const RedirectProvider = () =>
       yield* refuseTypeChange(fqn, TYPE, RedirectTypeChanged);
       const target = yield* Target;
       yield* target.bind(output.target);
-      yield* target.assertDeletable;
-      // Dokploy looks the redirect up on the whole instance, so "not found"
-      // means it is gone, as when its application was deleted first.
       yield* withMiddlewareLock(output.target.origin)(
-        RedirectApi.remove(output.redirectId).pipe(
-          Effect.catchTag("Dokploy.RedirectNotFound", () => Effect.void),
-        ),
+        Effect.gen(function* () {
+          // Dokploy looks the redirect up on the whole instance, so "not
+          // found" means it is gone, as when its application was deleted
+          // first. A redirect answered on another application is refused.
+          const live = yield* findRedirect(output.redirectId, output.applicationId);
+          if (live === undefined) return;
+          yield* target.assertDeletable;
+          yield* RedirectApi.remove(output.redirectId).pipe(
+            Effect.catchTag("Dokploy.RedirectNotFound", () => Effect.void),
+          );
+        }),
       );
     }),
   });

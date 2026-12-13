@@ -13,10 +13,10 @@ import type { TargetStamp } from "./Target.ts";
 export type MiddlewareObject = "redirect" | "BasicAuth entry";
 
 /**
- * The create of a row was sent and `application.one` does not show a new
- * row that matches it: Dokploy answered `true` and the row is not there,
- * or the answer was lost. State keeps the attempt, so the next deploy
- * looks for the row again before it sends another create.
+ * The create of a row was sent and `application.one` does not show the
+ * row it marks: Dokploy answered `true` and the row is not there, or the
+ * answer was lost. State keeps the attempt, so the next deploy looks for
+ * the row again, and sends the same marker if it must create again.
  */
 export class MiddlewareCreateUnconfirmed extends Data.TaggedError(
   "Dokploy.MiddlewareCreateUnconfirmed",
@@ -28,16 +28,17 @@ export class MiddlewareCreateUnconfirmed extends Data.TaggedError(
 }> {
   override get message() {
     const what = this.answered
-      ? "Dokploy answered it, but application.one shows no new row that matches it"
-      : "its answer was lost, and application.one shows no new row that matches it yet";
+      ? "Dokploy answered it, but application.one shows no new row with its marker"
+      : "its answer was lost, and application.one shows no new row with its marker yet";
     return `A create of a Dokploy ${this.object} on application ${this.applicationId} was sent, and ${what}. State keeps the attempt: deploy again, which looks for the row before it sends another create.`;
   }
 }
 
 /**
- * More than one row of the application appeared since a create of this
- * resource was sent, and each matches it, so none can be told to be the
- * one it made. Nothing was claimed or changed.
+ * More than one row of the application carries the marker of a create this
+ * resource sent, as when a create sent again after a lost answer landed
+ * twice, so none can be told to be the one it records. Nothing was claimed
+ * or changed.
  */
 export class MiddlewareCreateAmbiguous extends Data.TaggedError(
   "Dokploy.MiddlewareCreateAmbiguous",
@@ -48,7 +49,7 @@ export class MiddlewareCreateAmbiguous extends Data.TaggedError(
   readonly ids: ReadonlyArray<string>;
 }> {
   override get message() {
-    return `Application ${this.applicationId} has ${this.ids.length} new ${this.object} rows (${this.ids.join(", ")}) that each match a create this resource sent, so none was claimed and nothing was changed. Delete all but one in the dashboard, then deploy again: the deploy claims the one left.`;
+    return `Application ${this.applicationId} has ${this.ids.length} new ${this.object} rows (${this.ids.join(", ")}) that each carry the marker of a create this resource sent, so none was claimed and nothing was changed. Delete all but one in the dashboard, then deploy again: the deploy claims the one left.`;
   }
 }
 
@@ -67,22 +68,75 @@ export class MiddlewareAbsenceNotConfirmed extends Data.TaggedError(
   }
 }
 
-/** The create intent state records for an attempt: never a password. */
-export interface CreateIntent<Match> {
+/**
+ * Dokploy answered a stored row's id with a row of another application,
+ * or with another id. The state's record is not taken over by what the
+ * answer shows: nothing was read into state, changed or deleted.
+ */
+export class MiddlewareRowMismatch extends Data.TaggedError("Dokploy.MiddlewareRowMismatch")<{
+  readonly object: MiddlewareObject;
+  /** The id the state records. */
+  readonly id: string;
+  /** The application the state records the row on. */
+  readonly applicationId: string;
+  /** The id Dokploy answered. */
+  readonly foundId: string;
+  /** The application Dokploy answered. */
+  readonly foundApplicationId: string;
+}> {
+  override get message() {
+    return `The state records Dokploy ${this.object} ${this.id} on application ${this.applicationId}, and Dokploy answered ${this.object} ${this.foundId} on application ${this.foundApplicationId} for it, so nothing was read, changed or deleted. Check the row in the dashboard: the state names a row this resource cannot prove it owns.`;
+  }
+}
+
+/**
+ * A create of this resource on another application was sent, its answer
+ * was lost, and the row it marks has not appeared there. Sending a create
+ * to the declared application would drop the record of that one, which may
+ * still land. Nothing was sent.
+ */
+export class MiddlewareAttemptOpen extends Data.TaggedError("Dokploy.MiddlewareAttemptOpen")<{
+  readonly object: MiddlewareObject;
+  /** The application the open create was sent to. */
+  readonly applicationId: string;
+  /** The application the declaration names now. */
+  readonly declared: string;
+  /** The marker the open create's row carries: a username or a regex, never a secret. */
+  readonly marker: string;
+}> {
+  override get message() {
+    return `A create of a Dokploy ${this.object} on application ${this.applicationId}, marked ${this.marker}, was sent and its answer was lost, so it may still land there. Nothing was sent to application ${this.declared}. Set applicationId back to ${this.applicationId} and deploy, which finds or finishes that create, then change it; or destroy this resource, which looks for the row once more.`;
+  }
+}
+
+/**
+ * The create intent state records for an attempt, never a secret. The
+ * provider first creates a row that carries `token`, a marker made for
+ * this attempt that no one else writes, then records the id of the one row
+ * that carries it, and only then sets the row to the declared values.
+ */
+export interface CreateIntent {
   readonly applicationId: string;
   /** The ids of the application's rows of this kind before the create was sent. */
   readonly before: ReadonlyArray<string>;
-  /** What the new row must hold to be the one the create made. */
-  readonly match: Match;
+  /** The marker the attempt's row carries until it is set to the declared values. */
+  readonly token: string;
+  /** The id of the row that carried `token`, once seen. */
+  readonly id?: string;
+  /** Dokploy refused the create, so its transaction was rolled back. */
+  readonly refused?: true;
 }
 
-/** How a kind of middleware row is read and matched. */
-export interface MiddlewareKind<Row, Match> {
+/** How a kind of middleware row is read and marked. */
+export interface MiddlewareKind<Row extends { readonly applicationId: string }> {
   readonly resourceType: "Dokploy.Redirect" | "Dokploy.BasicAuth";
   readonly object: MiddlewareObject;
   readonly idOf: (row: Row) => string;
   readonly rowsOf: (middlewares: MiddlewareApi.ApplicationMiddlewares) => ReadonlyArray<Row>;
-  readonly matches: (row: Row, match: Match) => boolean;
+  /** The part of a row an attempt's marker goes in. */
+  readonly markerOf: (row: Row) => string;
+  /** A new marker, unique to one attempt and inert in Traefik. */
+  readonly newToken: () => string;
 }
 
 const locks = new Map<string, Semaphore.Semaphore>();
@@ -91,9 +145,9 @@ const locks = new Map<string, Semaphore.Semaphore>();
  * Run `self` holding the in-process lock for middleware writes on one
  * Dokploy instance. Dokploy reads, changes and writes back one shared
  * middlewares file for every redirect and BasicAuth write, so two writes
- * at once could each drop the other's change; and a create finds its row
- * by what appeared since it was sent. Deploys in other processes are not
- * locked out.
+ * at once could each drop the other's change; and the duplicate checks
+ * before a create, a rename or a delete hold only while no other write
+ * runs. Deploys in other processes are not locked out.
  */
 export const withMiddlewareLock =
   (origin: string) =>
@@ -115,20 +169,9 @@ export const withMiddlewareLock =
 export const createOutcomeOpen = (error: { readonly _tag: string }): boolean =>
   error._tag === "Dokploy.UnexpectedResponse" || outcomeUnknown(error);
 
-/** The rows of `rows` that are not in `before` and match `match`. */
-export const newMatches = <Row, Match>(
-  kind: MiddlewareKind<Row, Match>,
-  rows: ReadonlyArray<Row>,
-  before: ReadonlyArray<string>,
-  match: Match,
-): ReadonlyArray<Row> => {
-  const seen = new Set(before);
-  return rows.filter((row) => !seen.has(kind.idOf(row)) && kind.matches(row, match));
-};
-
 /** The application's rows of this kind; a missing application has none. */
-export const rowsOfApplication = <Row, Match>(
-  kind: MiddlewareKind<Row, Match>,
+export const rowsOfApplication = <Row extends { readonly applicationId: string }>(
+  kind: MiddlewareKind<Row>,
   applicationId: string,
 ) =>
   MiddlewareApi.middlewaresOf(applicationId).pipe(
@@ -136,85 +179,180 @@ export const rowsOfApplication = <Row, Match>(
     Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed([] as ReadonlyArray<Row>)),
   );
 
-const single = <Row, Match>(
-  kind: MiddlewareKind<Row, Match>,
+/**
+ * `found`, the row a direct read answered for `id`, when it is that row on
+ * `applicationId`; `undefined` when it is gone; otherwise
+ * {@link MiddlewareRowMismatch}. A stored id is never rebound to what a
+ * read answers.
+ */
+export const ownedRow = <Row extends { readonly applicationId: string }, E, R>(
+  kind: MiddlewareKind<Row>,
+  id: string,
   applicationId: string,
-  found: ReadonlyArray<Row>,
+  found: Effect.Effect<Row | undefined, E, R>,
 ) =>
-  found.length > 1
+  Effect.flatMap(found, (row) =>
+    row === undefined || (kind.idOf(row) === id && row.applicationId === applicationId)
+      ? Effect.succeed(row)
+      : Effect.fail(
+          new MiddlewareRowMismatch({
+            object: kind.object,
+            id,
+            applicationId,
+            foundId: kind.idOf(row),
+            foundApplicationId: row.applicationId,
+          }),
+        ),
+  );
+
+/** The one row of `rows`, not in the intent's `before`, that carries its marker. */
+const markedRow = <Row extends { readonly applicationId: string }>(
+  kind: MiddlewareKind<Row>,
+  intent: CreateIntent,
+  rows: ReadonlyArray<Row>,
+) => {
+  const before = new Set(intent.before);
+  const found = rows.filter(
+    (row) =>
+      !before.has(kind.idOf(row)) &&
+      row.applicationId === intent.applicationId &&
+      kind.markerOf(row) === intent.token,
+  );
+  return found.length > 1
     ? Effect.fail(
         new MiddlewareCreateAmbiguous({
           object: kind.object,
-          applicationId,
+          applicationId: intent.applicationId,
           ids: found.map(kind.idOf),
         }),
       )
     : Effect.succeed(found[0]);
+};
+
+/** Record `intent` as the attempt of the generation `instanceId` of the resource at `fqn`. */
+const record = <Row extends { readonly applicationId: string }>(
+  kind: MiddlewareKind<Row>,
+  fqn: string,
+  instanceId: string,
+  intent: CreateIntent,
+) => recordCreateIntent(fqn, kind.resourceType, instanceId, intent);
+
+/** What {@link recoverAttempt} found for the attempt state records. */
+export interface Attempt<Row> {
+  readonly intent: CreateIntent;
+  /** The attempt's row, proven by its marker or recorded id. */
+  readonly row: Row | undefined;
+}
 
 /**
- * Create a row and find it. The application's rows before the create are
- * recorded with the attempt first, so a later run can tell the row this
- * create made from any that were there. Dokploy answers `true` with no id,
- * so the row is the one new row, since `before`, that matches `match`.
- * A refusal fails as Dokploy's; an answer lost, or one not read, is
- * followed by the same lookup.
+ * The attempt state records for the generation `instanceId` of the
+ * resource at `fqn`, with its row: the row of the recorded id, read with
+ * `find`, which must refuse a row of another application; or, before an
+ * id is recorded, the one new row of the application that carries the
+ * attempt's marker. `undefined` when state records no attempt. Reads only.
  */
-export const createAndFind = Effect.fn(function* <
-  Row,
-  Match,
+export const recoverAttempt = Effect.fn(function* <
+  Row extends { readonly applicationId: string },
+  E,
+  R,
+>(
+  kind: MiddlewareKind<Row>,
+  fqn: string,
+  instanceId: string,
+  find: (id: string, applicationId: string) => Effect.Effect<Row | undefined, E, R>,
+) {
+  const intent = (yield* createIntent(fqn, kind.resourceType, instanceId)) as
+    | CreateIntent
+    | undefined;
+  if (intent === undefined) return undefined;
+  if (intent.id !== undefined) {
+    const row = yield* find(intent.id, intent.applicationId);
+    return { intent, row } satisfies Attempt<Row>;
+  }
+  const rows = yield* rowsOfApplication(kind, intent.applicationId);
+  return { intent, row: yield* markedRow(kind, intent, rows) } satisfies Attempt<Row>;
+});
+
+/**
+ * Record the id of the row an attempt's marker proved, before the row is
+ * set to the declared values, so a later run finds it by id.
+ */
+export const recordProof = <Row extends { readonly applicationId: string }>(
+  kind: MiddlewareKind<Row>,
+  fqn: string,
+  instanceId: string,
+  attempt: Attempt<Row>,
+) =>
+  attempt.row === undefined || attempt.intent.id !== undefined
+    ? Effect.succeed(false)
+    : record(kind, fqn, instanceId, { ...attempt.intent, id: kind.idOf(attempt.row) });
+
+/**
+ * The marker for a create on `applicationId`. An attempt whose row has not
+ * appeared and whose outcome is open keeps its marker, so a create that
+ * lands late and the one sent again carry the same marker: never two
+ * markers in flight for one resource. Such an attempt on another
+ * application fails with {@link MiddlewareAttemptOpen}. An attempt Dokploy
+ * refused, or whose recorded row is gone, is done with.
+ */
+export const attemptToken = <Row extends { readonly applicationId: string }>(
+  kind: MiddlewareKind<Row>,
+  attempt: Attempt<Row> | undefined,
+  applicationId: string,
+) => {
+  if (attempt === undefined || attempt.row !== undefined || attempt.intent.id !== undefined) {
+    return Effect.succeed(kind.newToken());
+  }
+  const { intent } = attempt;
+  if (intent.applicationId === applicationId) return Effect.succeed(intent.token);
+  if (intent.refused === true) return Effect.succeed(kind.newToken());
+  return Effect.fail(
+    new MiddlewareAttemptOpen({
+      object: kind.object,
+      applicationId: intent.applicationId,
+      declared: applicationId,
+      marker: intent.token,
+    }),
+  );
+};
+
+/**
+ * Create the row `send` makes, which carries `token`, and find it. The
+ * attempt, with the application's rows before the create, is recorded
+ * first; Dokploy answers `true` with no id, so the row is the one new row
+ * that carries the marker, and its id is recorded with the attempt before
+ * this returns. A refusal is recorded and fails as Dokploy's; an answer
+ * lost, or one not read, is followed by the same lookup.
+ */
+export const createMarked = Effect.fn(function* <
+  Row extends { readonly applicationId: string },
   E extends { readonly _tag: string },
   R,
 >(
-  kind: MiddlewareKind<Row, Match>,
+  kind: MiddlewareKind<Row>,
   input: {
     readonly fqn: string;
     readonly instanceId: string;
     readonly applicationId: string;
     readonly before: ReadonlyArray<string>;
-    readonly match: Match;
+    readonly token: string;
     readonly send: Effect.Effect<unknown, E, R>;
   },
 ) {
-  const { applicationId, before, match } = input;
-  yield* recordCreateIntent(input.fqn, kind.resourceType, input.instanceId, {
-    applicationId,
-    before,
-    match,
-  } satisfies CreateIntent<Match>);
+  const { fqn, instanceId, applicationId } = input;
+  const intent: CreateIntent = { applicationId, before: input.before, token: input.token };
+  yield* record(kind, fqn, instanceId, intent);
   const answered = yield* input.send.pipe(
     Effect.as(true),
     Effect.catchIf(createOutcomeOpen, () => Effect.succeed(false)),
+    Effect.tapError(() => record(kind, fqn, instanceId, { ...intent, refused: true })),
   );
-  const rows = yield* rowsOfApplication(kind, applicationId);
-  const found = yield* single(kind, applicationId, newMatches(kind, rows, before, match));
-  if (found === undefined) {
+  const row = yield* markedRow(kind, intent, yield* rowsOfApplication(kind, applicationId));
+  if (row === undefined) {
     return yield* new MiddlewareCreateUnconfirmed({ object: kind.object, applicationId, answered });
   }
-  return found;
-});
-
-/**
- * The row a create of the generation `instanceId` made, when state records
- * its attempt and the create's answer was lost: the one new row of the
- * application, since the attempt's `before`, that matches it, or
- * `undefined` when there is no attempt or no such row.
- */
-export const recoverCreate = Effect.fn(function* <Row, Match>(
-  kind: MiddlewareKind<Row, Match>,
-  fqn: string,
-  instanceId: string,
-) {
-  const intent = (yield* createIntent(fqn, kind.resourceType, instanceId)) as
-    | CreateIntent<Match>
-    | undefined;
-  if (intent === undefined) return undefined;
-  const rows = yield* rowsOfApplication(kind, intent.applicationId);
-  const found = yield* single(
-    kind,
-    intent.applicationId,
-    newMatches(kind, rows, intent.before, intent.match),
-  );
-  return found === undefined ? undefined : { row: found, intent };
+  yield* recordProof(kind, fqn, instanceId, { intent, row });
+  return row;
 });
 
 /**
