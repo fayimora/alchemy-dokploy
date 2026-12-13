@@ -61,7 +61,7 @@ The provider always manages `command`, `args`, `replicas`, and `resources`.
 
 ## Attributes
 
-The attributes are `applicationId`, `appName`, `name`, `description`, `environmentId`, `projectId`, `serverId`, `nodeId`, `image`, `source`, `envFile`, `command`, `args`, `replicas`, `resources`, `envRevision`, `ports`, `mounts`, `mountsUnsettled`, `swarm`, `labels`, `labelKeys`, `labelsPending`, `labelsUnsettled`, `rollout`, `deploymentId`, `commit`, `serviceId`, `rolloutPending`, `portsPending`, `portsUnsettled`, `neverDeployed`, `markerValue`, `target`, `adopted`, and `claimed`.
+The attributes are `applicationId`, `appName`, `name`, `description`, `environmentId`, `projectId`, `serverId`, `nodeId`, `image`, `source`, `envFile`, `command`, `args`, `replicas`, `resources`, `envRevision`, `ports`, `mounts`, `mountsUnsettled`, `volumesVerified`, `swarm`, `labels`, `labelKeys`, `labelsPending`, `labelsUnsettled`, `rollout`, `deploymentId`, `commit`, `serviceId`, `rolloutPending`, `portsPending`, `portsUnsettled`, `neverDeployed`, `markerValue`, `target`, `adopted`, and `claimed`.
 
 Identity and source:
 
@@ -89,6 +89,7 @@ Bookkeeping:
 - State carries them while a deploy that rolls out is part way through. The next deploy then rolls out again. It rolls out twice when the interrupted deploy moved ports.
 - `portsUnsettled` lists the port keys that the interrupted deploy was creating or removing.
 - `mountsUnsettled` lists the mount paths that the interrupted deploy was creating, removing, or moving away from.
+- `volumesVerified` lists the named volumes that a deploy of the interrupted reconcile verified it mounted. The provider records them as soon as that deploy succeeds, before anything else can fail.
 - An interrupted deploy that changed only the name, description, or label leaves these fields unset.
 - `neverDeployed` marks an application that this resource created and has not yet sent a deploy for.
 
@@ -320,7 +321,13 @@ The provider never changes or takes over a mount that this resource did not make
 - A mount made outside the stack on another path stays unchanged, and a note names its path.
 - After an interrupted deploy, a mount on a path in `mountsUnsettled` fails the next deploy with `ApplicationMountConflict`, even when the props no longer list it, because nothing proves who made it. Delete the row in the dashboard and deploy again.
 
-When the Swarm service is gone, but a rollout deployed the application before, Docker would make a missing named volume again, empty. Before any write, each volume that the last successful rollout mounted and the deploy mounts again, declared or recorded while the props omit `mounts`, must be listed by Docker where the application runs. Otherwise the deploy fails with `ApplicationMountVolumeMissing`. Dokploy answers an empty list when it cannot read Docker, so only a listing that names the volume counts. A volume that no rollout mounted yet is not checked.
+When the Swarm service is gone, but a rollout deployed the application before, Docker would make a missing named volume again, empty. Each volume that the last successful rollout mounted and the deploy mounts again, declared or recorded while the props omit `mounts`, must be listed by Docker where the application runs. Otherwise the deploy fails with `ApplicationMountVolumeMissing`, and no deploy is sent. Dokploy answers an empty list when it cannot read Docker, so only a listing that names the volume counts. A volume that no rollout mounted yet is not checked.
+
+- The provider checks before any write when the service is gone already.
+- It checks again right before each deploy it sends, when the service is gone then, even if it was found before the writes.
+- When a port move deploys twice, the second deploy also checks each volume that the first one mounted.
+- When a reconcile stops after a deploy succeeded, the next one also checks each volume in `volumesVerified`, even when the props omit `mounts`.
+- A successful rollout records every mount that it mounted, including the recorded mounts that props without `mounts` deploy. Leaving `mounts` out again does not deploy.
 
 Volumes and files stay on the node that holds them. A deploy that writes or deploys therefore needs a Swarm of exactly one node while the props set mounts, or while state records mounts that the props omit. On the Dokploy server, other Swarms fail with `ApplicationMountsNeedSingleNode` before any write. A remote server is always one node, and a deploy fails before any write when the server reports another node than state recorded.
 
