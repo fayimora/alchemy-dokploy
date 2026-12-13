@@ -203,8 +203,10 @@ export class MiddlewareRepairNeedsDeploy extends Data.TaggedError(
    * recorded, so no rename was sent.
    * `update`: the recovery name of a BasicAuth change that keeps the
    * username was not recorded, so no change was sent.
+   * `settle`: that a BasicAuth change ended, as Dokploy answered it or
+   * the entry showed it committed, was not recorded; nothing more was sent.
    */
-  readonly step: "create" | "proof" | "guard" | "rename" | "update";
+  readonly step: "create" | "proof" | "guard" | "rename" | "update" | "settle";
 }> {
   override get message() {
     const what = {
@@ -218,6 +220,8 @@ export class MiddlewareRepairNeedsDeploy extends Data.TaggedError(
         "a rename of it needs state to record the new username first, which a later run checks Traefik for, and state could not, so no rename was sent",
       update:
         "a change of its credentials needs state to record a recovery name first, which ends the change if its answer is lost, and state could not, so no change was sent",
+      settle:
+        "a change of it ended, as Dokploy answered it or the entry showed it committed, and state could not record that, so nothing more was sent; until it does, a later run may take the change for one still in flight",
     }[this.step];
     return `For a Dokploy ${this.object} on application ${this.applicationId}, ${what}. Run a deploy, which records it.`;
   }

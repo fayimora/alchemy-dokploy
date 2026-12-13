@@ -21,10 +21,12 @@ import {
   type MiddlewareKind,
 } from "./internal/ApplicationMiddleware.ts";
 import {
+  ACK_PREFIX,
   guarded,
   linesOf,
   newGuardUsername,
   readProtection,
+  refused,
   RESERVED_PREFIXES,
   type Protection,
   type Unverifiable,
@@ -97,10 +99,30 @@ export interface BasicAuthAttributes {
    */
   renaming?: string;
   /**
-   * Dokploy answered or refused the change recorded in `renaming`, so its
-   * request ended and no line with that name can show later.
+   * Dokploy answered or refused the change recorded in `renaming`, or the
+   * entry showed it committed, so its request ended and no line with that
+   * name can show later.
    */
   renameSettled?: true;
+  /**
+   * A username made for the change recorded in `renaming`, recorded with
+   * it and never sent: `alchemy-ack-` and random hex. Dokploy reads the
+   * entry before it removes the user's line by name, so while that change
+   * is not answered and the entry is gone, the plan, every deploy, a
+   * refresh and a destroy fail with {@link BasicAuthChangeOpen}, until a
+   * user with this name, which an operator adds once Dokploy's logs rule
+   * the request out, is on the application. The provider never changes or
+   * removes that user.
+   */
+  acknowledgement?: string;
+  /**
+   * Dokploy refused a change that kept the username after it may have
+   * written the new line, and rolled the row back. The row and the
+   * username then match while Traefik may hold the password sent, so the
+   * next deploy writes the declared credentials again, behind a guard when
+   * needed, even when the row has them.
+   */
+  rewrite?: true;
 }
 
 /**
@@ -417,6 +439,35 @@ export class BasicAuthUpdateOpen extends Data.TaggedError("Dokploy.BasicAuthUpda
 }
 
 /**
+ * A change of the entry was sent and not answered, and the entry is gone
+ * while its application stays. Dokploy reads the entry before it removes
+ * the user's line by name, so the request may still remove every line
+ * named `username`, even one a new entry adds, and leave the application
+ * without BasicAuth. Nothing was sent, changed, replaced or deleted, and
+ * any guard user stays.
+ */
+export class BasicAuthChangeOpen extends Data.TaggedError("Dokploy.BasicAuthChangeOpen")<{
+  readonly applicationId: string;
+  readonly securityId: string;
+  /** The entry's username when the change was sent: the request may remove its lines. */
+  readonly username: string;
+  /** `rename`: the change sent another username; `update`: it kept the username. */
+  readonly change: "rename" | "update";
+  /** The name of the user that ends it, made for the change, when state records one. */
+  readonly acknowledgementUsername?: string;
+}> {
+  override get message() {
+    const what = this.change === "rename" ? "A rename" : "A change that keeps the username";
+    const open = `${what} of BasicAuth entry ${this.securityId} of application ${this.applicationId} was sent and not answered, and the entry is gone. Dokploy reads the entry before it removes the user ${this.username} from Traefik by name, so the request may still remove that user, even one a new entry adds, and leave the application without BasicAuth. Nothing was sent, changed, replaced or deleted, and any guard user stays.`;
+    const ack = this.acknowledgementUsername;
+    if (ack === undefined) {
+      return `${open} State records no acknowledgement name for the change, so it stays open while the application exists.`;
+    }
+    return `${open} Only once Dokploy's logs rule out that the request is still in flight, add a BasicAuth user named ${ack} to application ${this.applicationId} in the dashboard, with a strong random password used nowhere else. It is neither the entry nor a guard: the provider never changes or removes it, and takes it only as proof that the request ended. Keep it until a deploy or destroy succeeds, then delete it.`;
+  }
+}
+
+/**
  * The guard user this resource recorded, by its id, now has another
  * username, as after a rename in the dashboard. Removing it would remove a
  * login someone may use, and forgetting it would leave it on the
@@ -601,7 +652,10 @@ const toAttributes = (row: SecurityApi.SecurityRow, target: TargetStamp): BasicA
   target,
 });
 
-type Unfinished = Pick<BasicAuthAttributes, "guard" | "renaming" | "renameSettled">;
+type Unfinished = Pick<
+  BasicAuthAttributes,
+  "guard" | "renaming" | "renameSettled" | "acknowledgement" | "rewrite"
+>;
 
 const RECOVERY_PREFIX = "alchemy-attempt-update-";
 
@@ -612,11 +666,16 @@ const RECOVERY_PREFIX = "alchemy-attempt-update-";
  */
 const newRecoveryUsername = () => `${RECOVERY_PREFIX}${randomBytes(16).toString("hex")}`;
 
-/** The recorded guard and rename of `attr`, as a part of attributes. */
+/** An acknowledgement name for one change, recorded with it and never sent. */
+const newAcknowledgement = () => `${ACK_PREFIX}${randomBytes(16).toString("hex")}`;
+
+/** The recorded guard, rename and rewrite of `attr`, as a part of attributes. */
 const unfinishedOf = (attr: Unfinished) => ({
   ...(attr.guard === undefined ? {} : { guard: attr.guard }),
   ...(attr.renaming === undefined ? {} : { renaming: attr.renaming }),
   ...(attr.renameSettled === undefined ? {} : { renameSettled: attr.renameSettled }),
+  ...(attr.acknowledgement === undefined ? {} : { acknowledgement: attr.acknowledgement }),
+  ...(attr.rewrite === undefined ? {} : { rewrite: attr.rewrite }),
 });
 
 /**
@@ -650,6 +709,33 @@ const applicationExists = (applicationId: string) =>
     Effect.as(true),
     Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
   );
+
+/**
+ * {@link BasicAuthChangeOpen} for the entry of `attr`, which is gone, while
+ * the change `attr` records was not answered and its application stays:
+ * Dokploy read the entry before it removes the user's line by name, so the
+ * request may still remove that user. Only a user with the recorded
+ * acknowledgement name on the application ends it; the provider never
+ * changes or removes that user. Reads only.
+ */
+const refuseOpenWhileGone = Effect.fn(function* (attr: BasicAuthAttributes) {
+  const { applicationId, renaming, acknowledgement } = attr;
+  if (renaming === undefined || attr.renameSettled === true) return;
+  if (!(yield* applicationExists(applicationId))) return;
+  if (
+    acknowledgement !== undefined &&
+    (yield* entriesNamed(applicationId, acknowledgement)).length > 0
+  ) {
+    return;
+  }
+  return yield* new BasicAuthChangeOpen({
+    applicationId,
+    securityId: attr.securityId,
+    username: attr.username,
+    change: renaming.startsWith(RECOVERY_PREFIX) ? "update" : "rename",
+    ...(acknowledgement === undefined ? {} : { acknowledgementUsername: acknowledgement }),
+  });
+});
 
 /**
  * The entry `securityId` on `applicationId`, `undefined` when it is gone,
@@ -808,7 +894,7 @@ const recordAttributes = (
   fqn: string,
   instanceId: string,
   attr: BasicAuthAttributes,
-  step: "guard" | "rename" | "update",
+  step: "guard" | "rename" | "update" | "settle",
 ) =>
   Effect.flatMap(checkpointAttributes(fqn, TYPE, instanceId, attr), (written) =>
     written
@@ -852,14 +938,22 @@ const applyCredentials = Effect.fn(function* (input: {
   const unconfirmed = (step: "guard" | "update") =>
     new BasicAuthProtectionUnconfirmed({ applicationId, securityId, step });
   let live = input.live;
-  let { guard, renaming, renameSettled } = input.recorded;
-  const record = (step: "guard" | "rename" | "update") =>
+  let { guard, renaming, renameSettled, acknowledgement, rewrite } = input.recorded;
+  const record = (step: "guard" | "rename" | "update" | "settle") =>
     recordAttributes(
       fqn,
       instanceId,
-      { ...toAttributes(live, stamp), ...unfinishedOf({ guard, renaming, renameSettled }) },
+      {
+        ...toAttributes(live, stamp),
+        ...unfinishedOf({ guard, renaming, renameSettled, acknowledgement, rewrite }),
+      },
       step,
     );
+  const endRename = () => {
+    renaming = undefined;
+    renameSettled = undefined;
+    acknowledgement = undefined;
+  };
   const keepGuard = (next: BasicAuthGuard) =>
     Effect.suspend(() => {
       guard = next;
@@ -887,7 +981,7 @@ const applyCredentials = Effect.fn(function* (input: {
   const settleRename = Effect.suspend(() => {
     if (renaming === undefined || renameSettled === true) return Effect.void;
     renameSettled = true;
-    return record(renaming.startsWith(RECOVERY_PREFIX) ? "update" : "rename");
+    return record("settle");
   });
 
   // Checked before any write: a guard that cannot be told apart from
@@ -901,10 +995,14 @@ const applyCredentials = Effect.fn(function* (input: {
     // Ended: committed, so Dokploy removed the old name's line first, or
     // answered, so no line with the new name can show any more.
     yield* refuseStray(protection, live.username === renaming ? input.recorded.username : renaming);
-    renaming = undefined;
-    renameSettled = undefined;
+    endRename();
   }
-  if (!sameCredentials(live, desired) || !guarded(protection, desired.username)) {
+  // A refused change may have left its own line under the same name.
+  if (
+    rewrite === true ||
+    !sameCredentials(live, desired) ||
+    !guarded(protection, desired.username)
+  ) {
     const rows = yield* rowsOfApplication(kind, applicationId);
     yield* refuseCollision(fqn, stamp, applicationId, rows, desired.username, live);
     yield* (yield* Target).assertWritable;
@@ -942,12 +1040,19 @@ const applyCredentials = Effect.fn(function* (input: {
       // recovery name stands for it until Dokploy answers.
       renaming = newRecoveryUsername();
     }
+    acknowledgement = newAcknowledgement();
     yield* record(renamed ? "rename" : "update");
     // A change Dokploy answered or refused ended; one not answered stays
     // open until the entry has the recorded name. One that keeps the
     // username never shows that name, so its answer is recorded at once.
     yield* SecurityApi.update({ securityId, ...desired }).pipe(
-      Effect.tapError((error) => (createOutcomeOpen(error) ? Effect.void : settleRename)),
+      Effect.tapError((error) => {
+        if (createOutcomeOpen(error)) return Effect.void;
+        // Dokploy writes the new line before it saves the row, and keeps
+        // it when the save fails; only its denial of the key comes first.
+        if (!renamed && !refused(error)) rewrite = true;
+        return settleRename;
+      }),
       Effect.tap(() => (renamed ? Effect.void : settleRename)),
     );
     // The answer is empty, so only a read shows the change.
@@ -964,8 +1069,8 @@ const applyCredentials = Effect.fn(function* (input: {
     if (!guarded(protection, desired.username)) return yield* unconfirmed("update");
     // Committed: a line with the old name would still let someone in.
     if (renamed) yield* refuseStray(protection, previous);
-    renaming = undefined;
-    renameSettled = undefined;
+    endRename();
+    rewrite = undefined;
   }
   // The guard goes once the declared user guards the application.
   if (guard === undefined) return live;
@@ -1032,23 +1137,32 @@ const refuseLeftLines = Effect.fn(function* (output: BasicAuthAttributes) {
 /**
  * Fail the plan while a change of the entry is unfinished in a way only
  * this generation can finish: a rename that may still land
- * ({@link BasicAuthRenameOpen}), or a guard that cannot be removed. Reads
- * only. Returns whether a guard landed whose id state does not record:
- * an update of this generation records it before any replacement. Nothing
- * to check on an application that is gone, which took its entries along.
+ * ({@link BasicAuthRenameOpen}), also once the entry is gone
+ * ({@link BasicAuthChangeOpen}), or a guard that cannot be removed. Reads
+ * only. Returns whether a guard landed whose id state does not record, or
+ * the entry shows a change committed that state does not record as ended:
+ * an update of this generation records either before any replacement.
+ * Nothing to check on an application that is gone, which took its entries
+ * along.
  */
 const refuseUnfinished = Effect.fn(function* (output: BasicAuthAttributes) {
   const { guard } = output;
   const renameEnded = output.renaming === undefined || output.renameSettled === true;
   if (guard === undefined && renameEnded) return false;
   if (!(yield* applicationExists(output.applicationId))) return false;
+  let committed = false;
   if (!renameEnded) {
     const live = yield* findEntry(output.securityId, output.applicationId);
-    if (live !== undefined) yield* refuseRenameOpen(output, live);
+    if (live === undefined) {
+      yield* refuseOpenWhileGone(output);
+    } else {
+      yield* refuseRenameOpen(output, live);
+      committed = true;
+    }
   }
-  if (guard === undefined) return false;
+  if (guard === undefined) return committed;
   const row = yield* guardEntry(output.applicationId, guard);
-  return row !== undefined && guard.securityId === undefined;
+  return committed || (row !== undefined && guard.securityId === undefined);
 });
 
 export const BasicAuthProvider = () =>
@@ -1081,7 +1195,11 @@ export const BasicAuthProvider = () =>
       }
       // A guard an interrupted change left is removed by an update, and a
       // rename it left is finished or checked.
-      if (output.guard !== undefined || output.renaming !== undefined) {
+      if (
+        output.guard !== undefined ||
+        output.renaming !== undefined ||
+        output.rewrite !== undefined
+      ) {
         return { action: "update" as const };
       }
       if (!known || !isResolved(news)) return { action: "update" as const };
@@ -1111,7 +1229,11 @@ export const BasicAuthProvider = () =>
       const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
         const live = yield* findEntry(output.securityId, output.applicationId);
-        if (live === undefined) return undefined;
+        if (live === undefined) {
+          // A change that may still remove the user keeps its record.
+          yield* refuseOpenWhileGone(output);
+          return undefined;
+        }
         // While a change is recorded, the username it started from stays:
         // the next run checks Traefik for its line.
         const username = output.renaming === undefined ? live.username : output.username;
@@ -1196,7 +1318,20 @@ export const BasicAuthProvider = () =>
             }
           }
 
-          const { securityId } = current;
+          const { securityId, renaming } = current;
+          const live = yield* findEntry(securityId, current.applicationId);
+          if (live === undefined) {
+            yield* refuseOpenWhileGone(current);
+          } else if (
+            renaming !== undefined &&
+            current.renameSettled !== true &&
+            live.username === renaming
+          ) {
+            // Committed: recorded as ended before the entry moves or goes,
+            // so a retry once it is gone does not wait for the request.
+            current = { ...current, renameSettled: true };
+            yield* recordAttributes(fqn, instanceId, current, "settle");
+          }
           if (current.applicationId !== applicationId) {
             return yield* new BasicAuthApplicationChanged({
               securityId,
@@ -1204,7 +1339,6 @@ export const BasicAuthProvider = () =>
               declared: applicationId,
             });
           }
-          const live = yield* findEntry(securityId, current.applicationId);
           if (live === undefined) {
             return yield* new BasicAuthGone({
               securityId,
@@ -1245,7 +1379,11 @@ export const BasicAuthProvider = () =>
           if (live === undefined && !present) return;
           const application = yield* checkedApplication(output.applicationId);
           const { applicationId } = application;
-          if (live !== undefined) yield* refuseRenameOpen(output, live);
+          if (live === undefined) {
+            yield* refuseOpenWhileGone(output);
+          } else {
+            yield* refuseRenameOpen(output, live);
+          }
           let recorded = output;
           const { guard } = output;
           // Proven, with its id recorded, before anything is deleted: a
@@ -1267,6 +1405,12 @@ export const BasicAuthProvider = () =>
                 username: live.username,
                 others: others.map((row) => row.securityId),
               });
+            }
+            // A change the entry shows committed is recorded as ended
+            // first, so a retry once the row is gone does not wait for it.
+            if (recorded.renaming !== undefined && recorded.renameSettled !== true) {
+              recorded = { ...recorded, renameSettled: true };
+              yield* recordAttributes(fqn, instanceId, recorded, "settle");
             }
             // Renamed in the dashboard: the name Traefik has is recorded
             // first, so a retry after a failed delete checks that one. A

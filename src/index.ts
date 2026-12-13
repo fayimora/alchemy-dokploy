@@ -194,6 +194,7 @@ export { RedirectNotFound } from "./api/redirect.ts";
 export {
   BasicAuth,
   BasicAuthApplicationChanged,
+  BasicAuthChangeOpen,
   BasicAuthGone,
   BasicAuthGuardConflict,
   BasicAuthGuardOpen,
