@@ -27,7 +27,8 @@ yield* Dokploy.BasicAuth("Stage", {
 - The attributes hold `securityId`, `applicationId`, `username`, and the Dokploy target, never the password.
 - A create in flight also records its create intent: the Dokploy target, the application, the ids of its entries before the create, the attempt's marker username, and, once seen, the id of the entry the attempt made. It never records a password.
 - The attempt's first entry has a random password made for it. It is sent once, never stored, logged or put in an error, and replaced by the declared password before the create returns.
-- A guard user (see [Traefik checks](#traefik-checks)) has a random password made for it in the same way, never stored. While a guard exists, the attributes hold it as `guard`: its name, the ids of the application's entries before it was sent, and its id once seen.
+- A guard user (see [Traefik checks](#traefik-checks)) has a random password made for it in the same way, never stored. While a guard exists, the attributes hold it as `guard`: its name, the ids of the application's entries before it was sent, its id once seen, and `refused: true` when Dokploy refused its create.
+- Before a rename, the attributes record the new username as `renaming`. A deploy that confirms the rename drops it. No password or hash is recorded.
 - Dokploy stores the password as sent and returns it in plain text from `security.one` and `application.one`. The provider reads it straight into `Redacted`, and no answer it keeps, logs, or puts in an error holds it. Only Traefik's middleware file holds a bcrypt hash.
 - Since state holds no password, each plan compares the declared password with the one Dokploy returns.
 
@@ -51,7 +52,7 @@ An entry has no place for an ownership marker, so ownership is the id in state.
 - Dokploy removes a user from the middleware by name. Before an update or delete, the provider fails with `BasicAuthUsernameShared` when another entry of the application has the same username, since the write would remove that entry's user too.
 - `security.update` answers with an empty body, so the provider reads the entry after it. If the read does not show the declared credentials, the deploy fails with `BasicAuthUpdateUnconfirmed`, and the next deploy sends the change again.
 - If the plan finds the marked entry of an earlier attempt, the deploy records its id in state before it renames the entry. A rename whose answer is lost is then found again by the id.
-- Writes on one application, including its domains, take turns in one process, and BasicAuth and Redirect writes on one Dokploy instance take turns in one process. Dokploy rewrites the application's route file and one shared middlewares file for each of them.
+- BasicAuth, Redirect, and Domain writes on one Dokploy instance take turns in one process, on any application. Dokploy rewrites the application's route file and one shared middlewares file for each of them.
 
 ## Traefik checks
 
@@ -65,7 +66,10 @@ Dokploy v0.31.4 changes a user by removing its line from `auth-<appName>` first.
 - After each change, the declared user must be in the middleware and the middleware on every router. Otherwise the deploy fails with `BasicAuthProtectionUnconfirmed` and `step: "update"`.
 - The guard goes only after that check. If anything fails before then, the guard stays, so the application keeps asking for credentials. The next plan sees the recorded guard and plans an update, even when the declared credentials match the row. The update writes the user back if Traefik lost it, and removes the guard.
 - The guard is removed only by its recorded id, and only while no other entry of the application has its name: Dokploy removes a user from Traefik by name, so removing it would remove the other's user too. Otherwise the deploy, or a destroy, fails with `BasicAuthGuardConflict` before any write, and nothing is removed. Rename or delete the other entries with that name in the dashboard, then run again.
+- A guard is found by its recorded id. If that entry has another username, as after a rename in the dashboard, the plan, the deploy, and a destroy fail with `BasicAuthGuardRenamed` before any write. Rename it back in the dashboard, which the next run removes, or delete it if no one needs its login.
+- A guard's create is sent once. If Dokploy refuses it, state records `refused: true`, and the next change sends a new guard. If the answer is lost and no entry with its name shows, the plan, the deploy, and a destroy fail with `BasicAuthGuardOpen`, and nothing is sent, changed, or removed. See [An open guard](#an-open-guard).
 - When a guard is removed, its line must be gone from the middleware. Otherwise the deploy fails with `BasicAuthRevocationUnconfirmed`.
+- Dokploy renames a user by writing the line under the new name before it saves the row, and keeps that line if the save fails. So state records the new name before the rename is sent. Until the rename is confirmed, every deploy checks the middlewares file for that name. A line with it that no entry has fails the deploy with `BasicAuthStrayUser` before any write, whether the declaration reverts the name, rotates the password, or renames again. A rename to a name that already has such a line fails the same way. Remove the line in the dashboard: add a user with that name to the application and delete it, which removes every line with the name.
 - Each plan also reads Traefik's files. When the row matches the declaration but the declared user is not in the middleware, or the middleware is not on every router, it plans an update, which writes the user back behind a guard. A failed write-back keeps the guard, and the next plan plans it again. If the files cannot be read, the plan fails with `BasicAuthUnverifiable`; on a remote server, with `MiddlewareRemoteUnsupported`.
 
 ### Limits
@@ -75,6 +79,13 @@ Dokploy v0.31.4 changes a user by removing its line from `auth-<appName>` first.
 - A guard line left without its entry, which Dokploy can leave after a failed delete, fails every deploy and destroy with `BasicAuthRevocationUnconfirmed` until it is removed. No one knows its password.
 - A lost create whose entry lands only after its attempt was removed from state, as [An open create](#an-open-create) describes, is left with its marker username. Delete it in the dashboard.
 - Deploys in other processes are not locked out. The duplicate checks are made just before each write, not as one step with it.
+
+### An open guard
+
+`BasicAuthGuardOpen` names the application and the guard username.
+
+1. If an entry with that name shows on the application, run again. The guard is claimed and removed once the declared user guards the application.
+2. If none shows and the create cannot land any more, add a BasicAuth user with that name to the application in the dashboard, with any password. The next run takes it for the guard and removes it.
 
 ### An open create
 
@@ -88,7 +99,7 @@ Dokploy v0.31.4 changes a user by removing its line from `auth-<appName>` first.
 ## Drift
 
 - A username or password changed in the dashboard is set back on the next deploy.
-- An entry deleted outside the stack is replaced on the next deploy. If it goes between the plan and the write, the deploy fails with `BasicAuthGone`; deploy again.
+- An entry deleted outside the stack is replaced on the next deploy. The plan first checks that the middleware has no line with its username, or with a rename's name it recorded; otherwise it fails with `BasicAuthRevocationUnconfirmed`, and nothing is made. On the same application, the old entry's cleanup then does not count the new entry's line with that username as left behind. If the entry goes between the plan and the write, the deploy fails with `BasicAuthGone`; deploy again.
 - If `security.one` says the entry is gone while the application still lists it, the plan fails with `MiddlewareAbsenceNotConfirmed`.
 - An `applicationId` that resolves only during the deploy to another application fails with `BasicAuthApplicationChanged`. Deploy again: the plan then replaces the entry.
 
@@ -114,7 +125,9 @@ Destroy deletes the entry, and any guard user of its generation, and removes the
 
 - Dokploy deletes the row before it rewrites the middlewares file, and can fail in between. So a missing row is not proof: destroy, and every retry, reads the middlewares file and fails with `BasicAuthRevocationUnconfirmed` while it still holds any line with the entry's username. The number of entries with that name is not proof either, since a line cannot be told apart from another entry's. To clear it, add a user with that name to the application in the dashboard and delete it again, which removes every line with the name; add back any entry with that name that should stay.
 - If the entry was renamed in the dashboard, destroy records the new name in state before it deletes the entry, so a retry checks the name Traefik has. If state cannot record it, as for the old generation of a replacement, destroy fails with `BasicAuthUsernameUnrecorded` and deletes nothing. Rename the entry back in the dashboard, or run a destroy.
-- A guard recorded in state is deleted with the entry, by its id, and fails with `BasicAuthGuardConflict` before anything is deleted when another entry has its name.
+- A guard recorded in state is deleted with the entry, by its id. Destroy fails before anything is deleted with `BasicAuthGuardConflict` when another entry has its name, with `BasicAuthGuardRenamed` when the guard has another name, and with `BasicAuthGuardOpen` while its create may still land.
+- A rename state records is checked too: destroy fails with `BasicAuthRevocationUnconfirmed` while a line has that name.
+- While a replacement's create, as after `applicationId` changed, has no recorded outcome, deleting the old entry would make Alchemy drop the only record of that create. So the destroy fails with `MiddlewareReplacementOpen` and keeps the old entry, even when the new one has shown. Deploy again with the declaration that made the replacement, then destroy.
 - A create whose outcome is open fails the destroy with `MiddlewareAttemptOpen`, and state keeps it. See [An open create](#an-open-create).
 - An entry whose application was deleted first counts as deleted: the application's route file went with it.
 - On a remote server, destroy fails with `MiddlewareRemoteUnsupported`, even when the entry is gone, since nothing can be checked there.

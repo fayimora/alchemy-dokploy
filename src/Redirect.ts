@@ -12,6 +12,7 @@ import {
   proveRecovered,
   recordProof,
   recoverAttempt,
+  refuseOpenReplacement,
   rowsOfApplication,
   withMiddlewareLock,
   type MiddlewareKind,
@@ -422,8 +423,9 @@ export const RedirectProvider = () =>
       );
     }),
 
-    delete: Effect.fn(function* ({ fqn, output }) {
+    delete: Effect.fn(function* ({ fqn, instanceId, output }) {
       yield* refuseTypeChange(fqn, TYPE, RedirectTypeChanged);
+      yield* refuseOpenReplacement(kind, fqn, instanceId, output.applicationId);
       const target = yield* Target;
       yield* target.bind(output.target);
       yield* withMiddlewareLock(

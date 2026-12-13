@@ -12,7 +12,7 @@ import type { ResourceLike } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { ConfigProvider, Effect, Layer } from "effect";
+import { ConfigProvider, Deferred, Effect, Layer } from "effect";
 import { stringify } from "yaml";
 import {
   canonicalHost,
@@ -24,6 +24,7 @@ import {
   type DomainAttributes,
   type DomainProps,
 } from "../src/Domain.ts";
+import { withMiddlewareLock } from "../src/internal/ApplicationMiddleware.ts";
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
@@ -387,6 +388,45 @@ describe("Domain create", () => {
       });
       expect(yield* read(next).pipe(provide(gone, rows))).toBe(undefined);
       expect(fake.domainCalls().length).toBe(3);
+    }),
+  );
+});
+
+describe("Domain writes beside middleware writes", () => {
+  it.effect("an update waits for a delayed BasicAuth write on another application", () =>
+    Effect.gen(function* () {
+      const order: Array<string> = [];
+      const holding = yield* Deferred.make<void>();
+      const fake = instance({
+        "domain.one": ok(row()),
+        "domain.byApplicationId": ok([{ domainId: "d1", host: props.host, path: "/" }]),
+        "domain.update": (body) =>
+          Effect.sync(() => {
+            order.push("domain:update");
+            return ok(row(body));
+          }),
+      });
+      // Dokploy reads the middlewares file, awaits bcrypt, then writes back
+      // what it read; a domain update rewrites path middlewares in between.
+      const basicAuth = withMiddlewareLock(
+        stamp.origin,
+        "a2",
+      )(
+        Effect.gen(function* () {
+          order.push("auth:read");
+          yield* Deferred.succeed(holding, undefined);
+          for (let turn = 0; turn < 200; turn++) yield* Effect.yieldNow;
+          order.push("auth:write");
+        }),
+      );
+      yield* Effect.all(
+        [
+          basicAuth,
+          Effect.andThen(Deferred.await(holding), reconcile({ ...props, port: 8080 }, output)),
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(provide(fake));
+      expect(order).toEqual(["auth:read", "auth:write", "domain:update"]);
     }),
   );
 });
