@@ -47,6 +47,15 @@ import { MARKER_LABEL } from "./WorkloadMarker.ts";
 const UNCHANGED_POLLS = 2;
 const UNCHANGED_AFTER = Duration.seconds(3);
 
+/**
+ * Task listings, one poll interval apart, that may come back empty before
+ * a found LibSQL service is refused. Dokploy answers `[]` when the listing
+ * fails, and every LibSQL task runs at `ForceUpdate` 0, so only a listing
+ * that names the tasks before the send keeps older failures out of the
+ * deploy's generation.
+ */
+const BASELINE_LISTINGS = 3;
+
 export type DatabaseFailureReason =
   | "rejected"
   | "server-error"
@@ -129,7 +138,7 @@ export class DatabaseDeployTimedOut extends Data.TaggedError("Dokploy.DatabaseDe
   }
 }
 
-export type UnsupportedServiceReason = "stopped" | "replicas" | "update-order";
+export type UnsupportedServiceReason = "stopped" | "replicas" | "update-order" | "tasks-unlisted";
 
 const UNSUPPORTED_TAILS: Record<UnsupportedServiceReason, string> = {
   stopped: "It is stopped, and a deploy would start it. Start it in the dashboard, or leave it.",
@@ -137,6 +146,8 @@ const UNSUPPORTED_TAILS: Record<UnsupportedServiceReason, string> = {
     "It does not run exactly one replica in replicated mode, and two copies of a database must never share its data.",
   "update-order":
     "Its update order is not stop-first, so an update would run two copies of the database on one data volume.",
+  "tasks-unlisted":
+    "Docker listed none of its tasks, so tasks that failed before the deploy could not be told apart from the deploy's own. Run again.",
 };
 
 /** The database's Swarm service is in a state this provider does not deploy over. Nothing was sent. */
@@ -620,9 +631,10 @@ export const unsupportedService = (service: Service): UnsupportedServiceReason |
  * The deploy is sent once and never again: a deadline fails with
  * {@link DatabaseDeployTimedOut} and leaves the next run to deploy. A
  * service that can be neither found nor shown absent fails with
- * {@link ServiceUnverifiable}, and a stopped one, or one whose update is
- * not stop-first, with {@link DatabaseServiceUnsupported}; nothing is sent
- * either way. The caller checks, before the send, that the row's
+ * {@link ServiceUnverifiable}, and a stopped one, one whose update is
+ * not stop-first, or a LibSQL one whose tasks Docker keeps listing as
+ * none, with {@link DatabaseServiceUnsupported}; nothing is sent either
+ * way. The caller checks, before the send, that the row's
  * `rollbackConfigSwarm` orders stop-first: Dokploy writes start-first when
  * it is `null`. Dokploy's refusal fails with the send's own
  * error.
@@ -670,7 +682,25 @@ export const databaseRollout = <
     if (refusal !== undefined) {
       return yield* new DatabaseServiceUnsupported({ engine, databaseId, reason: refusal });
     }
-    const listed = yield* reads.tasks(appName);
+    // A found LibSQL service runs a task, so an empty listing is a failed
+    // one; its old tasks would all look new.
+    const needsTasks = service !== undefined && !raisesForceUpdate(engine);
+    let listed = yield* reads.tasks(appName);
+    for (
+      let listing = 1;
+      needsTasks && listed.length === 0 && listing < BASELINE_LISTINGS;
+      listing++
+    ) {
+      yield* Effect.sleep(POLL_INTERVAL);
+      listed = yield* reads.tasks(appName);
+    }
+    if (needsTasks && listed.length === 0) {
+      return yield* new DatabaseServiceUnsupported({
+        engine,
+        databaseId,
+        reason: "tasks-unlisted",
+      });
+    }
     const baseline: DatabaseBaseline = {
       forceUpdate: service?.forceUpdate ?? -1,
       ...(service === undefined ? {} : { serviceId: service.id }),

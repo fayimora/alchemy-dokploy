@@ -720,6 +720,86 @@ describe("databaseRollout of LibSQL, whose deploy sends no ForceUpdate", () => {
     }),
   );
 
+  describe("whose task listing Dokploy swallows into []", () => {
+    const earlier = ["f0", "f1", "f2"];
+    /** A changed spec deploys t1 over t0, with three tasks that failed before the deploy. */
+    const historyWorld = (sent: number | undefined): Frame => {
+      const frame = changedWorld(stale)(sent);
+      return {
+        ...frame,
+        tasks: [...frame.tasks!, ...earlier.map(crashed)],
+        specs: [...frame.specs!, ...earlier.map((id) => spec(id, 0))],
+      };
+    };
+    /** `world`, with its first `swallowed` listings before the send answered `[]`. */
+    const swallowing = (world: (sent: number | undefined) => Frame, swallowed: number) => {
+      const scripts = scripted(world);
+      let listings = 0;
+      const reads: DatabaseReads = {
+        ...scripts.reads,
+        tasks: (appName) =>
+          Effect.map(scripts.reads.tasks(appName), (tasks) =>
+            scripts.sends() === 0 && ++listings <= swallowed ? [] : tasks,
+          ),
+      };
+      return { ...scripts, reads, listings: () => listings };
+    };
+
+    it.effect("reads the baseline again, so failures from before the deploy stay old", () =>
+      Effect.gen(function* () {
+        const { reads, send, sends, listings } = swallowing(historyWorld, 2);
+        expect(yield* run(reads, send, LIBSQL)).toMatchObject({
+          _tag: "Success",
+          value: { forceUpdate: 0, taskId: "t1" },
+        });
+        expect(listings()).toBe(3);
+        expect(sends()).toBe(1);
+      }),
+    );
+
+    it.effect(
+      "sends nothing while every baseline listing is empty, and deploys once one lists",
+      () =>
+        Effect.gen(function* () {
+          const { reads, send, sends, listings } = swallowing(historyWorld, Infinity);
+          expect(failureOf(yield* run(reads, send, LIBSQL))).toMatchObject({
+            _tag: "Dokploy.DatabaseServiceUnsupported",
+            engine: "libsql",
+            reason: "tasks-unlisted",
+          });
+          expect(listings()).toBe(3);
+          expect(sends()).toBe(0);
+          // The next run, whose listing works, deploys and verifies.
+          const next = swallowing(historyWorld, 0);
+          expect(yield* run(next.reads, next.send, LIBSQL)).toMatchObject({
+            value: { taskId: "t1" },
+          });
+          expect(next.sends()).toBe(1);
+        }),
+    );
+
+    it.effect("still deploys a cold start, and every other engine, on an empty listing", () =>
+      Effect.gen(function* () {
+        const cold = swallowing(
+          (sent) =>
+            sent === undefined
+              ? { service: "absent" }
+              : { service: service(0), tasks: [task("t1")], specs: [spec("t1", 0)] },
+          Infinity,
+        );
+        expect(yield* run(cold.reads, cold.send, LIBSQL)).toMatchObject({
+          value: { taskId: "t1" },
+        });
+        expect(cold.listings()).toBe(1);
+        const postgres = swallowing(warmWorld(), Infinity);
+        expect(yield* run(postgres.reads, postgres.send)).toMatchObject({
+          value: { forceUpdate: 4, taskId: "t1" },
+        });
+        expect(postgres.listings()).toBe(1);
+      }),
+    );
+  });
+
   it.effect("keeps requiring the next ForceUpdate of every other engine", () =>
     Effect.gen(function* () {
       const { reads, send } = scripted(() => ({ service: service(3), tasks: [task("t0")] }));
