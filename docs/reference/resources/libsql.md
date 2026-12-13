@@ -25,7 +25,7 @@ This is a first release. It creates, deploys, reads, repairs drift, and removes 
 | `enableNamespaces` | Default `false`. It cannot change after the create. |
 | `timeout`, `settle` | As for [`Dokploy.Postgres`](postgres.md). |
 
-A change of `databaseUser`, `password`, or `enableNamespaces` fails with `LibSQLChangeUnsupported` before any request. The provider cannot verify a LibSQL password change, so it never makes one. The password is a prop, so it sits in state as one: in plain text unless the stack encrypts its state.
+A change of `databaseUser`, `password`, or `enableNamespaces` fails with `LibSQLChangeUnsupported` before any request. So does a row whose user or password was changed in Dokploy, even when its service was deployed again from that row and so matches it: the user fails with `DatabaseIdentityMismatch`, the password with `LibSQLChangeUnsupported`. Either way nothing is sent, and the error shows neither value. The provider cannot verify a LibSQL password change, so it never makes one. The password is a prop, so it sits in state as one: in plain text unless the stack encrypts its state.
 
 ### Not supported yet
 
@@ -44,7 +44,7 @@ There is also no Service binding, no backup integration, and no start, stop, or 
 
 Dokploy v0.31.4 runs `ghcr.io/tursodatabase/libsql-server:v0.24.32` for every LibSQL database, whatever image the row names. The row's `dockerImage` decides only what the deploy pulls. The provider writes that image to the row, so Dokploy pulls the image it runs, and verifies after each deploy that the service runs it.
 
-Dokploy's `libsql.update` resets `dockerImage` and `enableNamespaces` to its defaults when an update leaves them out, as a dashboard edit may. Every update the provider sends carries both. When a run finds either changed, it writes both back and deploys. A service that a dashboard deploy then started without namespaces is deployed again with them.
+Dokploy's `libsql.update` resets `dockerImage` and `enableNamespaces` to its defaults when an update leaves them out, as a dashboard edit may. Every update the provider sends carries both. When a run finds either changed, it writes both back and deploys. A service that a dashboard deploy then started without namespaces is deployed again with them. State keeps the `enableNamespaces` set at the create throughout the repair, so a repair that fails part way is finished by the next run with the same declaration.
 
 ## Create
 
@@ -57,7 +57,9 @@ Dokploy v0.31.4 builds the service from the row:
 - The entrypoint `/bin/sh -c` with `sqld --db-path iku.db --http-listen-addr 0.0.0.0:8080 --grpc-listen-addr 0.0.0.0:5001 --admin-listen-addr 0.0.0.0:5000`, and ` --enable-namespaces` appended when the row enables them.
 - The env `SQLD_NODE=primary` and `SQLD_HTTP_AUTH=basic:<base64 of user:password>`.
 
-A deploy is verified by the image, entrypoint, arguments, env, data mount, published ports, replica count, and owner label of the service. A service whose env lacks the auth, or carries another one, is deployed again. The env is compared redacted: neither the password nor the encoded auth reaches attributes, errors, or logs.
+A deploy is verified by the image, entrypoint, arguments, env, data mount, published ports, replica count, and owner label of the service.
+
+Unlike the other engines' builders, Dokploy's LibSQL builder sends no `ForceUpdate`, so Docker sets it to 0 on every deploy, and a deploy that leaves the task template as it was starts no task. The provider therefore checks for the expected spec at `ForceUpdate` 0 and one running task that was not there before the deploy. If the service already ran the expected spec, the task it already ran is accepted instead, but only after Dokploy answered the deploy and only while no new task appears. A rolled-back or paused update, another `ForceUpdate`, three failed new tasks, or a service made again fails the deploy. A deploy whose answer was lost is never taken as this deploy's result. Each of these leaves the deploy pending for the next run. A service whose env lacks the auth, or carries another one, is deployed again. The env is compared redacted: neither the password nor the encoded auth reaches attributes, errors, or logs.
 
 The provider refuses, before any write, a row or service it would not deploy over: a remote server, published ports, env, a stored command, replicas, Swarm overrides, a mount other than the data volume, a working directory other than the image's or the data directory, or another password than the declared one.
 

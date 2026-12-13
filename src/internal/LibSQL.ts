@@ -55,6 +55,7 @@ import {
 import { outcomeUnknown } from "./DeployQueue.ts";
 import { swarmEnv } from "./Env.ts";
 import {
+  checkCredentials,
   checkDeclared,
   checkProps,
   checkRow,
@@ -102,6 +103,9 @@ import {
 //   the base64 basic auth of the user and password. The arguments gain
 //   `--enable-namespaces` when the row enables them. A deploy is verified
 //   against both. No password change is made.
+// - The deploy sends no `ForceUpdate`, so Docker sets it to 0 and an
+//   update that leaves the task template as it was restarts nothing. The
+//   waiter verifies it by its spec and tasks instead (`DatabaseDeploy.ts`).
 // - A row that is gone after a deploy is never made again: the new one
 //   would start on a new, empty volume (`LibSQLRowLost`).
 // - No adoption, remote server, published port, env, backup or Service
@@ -627,12 +631,17 @@ const converge = Effect.fn(function* (input: Converge) {
   // as this run left it.
   const guard = Effect.suspend(() => guardWitness(databaseId, witness, news.environmentId, stamp));
   const recordable = (row: LibSQLDetail) => sameAppName(row, current.appName, "record");
+  // `enableNamespaces` is fixed at create, so state keeps the recorded
+  // value whatever the row reads: a repair of a dashboard reset that stops
+  // part way must not record the reset as the setting.
+  const attributes = (row: LibSQLDetail, book: Bookkeeping) => ({
+    ...toAttributes(row, book),
+    enableNamespaces: current.enableNamespaces,
+  });
   const checkpoint = (row: LibSQLDetail) =>
     Effect.andThen(
       recordable(row),
-      Effect.suspend(() =>
-        checkpointAttempt(fqn, LIBSQL_TYPE, instanceId, toAttributes(row, book)),
-      ),
+      Effect.suspend(() => checkpointAttempt(fqn, LIBSQL_TYPE, instanceId, attributes(row, book))),
     );
   // A service found was deployed, so the database may hold data from now on.
   const deployedSeen = (row: LibSQLDetail) =>
@@ -814,7 +823,7 @@ const converge = Effect.fn(function* (input: Converge) {
           ),
         )
       : live;
-  return toAttributes(after, {
+  return attributes(after, {
     ...book,
     rollout: deployed === undefined ? current.rollout : { image: LIBSQL_IMAGE },
     rolloutPending: undefined,
@@ -913,6 +922,9 @@ export const libsqlProvider = () => {
       if (row === undefined) return { action: "update" as const };
       yield* onHost(row);
       yield* sameAppName(row, output.appName, "read");
+      // A service built from changed credentials matches the changed row,
+      // so the row is checked against the declaration first.
+      yield* checkCredentials(row, desired);
       if (row.dockerImage !== LIBSQL_IMAGE || row.enableNamespaces !== output.enableNamespaces) {
         return { action: "update" as const };
       }

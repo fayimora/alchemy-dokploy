@@ -559,6 +559,179 @@ describe("databaseRollout", () => {
   );
 });
 
+describe("databaseRollout of LibSQL, whose deploy sends no ForceUpdate", () => {
+  // Dokploy's LibSQL builder leaves `ForceUpdate` out, so Docker sets it
+  // to 0 on every deploy, and an unchanged task template starts no task.
+  const LIBSQL = { engine: "libsql" } as const;
+  const stale = service(0, { env: Redacted.make(["SQLD_HTTP_AUTH=basic:stale"]) });
+
+  /** A deploy from `before` that starts t1 at `ForceUpdate` 0, in `t1State`. */
+  const changedWorld =
+    (before: Service, t1State = "running") =>
+    (sent: number | undefined): Frame =>
+      sent === undefined
+        ? { service: before, tasks: [task("t0")], specs: [spec("t0", before.forceUpdate)] }
+        : {
+            service: service(0),
+            tasks: [
+              task("t1", t1State),
+              task("t0", t1State === "running" ? "shutdown" : "running"),
+            ],
+            specs: [spec("t0", before.forceUpdate), spec("t1", 0)],
+          };
+
+  /** The service already runs the expected spec, and nothing changes. */
+  const unchangedWorld = (): Frame => ({
+    service: service(0, { updateState: undefined }),
+    tasks: [task("t0")],
+    specs: [spec("t0", 0)],
+  });
+
+  it.effect("verifies a changed spec by its new task, at ForceUpdate 0", () =>
+    Effect.gen(function* () {
+      const { reads, send } = scripted(changedWorld(stale));
+      expect(yield* run(reads, send, LIBSQL)).toMatchObject({
+        _tag: "Success",
+        value: { serviceId: SERVICE_ID, forceUpdate: 0, taskId: "t1" },
+      });
+      // A service an earlier writer forced goes back to 0 as well.
+      const forced = scripted(changedWorld(service(3)));
+      expect(yield* run(forced.reads, forced.send, LIBSQL)).toMatchObject({
+        _tag: "Success",
+        value: { taskId: "t1" },
+      });
+    }),
+  );
+
+  it.effect("accepts an answered deploy of an unchanged spec by the task it already ran", () =>
+    Effect.gen(function* () {
+      const { reads, send, sends } = scripted(unchangedWorld);
+      expect(yield* run(reads, send, LIBSQL)).toMatchObject({
+        _tag: "Success",
+        value: { forceUpdate: 0, taskId: "t0" },
+      });
+      expect(sends()).toBe(1);
+    }),
+  );
+
+  it.effect("never takes the running task for its own after an unknown response", () =>
+    Effect.gen(function* () {
+      const lost = new RequestFailed({ operation: "libsql.deploy", reason: "GatewayTimeout" });
+      const { reads, send } = scripted(unchangedWorld, Effect.fail(lost));
+      expect(failureOf(yield* run(reads, send, LIBSQL))).toMatchObject({
+        _tag: "Dokploy.DatabaseDeployAmbiguous",
+        cause: "outcome-unknown",
+      });
+      // One whose old spec still runs waits for the deadline.
+      const waiting = scripted(
+        () => ({ service: stale, tasks: [task("t0")], specs: [spec("t0", 0)] }),
+        Effect.fail(lost),
+      );
+      expect(
+        failureOf(
+          yield* run(waiting.reads, waiting.send, { ...LIBSQL, timeout: Duration.minutes(1) }),
+        ),
+      ).toMatchObject({ _tag: "Dokploy.DatabaseDeployTimedOut", phase: "not-applied" });
+    }),
+  );
+
+  it.effect("never takes a stale task for the new generation", () =>
+    Effect.gen(function* () {
+      // The spec changed, and only the task listed before the send runs.
+      const { reads, send } = scripted(changedWorld(stale, "preparing"));
+      expect(
+        failureOf(yield* run(reads, send, { ...LIBSQL, timeout: Duration.minutes(1) })),
+      ).toMatchObject({ _tag: "Dokploy.DatabaseDeployTimedOut", phase: "verifying" });
+      // The spec looked unchanged, but Swarm replaces the task after all.
+      const replacing = scripted((sent) =>
+        sent === undefined
+          ? unchangedWorld()
+          : { ...changedWorld(service(0), "preparing")(sent), service: service(0) },
+      );
+      expect(
+        failureOf(
+          yield* run(replacing.reads, replacing.send, { ...LIBSQL, timeout: Duration.minutes(1) }),
+        ),
+      ).toMatchObject({ _tag: "Dokploy.DatabaseDeployTimedOut" });
+    }),
+  );
+
+  it.effect("reports another ForceUpdate after the deploy as a competing deploy", () =>
+    Effect.gen(function* () {
+      const { reads, send } = scripted((sent) =>
+        sent === undefined ? unchangedWorld() : { ...unchangedWorld(), service: service(1) },
+      );
+      expect(failureOf(yield* run(reads, send, LIBSQL))).toMatchObject({
+        cause: "competing-deploy",
+      });
+    }),
+  );
+
+  it.effect("fails a rolled back or changed deploy", () =>
+    Effect.gen(function* () {
+      const rolled = scripted((sent) =>
+        sent === undefined
+          ? { service: stale, tasks: [task("t0")] }
+          : { service: { ...stale, updateState: "rollback_completed" }, tasks: [task("t0")] },
+      );
+      expect(failureOf(yield* run(rolled.reads, rolled.send, LIBSQL))).toMatchObject({
+        reason: "rolled-back",
+      });
+      const changed = scripted(() => ({ service: stale, tasks: [task("t0")] }));
+      expect(failureOf(yield* run(changed.reads, changed.send, LIBSQL))).toMatchObject({
+        reason: "config-changed",
+      });
+    }),
+  );
+
+  it.effect("counts only new tasks towards a crash loop", () =>
+    Effect.gen(function* () {
+      const earlier = ["f0", "f1", "f2"];
+      const { reads, send } = scripted(() => ({
+        ...unchangedWorld(),
+        tasks: [task("t0"), ...earlier.map(crashed)],
+        specs: [spec("t0", 0), ...earlier.map((id) => spec(id, 0))],
+      }));
+      expect(yield* run(reads, send, LIBSQL)).toMatchObject({ value: { taskId: "t0" } });
+      const looping = scripted((sent) =>
+        sent === undefined
+          ? { service: stale, tasks: [task("t0")] }
+          : {
+              service: service(0),
+              tasks: ["c0", "c1", "c2"].map(crashed),
+              specs: ["c0", "c1", "c2"].map((id) => spec(id, 0)),
+            },
+      );
+      expect(failureOf(yield* run(looping.reads, looping.send, LIBSQL))).toMatchObject({
+        reason: "crash-loop",
+        failures: 3,
+      });
+    }),
+  );
+
+  it.effect("rejects a refused pull once nothing moved, and takes a new task for another's", () =>
+    Effect.gen(function* () {
+      const { reads, send } = scripted(unchangedWorld, Effect.fail(pullFailed));
+      expect(failureOf(yield* run(reads, send, LIBSQL))).toMatchObject({ reason: "rejected" });
+      const other = scripted(changedWorld(stale), Effect.fail(pullFailed));
+      expect(failureOf(yield* run(other.reads, other.send, LIBSQL))).toMatchObject({
+        cause: "competing-deploy",
+      });
+    }),
+  );
+
+  it.effect("keeps requiring the next ForceUpdate of every other engine", () =>
+    Effect.gen(function* () {
+      const { reads, send } = scripted(() => ({ service: service(3), tasks: [task("t0")] }));
+      expect(failureOf(yield* run(reads, send))).toMatchObject({ reason: "rolled-back" });
+      const libsql = scripted(changedWorld(stale));
+      expect(failureOf(yield* run(libsql.reads, libsql.send))).toMatchObject({
+        reason: "rolled-back",
+      });
+    }),
+  );
+});
+
 describe("the expected spec", () => {
   const REDIS: ExpectedSpec = {
     ...EXPECTED,
