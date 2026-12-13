@@ -91,6 +91,11 @@ interface Faults {
   cloud?: boolean;
   /** `settings.readMiddlewareTraefikConfig` is refused, as for a member's API key. */
   middlewaresRefused?: boolean;
+  /**
+   * The route file also has the HTTP router of a domain with `https: true`
+   * written after the entries, which only redirects to HTTPS.
+   */
+  httpsRedirectRouter?: boolean;
   /** Runs after a create inserted its rows, as another writer would. */
   afterCreate?: (rows: {
     readonly redirects: Array<RedirectRow>;
@@ -157,6 +162,15 @@ const fakeApplication = (faults: Faults = {}) => {
             service: "app-service-1",
             middlewares: routed() ? ["auth-app"] : [],
           },
+          ...(faults.httpsRedirectRouter
+            ? {
+                "app-router-web": {
+                  rule: "Host(`app.example.com`)",
+                  service: "app-service-1",
+                  middlewares: ["redirect-to-https"],
+                },
+              }
+            : {}),
         },
       },
     });
@@ -316,6 +330,20 @@ const creating = (resourceType: string, props: object, createIntent?: object) =>
   bindings: [],
   downstream: [],
   ...(createIntent === undefined ? {} : { createIntent }),
+});
+
+/** The state row of an update in flight, as the engine writes it before reconcile. */
+const updating = (resourceType: string, props: object, attr: object) => ({
+  ...creating(resourceType, props),
+  status: "updating",
+  attr,
+});
+
+/** The state row of a destroy in flight, as the engine writes it before delete. */
+const deleting = (resourceType: string, props: object, attr: object) => ({
+  ...creating(resourceType, props),
+  status: "deleting",
+  attr,
 });
 
 /** A settled state row of another resource, recording `attr`. */
@@ -550,16 +578,33 @@ describe("Redirect", () => {
     }),
   );
 
-  it.effect("sends the same marker again while a lost create's row has not appeared", () =>
+  it.effect("sends no second create while a lost create's row has not appeared", () =>
     Effect.gen(function* () {
       const fake = fakeApplication({ loseCreate: "before-insert" });
-      yield* Effect.gen(function* () {
+      const result = yield* Effect.gen(function* () {
         const provider = yield* redirectProvider;
         yield* Effect.flip(provider.reconcile(hookArgs(WWW)));
-        yield* Effect.flip(provider.reconcile(hookArgs(WWW)));
+        const { token } = (yield* stateRow).createIntent;
+        // The plan's read and diff, a deploy's reconcile, and a destroy's read.
+        const errors = [
+          yield* Effect.flip(provider.read!({ ...hookArgs(WWW), olds: WWW })),
+          yield* Effect.flip(provider.diff!({ ...diffArgs(WWW, {}), output: undefined })),
+          yield* Effect.flip(provider.reconcile(hookArgs(WWW))),
+        ];
+        return { token, errors, intent: (yield* stateRow).createIntent };
       }).pipe(provide(fake, { Res: creating("Dokploy.Redirect", WWW) }));
-      const [first, second] = fake.bodies["redirects.create"] as Array<any>;
-      expect(second.regex).toBe(first.regex);
+      for (const error of result.errors) {
+        expect(error).toMatchObject({
+          _tag: "Dokploy.MiddlewareAttemptOpen",
+          object: "redirect",
+          applicationId: APP,
+          marker: result.token,
+          statePath: "test-stack/test/Res",
+        });
+        expect(error.message).toContain("alchemy state delete test-stack/test/Res");
+      }
+      expect(result.intent).toMatchObject({ token: result.token });
+      expect(fake.calls["redirects.create"]).toBe(1);
     }),
   );
 
@@ -589,7 +634,7 @@ describe("Redirect", () => {
     }),
   );
 
-  it.effect("refuses to drop an open attempt on another application, not a refused one", () =>
+  it.effect("fails on an open attempt on another application, not on a refused one", () =>
     Effect.gen(function* () {
       const open = {
         target: stamp,
@@ -606,7 +651,6 @@ describe("Redirect", () => {
       expect(error).toMatchObject({
         _tag: "Dokploy.MiddlewareAttemptOpen",
         applicationId: "app-old",
-        declared: APP,
         marker: open.token,
       });
       expect(fake.calls["redirects.create"]).toBeUndefined();
@@ -1082,7 +1126,7 @@ describe("BasicAuth", () => {
         const diff = yield* provider.diff!(diffArgs(rotated, STAGE_OUTPUT));
         const written = yield* provider.reconcile(hookArgs(rotated, STAGE_OUTPUT));
         return { unchanged, diff, written };
-      }).pipe(provide(fake));
+      }).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
       expect(result.unchanged).toBeUndefined();
       expect(result.diff).toEqual({ action: "update" });
       expect(result.written).toEqual(STAGE_OUTPUT);
@@ -1102,7 +1146,7 @@ describe("BasicAuth", () => {
           provider.reconcile(
             hookArgs({ ...STAGE, password: Redacted.make(ROTATED) }, STAGE_OUTPUT),
           ),
-        ).pipe(provide(fake)),
+        ).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) })),
       );
       expect(error).toMatchObject({ _tag: "Dokploy.BasicAuthUpdateUnconfirmed" });
       expect(error.message).not.toContain(ROTATED);
@@ -1159,6 +1203,10 @@ describe("BasicAuth", () => {
         return [
           yield* Effect.flip(provider.reconcile(hookArgs({ ...STAGE, username: "a:b" }))),
           yield* Effect.flip(provider.reconcile(hookArgs({ ...STAGE, password: CANARY }))),
+          // The provider names its guard users and markers so.
+          yield* Effect.flip(
+            provider.reconcile(hookArgs({ ...STAGE, username: "alchemy-guard-0123" })),
+          ),
           // The plan runs diff on a new resource with no output.
           yield* Effect.flip(
             provider.diff!({ ...diffArgs({ ...STAGE, password: CANARY }, {}), output: undefined }),
@@ -1168,6 +1216,7 @@ describe("BasicAuth", () => {
       expect(errors).toMatchObject([
         { _tag: "Dokploy.InvalidBasicAuthProps", field: "username" },
         { _tag: "Dokploy.InvalidBasicAuthProps", field: "password" },
+        { _tag: "Dokploy.InvalidBasicAuthProps", field: "username" },
         { _tag: "Dokploy.InvalidBasicAuthProps", field: "password" },
       ]);
       expect(errors.map((error) => error.message).join("\n")).not.toContain(CANARY);
@@ -1279,6 +1328,39 @@ describe("create attempts of either kind", () => {
       }),
     );
 
+    it.effect(
+      `${kind.type}: a fresh process fails on an open attempt, then claims its late row`,
+      () =>
+        Effect.gen(function* () {
+          // Nothing of an earlier process is kept: only the state row records the attempt.
+          const fake = fakeApplication();
+          const open = { target: stamp, applicationId: APP, before: [], token: kind.token };
+          const rows = { Res: creating(kind.type, kind.props, open) };
+          const errors = yield* Effect.gen(function* () {
+            const provider = yield* kind.provider;
+            return [
+              yield* Effect.flip(provider.read({ ...hookArgs(kind.props), olds: kind.props })),
+              yield* Effect.flip(provider.diff({ ...diffArgs(kind.props, {}), output: undefined })),
+              yield* Effect.flip(provider.reconcile(hookArgs(kind.props))),
+            ];
+          }).pipe(provide(fake, rows));
+          for (const error of errors) {
+            expect(error).toMatchObject({
+              _tag: "Dokploy.MiddlewareAttemptOpen",
+              applicationId: APP,
+              marker: kind.token,
+            });
+          }
+          expect(writes(fake)).toEqual([]);
+          kind.add(fake, "late", kind.token);
+          const found = yield* Effect.flatMap(kind.provider, (provider) =>
+            provider.read({ ...hookArgs(kind.props), olds: kind.props }),
+          ).pipe(provide(fake, rows));
+          expect(found).toMatchObject({ applicationId: APP });
+          expect(writes(fake)).toEqual([]);
+        }),
+    );
+
     it.effect(`${kind.type}: sends no create when state cannot record the attempt`, () =>
       Effect.gen(function* () {
         const fake = fakeApplication();
@@ -1342,16 +1424,26 @@ describe("BasicAuth in Traefik", () => {
           provider.reconcile(hookArgs(ROTATED_STAGE, STAGE_OUTPUT)),
         );
         // Dokploy rolled the row back and kept the removal: only the guard
-        // keeps the routers asking for credentials.
+        // keeps the routers asking for credentials, and state records it.
         const during = { users: fake.users(), routed: fake.routed() };
+        const recorded = (yield* stateRow).attr;
         // The old password declared again plans an update: the guard is left.
-        const diff = yield* provider.diff!(diffArgs(STAGE, STAGE_OUTPUT));
+        const diff = yield* provider.diff!(diffArgs(STAGE, recorded));
         faults.updateFailsAfterRemove = false;
-        const written = yield* provider.reconcile(hookArgs(STAGE, STAGE_OUTPUT));
-        const after = yield* provider.diff!(diffArgs(STAGE, STAGE_OUTPUT));
-        return { failed, during, diff, written, after };
-      }).pipe(provide(fake));
+        const written = yield* provider.reconcile(hookArgs(STAGE, recorded));
+        const after = yield* provider.diff!(diffArgs(STAGE, written));
+        return { failed, during, recorded, diff, written, after };
+      }).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
       expect(result.failed).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+      expect(result.recorded).toEqual({
+        ...STAGE_OUTPUT,
+        guard: {
+          username: expect.stringMatching(GUARD),
+          before: ["s0"],
+          securityId: expect.any(String),
+        },
+      });
+      expect(JSON.stringify(result.recorded)).not.toContain(CANARY);
       expect(result.during.routed).toBe(true);
       expect(result.during.users).toEqual([expect.stringMatching(GUARD)]);
       expect(result.diff).toEqual({ action: "update" });
@@ -1385,7 +1477,7 @@ describe("BasicAuth in Traefik", () => {
       const error = yield* Effect.flip(
         Effect.flatMap(basicAuthProvider, (provider) =>
           provider.reconcile(hookArgs(ROTATED_STAGE, STAGE_OUTPUT)),
-        ).pipe(provide(fake)),
+        ).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) })),
       );
       expect(error).toMatchObject({
         _tag: "Dokploy.BasicAuthProtectionUnconfirmed",
@@ -1405,7 +1497,7 @@ describe("BasicAuth in Traefik", () => {
       fake.traefik.stripped = true;
       const written = yield* Effect.flatMap(basicAuthProvider, (provider) =>
         provider.reconcile(hookArgs(STAGE, STAGE_OUTPUT)),
-      ).pipe(provide(fake));
+      ).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
       expect(written).toEqual(STAGE_OUTPUT);
       expect(fake.users()).toEqual(["stage"]);
       expect(fake.routed()).toBe(true);
@@ -1473,6 +1565,127 @@ describe("BasicAuth in Traefik", () => {
         for (const error of errors) expect(error).toMatchObject(expected);
         expect(writes(fake)).toEqual([]);
       }
+    }),
+  );
+
+  it.effect("never removes a guard whose name another entry has, copied or substituted", () =>
+    Effect.gen(function* () {
+      const faults: Faults = { updateFailsAfterRemove: true };
+      const fake = fakeApplication(faults);
+      fake.security.push(entry("s0", "stage"));
+      const result = yield* Effect.gen(function* () {
+        const provider = yield* basicAuthProvider;
+        yield* Effect.flip(provider.reconcile(hookArgs(ROTATED_STAGE, STAGE_OUTPUT)));
+        faults.updateFailsAfterRemove = false;
+        const recorded = (yield* stateRow).attr;
+        const attempt = () =>
+          Effect.all([
+            Effect.flip(provider.reconcile(hookArgs(STAGE, recorded))),
+            Effect.flip(provider.delete(deleteArgs(STAGE, recorded))),
+          ]);
+        // Someone copies the guard's name, shown in the dashboard, into an entry.
+        fake.security.push(entry("theirs", recorded.guard.username, "their-password"));
+        const copied = yield* attempt();
+        // The guard goes in the dashboard, and theirs keeps its name.
+        fake.security.splice(
+          fake.security.findIndex((row) => row.securityId === recorded.guard.securityId),
+          1,
+        );
+        const substituted = yield* attempt();
+        return { recorded, copied, substituted };
+      }).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
+      const { guard } = result.recorded;
+      for (const error of [...result.copied, ...result.substituted]) {
+        expect(error).toMatchObject({
+          _tag: "Dokploy.BasicAuthGuardConflict",
+          applicationId: APP,
+          username: guard.username,
+          guardId: guard.securityId,
+        });
+        expect(error.message).not.toContain("their-password");
+      }
+      expect(result.copied[0]).toMatchObject({ ids: [guard.securityId, "theirs"] });
+      expect(result.substituted[0]).toMatchObject({ ids: ["theirs"] });
+      // Theirs, and its user line, are untouched; only the failed rotation wrote.
+      expect(fake.security).toContainEqual(entry("theirs", guard.username, "their-password"));
+      expect(fake.users()).toContain(guard.username);
+      expect(fake.calls["security.update"]).toBe(1);
+      expect(fake.calls["security.delete"]).toBeUndefined();
+    }),
+  );
+
+  it.effect("keeps the name Traefik has across a failed delete of an entry renamed outside", () =>
+    Effect.gen(function* () {
+      const fake = fakeApplication({ deleteFailsAfterRow: true });
+      fake.security.push(entry("s0", "renamed"));
+      const result = yield* Effect.gen(function* () {
+        const provider = yield* basicAuthProvider;
+        const first = yield* Effect.flip(provider.delete(deleteArgs(STAGE, STAGE_OUTPUT)));
+        const recorded = (yield* stateRow).attr;
+        const retry = yield* Effect.flip(provider.delete(deleteArgs(STAGE, recorded)));
+        // An entry with the name whose own line is gone: one row, one line,
+        // which proves nothing.
+        fake.security.push(entry("theirs", "renamed"));
+        fake.traefik.missing.push("renamed");
+        const matching = yield* Effect.flip(provider.delete(deleteArgs(STAGE, recorded)));
+        return { first, recorded, retry, matching };
+      }).pipe(provide(fake, { Res: deleting("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
+      expect(result.first).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+      expect(result.recorded).toEqual({ ...STAGE_OUTPUT, username: "renamed" });
+      for (const error of [result.retry, result.matching]) {
+        expect(error).toMatchObject({
+          _tag: "Dokploy.BasicAuthRevocationUnconfirmed",
+          applicationId: APP,
+          username: "renamed",
+        });
+      }
+      expect(fake.calls["security.delete"]).toBe(1);
+    }),
+  );
+
+  it.effect("deletes nothing renamed outside when state cannot record the name", () =>
+    Effect.gen(function* () {
+      const fake = fakeApplication();
+      fake.security.push(entry("s0", "renamed"));
+      const error = yield* Effect.flip(
+        Effect.flatMap(basicAuthProvider, (provider) =>
+          provider.delete(deleteArgs(STAGE, STAGE_OUTPUT)),
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.BasicAuthUsernameUnrecorded",
+        securityId: "s0",
+        recorded: "stage",
+        live: "renamed",
+      });
+      expect(writes(fake)).toEqual([]);
+    }),
+  );
+
+  it.effect("plans a write-back when Traefik lost the user, not for a redirect-only router", () =>
+    Effect.gen(function* () {
+      const plan = (faults: Faults, lost: boolean) =>
+        Effect.gen(function* () {
+          const fake = fakeApplication(faults);
+          fake.security.push(entry("s0", "stage"));
+          if (lost) {
+            fake.traefik.missing.push("stage");
+            fake.traefik.stripped = true;
+          }
+          return yield* Effect.flatMap(basicAuthProvider, (provider) =>
+            provider.diff!(diffArgs(STAGE, STAGE_OUTPUT)),
+          ).pipe(provide(fake));
+        });
+      expect(yield* plan({}, true)).toEqual({ action: "update" });
+      expect(yield* plan({}, false)).toBeUndefined();
+      expect(yield* plan({ httpsRedirectRouter: true }, false)).toBeUndefined();
+      expect(yield* plan({ httpsRedirectRouter: true }, true)).toEqual({ action: "update" });
+      const unreadable = yield* Effect.flip(plan({ cloud: true }, false));
+      expect(unreadable).toMatchObject({
+        _tag: "Dokploy.BasicAuthUnverifiable",
+        reason: "unreadable",
+        written: false,
+      });
     }),
   );
 
@@ -1641,6 +1854,7 @@ const lostThenLate = engineWith();
 const lostThenMoved = engineWith();
 const lostRename = engineWith();
 const lostThenDestroyed = engineWith();
+const lostUser = engineWith();
 
 describe("interrupted creates through the engine", () => {
   const declare = (applicationId = APP) =>
@@ -1658,9 +1872,10 @@ describe("interrupted creates through the engine", () => {
     fake.redirects.push(redirectRow("late-r", { regex: redirect, uniqueConfigKey: 7 }));
     fake.security.push(entry("late-s", auth, "unknown"));
   };
+  const open = { _tag: "Dokploy.MiddlewareAttemptOpen", applicationId: APP };
 
   lostThenLate.test.provider(
-    "claims rows that land after a lost answer, sending no create",
+    "fails before admission while a lost create's rows are missing, then claims them",
     (stack) =>
       Effect.gen(function* () {
         const { faults, fake } = lostThenLate;
@@ -1668,6 +1883,11 @@ describe("interrupted creates through the engine", () => {
         const error = yield* Effect.flip(stack.deploy(declare()));
         expect(error).toMatchObject({ _tag: "Dokploy.MiddlewareCreateUnconfirmed" });
         faults.loseCreate = undefined;
+        // No row yet: the plan fails, so the engine admits nothing and nothing is sent.
+        expect(yield* Effect.flip(stack.plan(declare()))).toMatchObject(open);
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject(open);
+        expect(fake.calls["redirects.create"]).toBe(1);
+        expect(fake.calls["security.create"]).toBe(1);
         late(fake);
         const deployed = yield* stack.deploy(declare());
         expect(deployed.redirect).toMatchObject({ redirectId: "late-r", regex: WWW.regex });
@@ -1681,30 +1901,18 @@ describe("interrupted creates through the engine", () => {
   );
 
   lostThenMoved.test.provider(
-    "keeps an open attempt through admission, and refuses another application",
+    "refuses another application while a lost create is open, and sends nothing",
     (stack) =>
       Effect.gen(function* () {
         const { faults, fake } = lostThenMoved;
         faults.loseCreate = "before-insert";
         yield* Effect.flip(stack.deploy(declare()));
         faults.loseCreate = undefined;
-        const sent = markers(fake);
-        // The row has not appeared, so the engine admits the create again
-        // and rewrites its state row before reconcile.
-        const moved = yield* Effect.flip(stack.deploy(declare(OTHER_APP)));
-        expect(moved).toMatchObject({
-          _tag: "Dokploy.MiddlewareAttemptOpen",
-          applicationId: APP,
-          declared: OTHER_APP,
-        });
+        expect(yield* Effect.flip(stack.deploy(declare(OTHER_APP)))).toMatchObject(open);
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject(open);
+        expect(writes(fake)).toEqual(["redirects.create", "security.create"]);
         expect(fake.calls["redirects.create"]).toBe(1);
         expect(fake.calls["security.create"]).toBe(1);
-        // Back on the application it was sent to, a deploy sends the same marker.
-        yield* stack.deploy(declare());
-        const [, redirectAgain] = fake.bodies["redirects.create"] as Array<any>;
-        const [, authAgain] = fake.bodies["security.create"] as Array<any>;
-        expect(redirectAgain.regex).toBe(sent.redirect);
-        expect(authAgain.username).toBe(sent.auth);
       }),
   );
 
@@ -1734,17 +1942,61 @@ describe("interrupted creates through the engine", () => {
       }),
   );
 
-  lostThenDestroyed.test.provider("a destroy after a lost answer deletes the late rows", (stack) =>
-    Effect.gen(function* () {
-      const { faults, fake } = lostThenDestroyed;
-      faults.loseCreate = "before-insert";
-      yield* Effect.flip(stack.deploy(declare()));
-      faults.loseCreate = undefined;
-      late(fake);
-      yield* stack.destroy();
-      expect(fake.redirects).toEqual([]);
-      expect(fake.security).toEqual([]);
-      expect(fake.users()).toEqual([]);
-    }),
+  lostThenDestroyed.test.provider(
+    "a destroy keeps an open attempt, and deletes its rows once they land",
+    (stack) =>
+      Effect.gen(function* () {
+        const { faults, fake } = lostThenDestroyed;
+        faults.loseCreate = "before-insert";
+        yield* Effect.flip(stack.deploy(declare()));
+        faults.loseCreate = undefined;
+        const kept: any = yield* Effect.flip(stack.destroy());
+        expect(kept._tag).toBe("DestroyError");
+        expect(kept.failures.map((failure: any) => Cause.squash(failure.cause))).toEqual([
+          expect.objectContaining(open),
+          expect.objectContaining(open),
+        ]);
+        late(fake);
+        yield* stack.destroy();
+        expect(fake.redirects).toEqual([]);
+        expect(fake.security).toEqual([]);
+        expect(fake.users()).toEqual([]);
+        expect(writes(fake)).toEqual([
+          "redirects.create",
+          "security.create",
+          "redirects.delete",
+          "security.delete",
+        ]);
+      }),
+  );
+
+  lostUser.test.provider(
+    "plans the write-back of a user Traefik lost, and a failed one keeps the guard",
+    (stack) =>
+      Effect.gen(function* () {
+        const { faults, fake } = lostUser;
+        const auth = Dokploy.BasicAuth("Stage", STAGE);
+        yield* stack.deploy(auth);
+        expect((yield* stack.plan(auth)).resources.Stage?.action).toBe("noop");
+        // A change that failed inside Dokploy: the row is as declared, the user is not in Traefik.
+        fake.traefik.missing.push("stage");
+        fake.traefik.stripped = true;
+        expect((yield* stack.plan(auth)).resources.Stage?.action).toBe("update");
+        faults.updateFailsAfterRemove = true;
+        const failed = yield* Effect.flip(stack.deploy(auth));
+        faults.updateFailsAfterRemove = undefined;
+        expect(fake.routed()).toBe(true);
+        expect(fake.users()).toEqual([expect.stringMatching(GUARD)]);
+        const retry = yield* stack.plan(auth);
+        expect(retry.resources.Stage?.action).toBe("update");
+        yield* stack.deploy(auth);
+        expect(fake.users()).toEqual(["stage"]);
+        expect(fake.routed()).toBe(true);
+        expect(guardRows(fake)).toEqual([]);
+        expect((yield* stack.plan(auth)).resources.Stage?.action).toBe("noop");
+        const shown = JSON.stringify(failed) + String((failed as Error).message);
+        expect(shown).not.toContain(CANARY);
+        expect(shown).not.toContain("$2b$");
+      }),
   );
 });

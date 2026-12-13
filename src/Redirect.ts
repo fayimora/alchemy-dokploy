@@ -5,7 +5,6 @@ import { Resource } from "alchemy/Resource";
 import { Data, Effect } from "effect";
 import * as RedirectApi from "./api/redirect.ts";
 import {
-  attemptToken,
   confirmedPresent,
   createMarked,
   localApplication,
@@ -294,10 +293,14 @@ export const RedirectProvider = () =>
   Provider.succeed(Redirect, {
     stables: ["redirectId", "applicationId"],
 
-    diff: Effect.fn(function* ({ fqn, news, output }) {
+    diff: Effect.fn(function* ({ fqn, instanceId, news, output }) {
       yield* refuseRename(fqn, (formerFqns) => new RedirectRenameUnsupported({ fqn, formerFqns }));
       yield* refuseTypeChange(fqn, TYPE, RedirectTypeChanged);
-      if (output === undefined) return undefined;
+      if (output === undefined) {
+        // A create whose outcome is open is never admitted again.
+        yield* recoverAttempt(kind, fqn, instanceId, findRedirect);
+        return undefined;
+      }
       yield* (yield* Target).bind(output.target);
       const applicationId = (news as { readonly applicationId?: unknown }).applicationId;
       const known = isResolved(applicationId);
@@ -371,7 +374,7 @@ export const RedirectProvider = () =>
               yield* recordProof(kind, fqn, instanceId, attempt);
               current = toAttributes(attempt.row, stamp);
             } else {
-              const token = yield* attemptToken(kind, attempt, applicationId);
+              const token = kind.newToken();
               const rows = yield* rowsOfApplication(kind, applicationId);
               yield* refuseConflict(fqn, stamp, applicationId, rows, desired.regex);
               yield* local;

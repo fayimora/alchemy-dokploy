@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
 import * as MiddlewareApi from "../api/applicationMiddleware.ts";
 import type { RequestFailed } from "../api/errors.ts";
-import type { TargetStamp } from "./Target.ts";
 
 // Dokploy v0.31.4 changes a BasicAuth user by removing its line from the
 // application's `auth-<appName>` middleware, writing the middlewares file
@@ -13,13 +12,17 @@ import type { TargetStamp } from "./Target.ts";
 // in between rolls the row back and leaves the files as they are. While
 // another user is in the middleware it stays on the routers, so before a
 // change that would remove the last line, the provider adds a guard user:
-// a name made for the generation, with a random password no one keeps.
+// a random name made for the change, with a random password no one keeps.
 
 /** What the Traefik files of the Dokploy host show of an application's BasicAuth. */
 export interface Protection {
   /** The user names in `auth-<appName>`, one per user line. */
   readonly users: ReadonlyArray<string>;
-  /** Whether every router in the application's route file has `auth-<appName>`. */
+  /**
+   * Whether every router in the application's route file has
+   * `auth-<appName>`, or only redirects to HTTPS, as the HTTP router of a
+   * domain with `https: true` that Dokploy wrote after the entry.
+   */
   readonly routed: boolean;
 }
 
@@ -30,17 +33,17 @@ export interface Protection {
  */
 export type Unverifiable = "refused" | "unreadable";
 
+/** What usernames made by the provider start with; declarations cannot use them. */
+export const RESERVED_PREFIXES = ["alchemy-guard-", "alchemy-attempt-"] as const;
+
 /**
- * The name of the guard user of the generation `instanceId` of the
- * BasicAuth resource at `fqn` on `target`: the same on every run of the
- * generation, so a run finds the guard an earlier one left, and unique to
- * it. No `:`, so Traefik and Dokploy keep it whole.
+ * A new guard user name, made for one change and recorded before it is
+ * sent. No `:`, so Traefik and Dokploy keep it whole.
  */
-export const guardUsername = (target: TargetStamp, fqn: string, instanceId: string) =>
-  `alchemy-guard-${createHash("sha256")
-    .update(JSON.stringify([target.origin, target.organizationId, fqn, instanceId]))
-    .digest("hex")
-    .slice(0, 32)}`;
+export const newGuardUsername = () => `alchemy-guard-${randomBytes(16).toString("hex")}`;
+
+/** Dokploy's middleware on the HTTP router of a domain with `https: true`. */
+const REDIRECT_TO_HTTPS = "redirect-to-https";
 
 const refused = (error: { readonly _tag: string }): error is RequestFailed =>
   error._tag === "Dokploy.RequestFailed" &&
@@ -62,7 +65,9 @@ export const readProtection = (application: {
     const name = `auth-${application.appName}`;
     return {
       users,
-      routed: routers.every((middlewares) => middlewares.includes(name)),
+      routed: routers.every(
+        (middlewares) => middlewares.includes(name) || middlewares.includes(REDIRECT_TO_HTTPS),
+      ),
     } satisfies Protection;
   }).pipe(Effect.catchIf(refused, () => Effect.succeed("refused" as const)));
 

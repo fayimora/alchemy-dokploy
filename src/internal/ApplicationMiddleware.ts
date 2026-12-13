@@ -1,13 +1,12 @@
 import { cached } from "alchemy/Artifacts";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { State } from "alchemy/State";
 import { Data, Effect, Semaphore } from "effect";
 import * as ApplicationApi from "../api/application.ts";
 import * as MiddlewareApi from "../api/applicationMiddleware.ts";
 import { outcomeUnknown } from "./DeployQueue.ts";
 import { withApplicationRoutes } from "./RouteLock.ts";
-import { createIntent, recordCreateIntent, stateRow } from "./StateRow.ts";
+import { createIntent, recordCreateIntent } from "./StateRow.ts";
 import { Target, type TargetStamp } from "./Target.ts";
 
 // Shared by `Dokploy.Redirect` and `Dokploy.BasicAuth`: both are rows of an
@@ -20,8 +19,9 @@ export type MiddlewareObject = "redirect" | "BasicAuth entry";
 /**
  * The create of a row was sent and `application.one` does not show the
  * row it marks: Dokploy answered `true` and the row is not there, or the
- * answer was lost. State keeps the attempt, so the next deploy looks for
- * the row again, and sends the same marker if it must create again.
+ * answer was lost. State keeps the attempt, so the next deploy, or a
+ * destroy, looks for the row again; until it shows, they fail with
+ * {@link MiddlewareAttemptOpen} and send nothing.
  */
 export class MiddlewareCreateUnconfirmed extends Data.TaggedError(
   "Dokploy.MiddlewareCreateUnconfirmed",
@@ -35,7 +35,7 @@ export class MiddlewareCreateUnconfirmed extends Data.TaggedError(
     const what = this.answered
       ? "Dokploy answered it, but application.one shows no new row with its marker"
       : "its answer was lost, and application.one shows no new row with its marker yet";
-    return `A create of a Dokploy ${this.object} on application ${this.applicationId} was sent, and ${what}. State keeps the attempt: deploy again, which looks for the row before it sends another create.`;
+    return `A create of a Dokploy ${this.object} on application ${this.applicationId} was sent, and ${what}. State keeps the attempt: deploy again, which claims the row once it shows, and sends no other create while it does not.`;
   }
 }
 
@@ -95,22 +95,23 @@ export class MiddlewareRowMismatch extends Data.TaggedError("Dokploy.MiddlewareR
 }
 
 /**
- * A create of this resource on another application was sent, its answer
- * was lost, and the row it marks has not appeared there. Sending a create
- * to the declared application would drop the record of that one, which may
- * still land. Nothing was sent.
+ * State records a create of this resource whose outcome is open: Dokploy
+ * did not refuse it, and no row of its application carries its marker yet.
+ * The row may still land, so the plan, a deploy and a destroy fail before
+ * anything is admitted, claimed or sent: a second create could land beside
+ * it, and a destroy would drop the only record of it.
  */
 export class MiddlewareAttemptOpen extends Data.TaggedError("Dokploy.MiddlewareAttemptOpen")<{
   readonly object: MiddlewareObject;
   /** The application the open create was sent to. */
   readonly applicationId: string;
-  /** The application the declaration names now. */
-  readonly declared: string;
   /** The marker the open create's row carries: a username or a regex, never a secret. */
   readonly marker: string;
+  /** The path of the resource's state record: `<stack>/<stage>/<fqn>`. */
+  readonly statePath: string;
 }> {
   override get message() {
-    return `A create of a Dokploy ${this.object} on application ${this.applicationId}, marked ${this.marker}, was sent and its answer was lost, so it may still land there. Nothing was sent to application ${this.declared}. Set applicationId back to ${this.applicationId} and deploy, which finds or finishes that create, then change it; or destroy this resource, which looks for the row once more.`;
+    return `A create of a Dokploy ${this.object} on application ${this.applicationId}, marked ${this.marker}, was sent and Dokploy did not refuse it, and the application shows no ${this.object} with that marker yet, so it may still land. Nothing was planned, claimed or sent. If the application lists a ${this.object} with that marker, run again: it is claimed. If none shows and the create cannot land any more, remove the attempt with \`alchemy state delete ${this.statePath}\` and run again; a ${this.object} with the marker that lands later is not claimed, so delete it in the dashboard.`;
   }
 }
 
@@ -149,10 +150,11 @@ export class MiddlewareRemoteUnsupported extends Data.TaggedError(
 }
 
 /**
- * State could not record a step of a create before the write that needs
- * it, as in drift repair, whose row is not in flight. Without the record, a
- * create whose answer is lost, or a row set to the declared values before
- * its id is recorded, could not be found again. Nothing more was sent.
+ * State could not record a step before the write that needs it, as in
+ * drift repair, whose row is not in flight. Without the record, a create
+ * whose answer is lost, a row set to the declared values before its id is
+ * recorded, or a BasicAuth guard user, could not be found again. Nothing
+ * more was sent.
  */
 export class MiddlewareRepairNeedsDeploy extends Data.TaggedError(
   "Dokploy.MiddlewareRepairNeedsDeploy",
@@ -162,15 +164,21 @@ export class MiddlewareRepairNeedsDeploy extends Data.TaggedError(
   /**
    * `create`: the attempt was not recorded, so no create was sent.
    * `proof`: the attempt's row exists and keeps its marker, unchanged.
+   * `guard`: a BasicAuth guard user, or its id, was not recorded; the
+   * entry was not changed, and any guard sent stays.
    */
-  readonly step: "create" | "proof";
+  readonly step: "create" | "proof" | "guard";
 }> {
   override get message() {
-    const what =
-      this.step === "create"
-        ? "state could not record the attempt first, so no create was sent"
-        : "state could not record the id of the row it made, so the row keeps its marker and was not changed";
-    return `A create of a Dokploy ${this.object} on application ${this.applicationId} needs state to record each step, and ${what}. Run a deploy, which records them.`;
+    const what = {
+      create:
+        "a create of it needs state to record the attempt first, and state could not, so no create was sent",
+      proof:
+        "a create of it needs state to record the id of the row it made, and state could not, so the row keeps its marker and was not changed",
+      guard:
+        "a change of it needs state to record the guard user that keeps the application asking for credentials, and state could not, so the entry was not changed",
+    }[this.step];
+    return `For a Dokploy ${this.object} on application ${this.applicationId}, ${what}. Run a deploy, which records it.`;
   }
 }
 
@@ -352,64 +360,6 @@ const markedRow = <Row extends { readonly applicationId: string }>(
     : Effect.succeed(found[0]);
 };
 
-// The engine admits a `creating` row without attributes by writing the
-// row anew before its reconcile, which drops the create intent beside its
-// attributes. The plan's read of that row runs first, in the same process,
-// so each intent read or recorded is also kept here, by state store, and
-// written back when the admitted row no longer holds it.
-const carried = new WeakMap<object, Map<string, object>>();
-
-const carriedIntents = Effect.fn(function* (resourceType: string, fqn: string, instanceId: string) {
-  const store = yield* State;
-  let intents = carried.get(store);
-  if (intents === undefined) {
-    intents = new Map();
-    carried.set(store, intents);
-  }
-  const key = JSON.stringify([(yield* Stack).name, yield* Stage, resourceType, fqn, instanceId]);
-  return {
-    get: () => intents.get(key),
-    set: (intent: object) => void intents.set(key, intent),
-  };
-});
-
-/** Record `intent` as the attempt of the generation `instanceId` of the resource at `fqn`. */
-const record = Effect.fn(function* <Row extends { readonly applicationId: string }>(
-  kind: MiddlewareKind<Row>,
-  fqn: string,
-  instanceId: string,
-  intent: CreateIntent,
-) {
-  const written = yield* recordCreateIntent(fqn, kind.resourceType, instanceId, intent);
-  if (written) (yield* carriedIntents(kind.resourceType, fqn, instanceId)).set(intent);
-  return written;
-});
-
-/**
- * The intent state records for the generation, or the one this process
- * last saw for it when the engine's admission dropped it: the row is that
- * generation's, still creating, with no attributes and no intent. Written
- * back to state before it is used.
- */
-const storedIntent = Effect.fn(function* (resourceType: string, fqn: string, instanceId: string) {
-  const intents = yield* carriedIntents(resourceType, fqn, instanceId);
-  const recorded = yield* createIntent(fqn, resourceType, instanceId);
-  if (recorded !== undefined) {
-    intents.set(recorded);
-    return recorded;
-  }
-  const kept = intents.get();
-  if (kept === undefined) return undefined;
-  const row = yield* stateRow(fqn, resourceType);
-  const admitted =
-    row !== undefined &&
-    row.instanceId === instanceId &&
-    (row.status === "creating" || row.status === "replacing") &&
-    row.attr === undefined;
-  if (!admitted) return undefined;
-  return (yield* recordCreateIntent(fqn, resourceType, instanceId, kept)) ? kept : undefined;
-});
-
 /** What {@link recoverAttempt} found for the attempt state records. */
 export interface Attempt<Row> {
   readonly intent: CreateIntent;
@@ -425,6 +375,12 @@ export interface Attempt<Row> {
  * attempt's marker. `undefined` when state records no attempt. Binds to
  * the target the attempt was sent to before any read, and fails with
  * `TargetMismatch` when the credentials reach another. Reads only.
+ *
+ * An attempt Dokploy did not refuse whose row has not shown fails with
+ * {@link MiddlewareAttemptOpen}. The plan's `read` and `diff` call this,
+ * so the engine never admits that create again, which would rewrite the
+ * state row without the attempt; and no hook sends a second create while
+ * the first may still land.
  */
 export const recoverAttempt = Effect.fn(function* <
   Row extends { readonly applicationId: string },
@@ -436,7 +392,7 @@ export const recoverAttempt = Effect.fn(function* <
   instanceId: string,
   find: (id: string, applicationId: string) => Effect.Effect<Row | undefined, E, R>,
 ) {
-  const recorded = yield* storedIntent(kind.resourceType, fqn, instanceId);
+  const recorded = yield* createIntent(fqn, kind.resourceType, instanceId);
   if (recorded === undefined) return undefined;
   const intent = yield* readIntent(kind.object, fqn, recorded);
   yield* (yield* Target).bind(intent.target);
@@ -445,7 +401,16 @@ export const recoverAttempt = Effect.fn(function* <
     return { intent, row } satisfies Attempt<Row>;
   }
   const rows = yield* rowsOfApplication(kind, intent.applicationId);
-  return { intent, row: yield* markedRow(kind, intent, rows) } satisfies Attempt<Row>;
+  const row = yield* markedRow(kind, intent, rows);
+  if (row === undefined && intent.refused !== true) {
+    return yield* new MiddlewareAttemptOpen({
+      object: kind.object,
+      applicationId: intent.applicationId,
+      marker: intent.token,
+      statePath: `${(yield* Stack).name}/${yield* Stage}/${fqn}`,
+    });
+  }
+  return { intent, row } satisfies Attempt<Row>;
 });
 
 /**
@@ -461,7 +426,7 @@ export const recordProof = Effect.fn(function* <Row extends { readonly applicati
 ) {
   if (attempt.row === undefined || attempt.intent.id !== undefined) return;
   const proof = { ...attempt.intent, id: kind.idOf(attempt.row) };
-  if (!(yield* record(kind, fqn, instanceId, proof))) {
+  if (!(yield* recordCreateIntent(fqn, kind.resourceType, instanceId, proof))) {
     return yield* new MiddlewareRepairNeedsDeploy({
       object: kind.object,
       applicationId: attempt.intent.applicationId,
@@ -505,35 +470,6 @@ export const proveRecovered = Effect.fn(function* <
 });
 
 /**
- * The marker for a create on `applicationId`. An attempt whose row has not
- * appeared and whose outcome is open keeps its marker, so a create that
- * lands late and the one sent again carry the same marker: never two
- * markers in flight for one resource. Such an attempt on another
- * application fails with {@link MiddlewareAttemptOpen}. An attempt Dokploy
- * refused, or whose recorded row is gone, is done with.
- */
-export const attemptToken = <Row extends { readonly applicationId: string }>(
-  kind: MiddlewareKind<Row>,
-  attempt: Attempt<Row> | undefined,
-  applicationId: string,
-) => {
-  if (attempt === undefined || attempt.row !== undefined || attempt.intent.id !== undefined) {
-    return Effect.succeed(kind.newToken());
-  }
-  const { intent } = attempt;
-  if (intent.applicationId === applicationId) return Effect.succeed(intent.token);
-  if (intent.refused === true) return Effect.succeed(kind.newToken());
-  return Effect.fail(
-    new MiddlewareAttemptOpen({
-      object: kind.object,
-      applicationId: intent.applicationId,
-      declared: applicationId,
-      marker: intent.token,
-    }),
-  );
-};
-
-/**
  * Create the row `send` makes, which carries `token`, and find it. The
  * attempt, with the application's rows before the create, is recorded
  * first; Dokploy answers `true` with no id, so the row is the one new row
@@ -566,7 +502,7 @@ export const createMarked = Effect.fn(function* <
     before: input.before,
     token: input.token,
   };
-  if (!(yield* record(kind, fqn, instanceId, intent))) {
+  if (!(yield* recordCreateIntent(fqn, kind.resourceType, instanceId, intent))) {
     return yield* new MiddlewareRepairNeedsDeploy({
       object: kind.object,
       applicationId,
@@ -576,7 +512,9 @@ export const createMarked = Effect.fn(function* <
   const answered = yield* input.send.pipe(
     Effect.as(true),
     Effect.catchIf(createOutcomeOpen, () => Effect.succeed(false)),
-    Effect.tapError(() => record(kind, fqn, instanceId, { ...intent, refused: true })),
+    Effect.tapError(() =>
+      recordCreateIntent(fqn, kind.resourceType, instanceId, { ...intent, refused: true }),
+    ),
   );
   const row = yield* markedRow(kind, intent, yield* rowsOfApplication(kind, applicationId));
   if (row === undefined) {
