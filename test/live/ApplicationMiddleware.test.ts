@@ -12,7 +12,9 @@ import { failure, failureTag, guardResolvedCredentials, liveTest, TEST_PREFIX } 
 // Redirect and BasicAuth from the package entry, with the providers
 // `providers()` registers. Traefik's answers to redirects and BasicAuth are
 // recorded by the application extras probe (`probes/RESULTS.md`, claim
-// 16); these tests check the rows the provider manages.
+// 16); these tests check the rows the provider manages and, for BasicAuth,
+// the users of the middleware in the Dokploy host's middlewares file. They
+// need an admin API key and an application on the Dokploy host.
 const { test } = liveTest();
 
 /** Make a project with one application, run `body` on it, and delete both whatever happens. */
@@ -88,8 +90,10 @@ test.provider("creates, repairs, refuses duplicates and deletes a redirect", (st
 );
 
 test.provider("creates, rotates and deletes a BasicAuth entry without exposing it", (stack) =>
-  withApplication("basic-auth", ({ applicationId }) =>
+  withApplication("basic-auth", ({ applicationId, appName }) =>
     Effect.gen(function* () {
+      // The user names in Traefik's middleware: the guard of a change is gone after it.
+      const users = MiddlewareApi.authUsersOf(appName);
       const first = `${TEST_PREFIX}${randomUUID()}`;
       const second = `${TEST_PREFIX}${randomUUID()}`;
       const props = {
@@ -101,12 +105,14 @@ test.provider("creates, rotates and deletes a BasicAuth entry without exposing i
       expect(created).toMatchObject({ applicationId, username: props.username });
       expect(JSON.stringify(created)).not.toContain(first);
       expect(Redacted.value((yield* SecurityApi.one(created.securityId)).password)).toBe(first);
+      expect(yield* users).toEqual([props.username]);
 
       const rotated = yield* stack.deploy(
         BasicAuth("Stage", { ...props, password: Redacted.make(second) }),
       );
       expect(rotated.securityId).toBe(created.securityId);
       expect(Redacted.value((yield* SecurityApi.one(created.securityId)).password)).toBe(second);
+      expect(yield* users).toEqual([props.username]);
 
       // A second entry with the username is refused before any write.
       const twice = Effect.gen(function* () {
@@ -122,6 +128,7 @@ test.provider("creates, rotates and deletes a BasicAuth entry without exposing i
       expect(yield* failureTag(SecurityApi.one(created.securityId))).toBe(
         "Dokploy.SecurityNotFound",
       );
+      expect(yield* users).toEqual([]);
     }),
   ),
 );

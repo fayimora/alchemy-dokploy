@@ -118,7 +118,7 @@ State records the other domains with the attempt. For a create, state records th
 
 After the write or delete, the provider checks the recorded domains for missing routers. It reports a missing router only if a fresh listing still shows the domain as enabled. If the provider finds any lost routes, the deploy or destroy fails with `DomainRoutesLost` and `written: true`. The error names the affected hosts on each retry until their routes return or the domains are removed or disabled.
 
-- Creates, updates, and deletes for one application's domains take turns in one process.
+- Creates, updates, and deletes for one application's domains, redirects, and BasicAuth entries take turns in one process. Dokploy rewrites the application's whole route file for each of them, and builds a domain's routers from the redirects and users it read before, so two at once could drop each other's change. Deploys in other processes are not locked out.
 - A disabled domain has no routers and is not required.
 - To restore a lost route, save the affected domain in the dashboard or disable it and re-enable it. Then deploy.
 - If two enabled domains both lack their routers, an update of either domain fails and names the other.
