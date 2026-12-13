@@ -3197,9 +3197,17 @@ const converge = Effect.fn(function* (input: Converge) {
               filePath: mount.filePath,
             };
       mounts = [...mounts, managed];
+      // A recorded key still waiting to be made again stays recorded, with
+      // its gone row, until its new row is: a run that stops before then
+      // must keep the volume an earlier rollout mounted for it known.
+      const waiting = recordedMounts.filter(
+        (own) =>
+          mountPlan.create.some((next) => next.key === own.key) &&
+          !mounts.some((made) => made.key === own.key),
+      );
       book = {
         ...book,
-        mounts,
+        mounts: [...mounts, ...waiting],
         mountsUnsettled: nonEmpty(
           (book.mountsUnsettled ?? []).filter((path) => path !== mount.mountPath),
         ),

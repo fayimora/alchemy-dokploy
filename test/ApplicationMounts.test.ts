@@ -184,7 +184,8 @@ const fakeApp = (
   let rows = initial.map((row) => ({ ...row }));
   let deployed = (service.running ?? initial).map((row) => ({ ...row }));
   let deploys = 0;
-  let next = 0;
+  // IDs the rows of an earlier fake hold are not handed out again.
+  let next = initial.filter((row) => row.mountId.startsWith("m-new-")).length;
   let lost = service.gone === true;
   // A service a deploy makes again starts at ForceUpdate 0.
   let made = lost ? 1 : 0;
@@ -1410,6 +1411,143 @@ describe("Application mounts when the service is gone", () => {
         expect(result.rollout?.mounts?.some((entry) => entry.includes(DATA))).toBe(true);
       }),
     );
+
+    describe("restored by a run that makes another mount first", () => {
+      const CACHE = APP + "-cache";
+      // A new key ordered before the gone one, so it is created first.
+      const cacheFirst: ApplicationProps = {
+        ...props,
+        mounts: { cache: { type: "volume", mountPath: "/cache" }, ...props.mounts },
+      };
+      const { data: _, ...withoutData } = cacheFirst.mounts!;
+      const dataOf = (mounts: ReadonlyArray<ApplicationMount> | undefined) =>
+        (mounts ?? []).filter((mount) => mount.key === "data");
+
+      // The run stops after the cache mount's checkpoint, before data is
+      // made again; the retry omits mounts and succeeds.
+      const interrupted = (start: ApplicationAttributes, service: { readonly gone?: boolean }) =>
+        Effect.gen(function* () {
+          const first = fakeApp(
+            [fileRow()],
+            {
+              ...volumes(DATA),
+              "application.one": () =>
+                first.fake.calls["mounts.create"] === 1
+                  ? notFound("application.one", "Service not found")
+                  : ok(detail(first.rows())),
+            },
+            undefined,
+            { running: [fileRow()], ...service },
+          );
+          const saved = yield* Effect.gen(function* () {
+            const exit = yield* Effect.exit(reconcile(start, { ...cacheFirst, rollout: quick }));
+            expect(exit._tag).toBe("Failure");
+            const state = yield* yield* State.State;
+            const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+            return (row as unknown as { readonly attr: ApplicationAttributes }).attr;
+          }).pipe(provide(first.fake, { Res: engineRow(start) }));
+          expect(written(first.fake.calls)).toEqual({ "mounts.create": 1 });
+
+          const retry = fakeApp(first.rows(), {}, undefined, { running: [fileRow()], ...service });
+          const retried = yield* reconcile(saved, { ...omitted, rollout: quick }, cacheFirst).pipe(
+            provide(retry.fake),
+          );
+          expect(written(retry.fake.calls)).toEqual({ "application.deploy": 1 });
+          return { saved, retried, rows: retry.rows() };
+        });
+
+      it.live("keeps the volume known through the checkpoint and an omitted retry", () =>
+        Effect.gen(function* () {
+          const { saved, retried, rows } = yield* interrupted(yield* detach, {});
+          // The checkpoint still records data, with the gone row's ID.
+          expect(dataOf(saved.mounts)).toEqual([managed[0]]);
+          expect(saved.volumesDetached).toEqual([DATA]);
+          expect(retried.volumesDetached).toEqual([DATA]);
+          expect(retried.rollout?.mounts?.some((entry) => entry.includes(DATA))).toBe(false);
+
+          // Declared again after the volume is lost, it is refused.
+          const lost = fakeApp(rows, volumes(CACHE), undefined, { running: rows });
+          const error = yield* Effect.flip(
+            reconcile(retried, { ...cacheFirst, rollout: quick }, omitted).pipe(provide(lost.fake)),
+          );
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ApplicationMountVolumeMissing",
+            key: "data",
+            volumeName: DATA,
+          });
+          expect(written(lost.fake.calls)).toEqual({});
+
+          // Once listed again, data is made on a new row, which replaces
+          // the gone one in state.
+          const back = fakeApp(rows, volumes(DATA, CACHE), undefined, { running: rows });
+          const restored = yield* reconcile(
+            retried,
+            { ...cacheFirst, rollout: quick },
+            omitted,
+          ).pipe(provide(back.fake));
+          expect(written(back.fake.calls)).toEqual({ "mounts.create": 1, "application.deploy": 1 });
+          const ids = (restored.mounts ?? []).map((mount) => mount.mountId);
+          expect(new Set(ids).size).toBe(ids.length);
+          expect(dataOf(restored.mounts)).toEqual([{ ...managed[0]!, mountId: "m-new-1" }]);
+          expect(restored.rollout?.mounts?.some((entry) => entry.includes(DATA))).toBe(true);
+          expect(restored.volumesDetached).toBe(undefined);
+        }),
+      );
+
+      it.live("forgets the volume once the props drop its key", () =>
+        Effect.gen(function* () {
+          const { retried, rows } = yield* interrupted(yield* detach, {});
+          const drop = fakeApp(rows, {}, undefined, { running: rows });
+          const released = yield* reconcile(
+            retried,
+            { ...props, mounts: withoutData, rollout: quick },
+            omitted,
+          ).pipe(provide(drop.fake));
+          // The file's content is not known from the omitted props, so it deploys.
+          expect(written(drop.fake.calls)).toEqual({ "application.deploy": 1 });
+          expect(dataOf(released.mounts)).toEqual([]);
+          expect(released.volumesDetached).toBe(undefined);
+
+          // Declared again, it is a new mount, which no rollout mounted.
+          const fresh = fakeApp(rows, volumes(), undefined, { running: rows });
+          const result = yield* reconcile(released, { ...cacheFirst, rollout: quick }).pipe(
+            provide(fresh.fake),
+          );
+          expect(fresh.fake.calls["dockerVolume.getVolumes"]).toBe(undefined);
+          expect(result.rollout?.mounts?.some((entry) => entry.includes(DATA))).toBe(true);
+          expect(written(fresh.fake.calls)).toEqual({
+            "mounts.create": 1,
+            "application.deploy": 1,
+          });
+        }),
+      );
+
+      it.live("knows no volume when the application was never deployed", () =>
+        Effect.gen(function* () {
+          const start: ApplicationAttributes = {
+            ...output,
+            rollout: { ...output.rollout!, mounts: undefined },
+            rolloutPending: true,
+            neverDeployed: true,
+          };
+          const { saved, retried, rows } = yield* interrupted(start, { gone: true });
+          expect(dataOf(saved.mounts)).toEqual([managed[0]]);
+          expect(saved.volumesDetached).toBe(undefined);
+          expect(retried.volumesDetached).toBe(undefined);
+
+          // Nothing ever mounted data, so an empty listing does not stop it.
+          const fresh = fakeApp(rows, volumes(), undefined, { running: rows });
+          const result = yield* reconcile(retried, { ...cacheFirst, rollout: quick }, omitted).pipe(
+            provide(fresh.fake),
+          );
+          expect(written(fresh.fake.calls)).toEqual({
+            "mounts.create": 1,
+            "application.deploy": 1,
+          });
+          expect(result.rollout?.mounts?.some((entry) => entry.includes(DATA))).toBe(true);
+        }),
+      );
+    });
   });
 });
 

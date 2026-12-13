@@ -90,7 +90,7 @@ Bookkeeping:
 - `portsUnsettled` lists the port keys that the interrupted deploy was creating or removing.
 - `mountsUnsettled` lists the mount paths that the interrupted deploy was creating, removing, or moving away from.
 - `volumesVerified` lists the named volumes that a deploy of the interrupted reconcile verified it mounted. The provider records them as soon as that deploy succeeds, before anything else can fail.
-- `volumesDetached` lists the named volumes of managed mounts that an earlier rollout mounted and the last one did not. This happens when a mount row is deleted in the dashboard and a rollout with `mounts` omitted then succeeds. It survives later reconciles, and clears for a volume once a rollout mounts it again or the props drop its key.
+- `volumesDetached` lists the named volumes of managed mounts that an earlier rollout mounted and the last one did not. This happens when a mount row is deleted in the dashboard and a rollout with `mounts` omitted then succeeds. It survives later reconciles, and clears for a volume once a rollout mounts it again or the props drop its key. A deploy that makes such a mount again but stops before its new row is recorded, for example after making another new mount first, keeps the key recorded with its gone row, so a retry with `mounts` omitted still keeps the volume.
 - An interrupted deploy that changed only the name, description, or label leaves these fields unset.
 - `neverDeployed` marks an application that this resource created and has not yet sent a deploy for.
 
