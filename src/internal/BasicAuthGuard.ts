@@ -34,8 +34,14 @@ export interface Protection {
  */
 export type Unverifiable = "refused" | "unreadable";
 
+/**
+ * What the acknowledgement name of an unanswered BasicAuth change starts
+ * with: a user an operator adds, which the provider never changes.
+ */
+export const ACK_PREFIX = "alchemy-ack-";
+
 /** What usernames made by the provider start with; declarations cannot use them. */
-export const RESERVED_PREFIXES = ["alchemy-guard-", "alchemy-attempt-"] as const;
+export const RESERVED_PREFIXES = ["alchemy-guard-", "alchemy-attempt-", ACK_PREFIX] as const;
 
 /**
  * A new guard user name, made for one change and recorded before it is
@@ -43,7 +49,8 @@ export const RESERVED_PREFIXES = ["alchemy-guard-", "alchemy-attempt-"] as const
  */
 export const newGuardUsername = () => `alchemy-guard-${randomBytes(16).toString("hex")}`;
 
-const refused = (error: { readonly _tag: string }): error is RequestFailed =>
+/** Whether Dokploy itself denied the API key, before the procedure ran. */
+export const refused = (error: { readonly _tag: string }): error is RequestFailed =>
   error._tag === "Dokploy.RequestFailed" &&
   ["Unauthorized", "Forbidden"].includes((error as RequestFailed).reason);
 
