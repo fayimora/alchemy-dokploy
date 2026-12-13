@@ -1,5 +1,11 @@
 import { Data, Duration, Effect, Redacted } from "effect";
-import type { Credentials, DatabaseDetail, Engine, PasswordEngine } from "../api/database.ts";
+import type {
+  Credentials,
+  DatabaseDetail,
+  DatabaseKind,
+  Engine,
+  PasswordEngine,
+} from "../api/database.ts";
 import type * as DockerApi from "../api/docker.ts";
 import { DatabaseServiceUnsupported, unsupportedService } from "./DatabaseDeploy.ts";
 import { DEFAULT_SETTLE, DEFAULT_TIMEOUT, MAX_SETTLE, MAX_TIMEOUT } from "./Deploy.ts";
@@ -170,7 +176,7 @@ export type AnyEngine = DatabaseEngine<Engine, string, DatabaseProps>;
 
 /** A prop failed its check. Nothing was sent. */
 export class DatabaseInvalidProps extends Data.TaggedError("Dokploy.DatabaseInvalidProps")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly field: string;
   readonly reason: string;
 }> {
@@ -195,7 +201,7 @@ const IMAGE_TAILS: Record<ImageChangeReason, string> = {
 export class DatabaseImageChangeRefused extends Data.TaggedError(
   "Dokploy.DatabaseImageChangeRefused",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly reason: ImageChangeReason;
 }> {
@@ -215,7 +221,7 @@ export type ReplacementReason = "environment" | "server" | "gone" | IdentityFiel
 export class DatabaseReplacementRefused extends Data.TaggedError(
   "Dokploy.DatabaseReplacementRefused",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly reason: ReplacementReason;
 }> {
@@ -239,7 +245,7 @@ export class DatabaseReplacementRefused extends Data.TaggedError(
  * the other way round. Nothing was changed.
  */
 export class DatabaseNotOnServer extends Data.TaggedError("Dokploy.DatabaseNotOnServer")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   /** The server declared or recorded, or `null` for the Dokploy host. */
   readonly serverId: string | null;
@@ -261,7 +267,7 @@ export class DatabaseNotOnServer extends Data.TaggedError("Dokploy.DatabaseNotOn
  * changed.
  */
 export class DatabaseCreateUnrecorded extends Data.TaggedError("Dokploy.DatabaseCreateUnrecorded")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly serverId: string;
 }> {
@@ -280,7 +286,7 @@ export class DatabaseCreateUnrecorded extends Data.TaggedError("Dokploy.Database
 export class DatabaseRepairNeedsDeploy extends Data.TaggedError(
   "Dokploy.DatabaseRepairNeedsDeploy",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly action: "create" | "adopt" | "repair";
   /** The server, when the database runs on one. */
   readonly serverId?: string;
@@ -325,7 +331,7 @@ export class DatabaseRepairNeedsDeploy extends Data.TaggedError(
  * one. It is not created again there. Nothing was created.
  */
 export class DatabaseNodeChanged extends Data.TaggedError("Dokploy.DatabaseNodeChanged")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   /** The database state records. */
   readonly databaseId: string;
   readonly serverId: string;
@@ -355,7 +361,7 @@ export class DatabaseNodeChanged extends Data.TaggedError("Dokploy.DatabaseNodeC
  * or `unread` when its row or its Swarm could not be read.
  */
 export class DatabaseNodeUnverified extends Data.TaggedError("Dokploy.DatabaseNodeUnverified")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly appName: string;
   readonly serverId: string;
@@ -380,7 +386,7 @@ export class DatabaseNodeUnverified extends Data.TaggedError("Dokploy.DatabaseNo
 export class DatabaseServiceRemovalUnconfirmed extends Data.TaggedError(
   "Dokploy.DatabaseServiceRemovalUnconfirmed",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly appName: string;
   readonly serverId: string;
@@ -403,7 +409,7 @@ export class DatabaseServiceRemovalUnconfirmed extends Data.TaggedError(
 
 /** The live database uses something this provider does not support. Nothing was written. */
 export class DatabaseUnsupported extends Data.TaggedError("Dokploy.DatabaseUnsupported")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly field: string;
 }> {
@@ -420,7 +426,7 @@ export class DatabaseUnsupported extends Data.TaggedError("Dokploy.DatabaseUnsup
 export class DatabaseDataOutsideVolume extends Data.TaggedError(
   "Dokploy.DatabaseDataOutsideVolume",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   /**
    * The env key, `command`, `args`, or `subpath` when the data mount
@@ -438,7 +444,7 @@ export class DatabaseDataOutsideVolume extends Data.TaggedError(
 
 /** The database has no data mount, so a deploy would keep the data in the container. Nothing was deployed. */
 export class DatabaseIncomplete extends Data.TaggedError("Dokploy.DatabaseIncomplete")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
 }> {
   override get message() {
@@ -450,7 +456,7 @@ export class DatabaseIncomplete extends Data.TaggedError("Dokploy.DatabaseIncomp
 export class DatabaseSingleNodeRequired extends Data.TaggedError(
   "Dokploy.DatabaseSingleNodeRequired",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   /** `undefined` before the database is created. */
   readonly databaseId: string | undefined;
   /** How many nodes Swarm lists, or `undefined` when the list could not be read. */
@@ -471,7 +477,7 @@ export class DatabaseSingleNodeRequired extends Data.TaggedError(
 
 /** The row's database name, user or root password is not the declared one. Nothing was changed. */
 export class DatabaseIdentityMismatch extends Data.TaggedError("Dokploy.DatabaseIdentityMismatch")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly field: IdentityField;
 }> {
@@ -484,7 +490,7 @@ export class DatabaseIdentityMismatch extends Data.TaggedError("Dokploy.Database
 export class DatabaseOwnershipAmbiguous extends Data.TaggedError(
   "Dokploy.DatabaseOwnershipAmbiguous",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseIds: ReadonlyArray<string>;
 }> {
   override get message() {
@@ -494,7 +500,7 @@ export class DatabaseOwnershipAmbiguous extends Data.TaggedError(
 
 /** The database's label names another stack, stage or logical id. */
 export class DatabaseOwnedElsewhere extends Data.TaggedError("Dokploy.DatabaseOwnedElsewhere")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   /** The other owner, as `<stack>/<stage>/<logical id>`. */
   readonly owner: string;
@@ -506,7 +512,7 @@ export class DatabaseOwnedElsewhere extends Data.TaggedError("Dokploy.DatabaseOw
 
 /** The ownership label no longer has the value state recorded. Nothing more was changed. */
 export class DatabaseOwnershipChanged extends Data.TaggedError("Dokploy.DatabaseOwnershipChanged")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
 }> {
   override get message() {
@@ -516,7 +522,7 @@ export class DatabaseOwnershipChanged extends Data.TaggedError("Dokploy.Database
 
 /** Another resource in this stack records the database, so it was not adopted. */
 export class DatabaseManagedElsewhere extends Data.TaggedError("Dokploy.DatabaseManagedElsewhere")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly fqn: string;
 }> {
@@ -527,7 +533,7 @@ export class DatabaseManagedElsewhere extends Data.TaggedError("Dokploy.Database
 
 /** The database belongs to another environment than the one declared. */
 export class DatabaseNotInEnvironment extends Data.TaggedError("Dokploy.DatabaseNotInEnvironment")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly environmentId: string;
 }> {
@@ -540,7 +546,7 @@ export class DatabaseNotInEnvironment extends Data.TaggedError("Dokploy.Database
 export class DatabaseNotInOrganization extends Data.TaggedError(
   "Dokploy.DatabaseNotInOrganization",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
 }> {
   override get message() {
@@ -552,7 +558,7 @@ export class DatabaseNotInOrganization extends Data.TaggedError(
 export class DatabaseAdoptionWouldDropEnvKeys extends Data.TaggedError(
   "Dokploy.DatabaseAdoptionWouldDropEnvKeys",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly keys: ReadonlyArray<string>;
 }> {
@@ -565,7 +571,7 @@ export class DatabaseAdoptionWouldDropEnvKeys extends Data.TaggedError(
 export class DatabaseAdoptionWithdrawn extends Data.TaggedError(
   "Dokploy.DatabaseAdoptionWithdrawn",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
 }> {
   override get message() {
@@ -575,7 +581,7 @@ export class DatabaseAdoptionWithdrawn extends Data.TaggedError(
 
 /** The id prop changed after the database was deployed. */
 export class DatabaseIdChanged extends Data.TaggedError("Dokploy.DatabaseIdChanged")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly from: string;
   readonly to: string;
 }> {
@@ -612,7 +618,7 @@ export class DatabaseRenameUnsupported extends Data.TaggedError(
  * was deployed.
  */
 export class DatabasePortUnpublished extends Data.TaggedError("Dokploy.DatabasePortUnpublished")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly port: number;
 }> {
@@ -629,7 +635,7 @@ export class DatabasePortUnpublished extends Data.TaggedError("Dokploy.DatabaseP
 export class DatabasePortStillPublished extends Data.TaggedError(
   "Dokploy.DatabasePortStillPublished",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly appName: string;
   /** The host port the service publishes. */
@@ -647,7 +653,7 @@ export class DatabasePortStillPublished extends Data.TaggedError(
  * database's own, so the port it publishes is unknown and none is reported.
  */
 export class DatabasePortUnknown extends Data.TaggedError("Dokploy.DatabasePortUnknown")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly appName: string;
   readonly serverId?: string;
@@ -669,7 +675,7 @@ export class DatabasePortUnknown extends Data.TaggedError("Dokploy.DatabasePortU
 export class DatabaseServiceRollingOut extends Data.TaggedError(
   "Dokploy.DatabaseServiceRollingOut",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly appName: string;
   readonly serverId?: string;
@@ -692,7 +698,7 @@ export class DatabaseServiceRollingOut extends Data.TaggedError(
  * for the row, and state never records the new name.
  */
 export class DatabaseAppNameChanged extends Data.TaggedError("Dokploy.DatabaseAppNameChanged")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   /** The name state records, whose service this run checks. */
   readonly appName: string;
@@ -720,7 +726,7 @@ export class DatabaseAppNameChanged extends Data.TaggedError("Dokploy.DatabaseAp
 
 /** The row changed between this run's writes and its deploy. Nothing was deployed. */
 export class DatabaseConfigChanged extends Data.TaggedError("Dokploy.DatabaseConfigChanged")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
 }> {
   override get message() {
@@ -732,7 +738,7 @@ export class DatabaseConfigChanged extends Data.TaggedError("Dokploy.DatabaseCon
 export class DatabasePasswordUnconfirmed extends Data.TaggedError(
   "Dokploy.DatabasePasswordUnconfirmed",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   /** `unchanged`: the row holds the password from before; `other`: neither. */
   readonly row: "unchanged" | "other";
@@ -774,7 +780,7 @@ export class DatabasePasswordUnsettled extends Data.TaggedError(
  * Nothing was deleted.
  */
 export class DatabaseHasDependents extends Data.TaggedError("Dokploy.DatabaseHasDependents")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly backupIds: ReadonlyArray<string>;
   readonly volumeBackupIds: ReadonlyArray<string>;
@@ -798,7 +804,7 @@ export class DatabaseHasDependents extends Data.TaggedError("Dokploy.DatabaseHas
  * goes only once no Service remains on the target.
  */
 export class DatabaseServicesRemain extends Data.TaggedError("Dokploy.DatabaseServicesRemain")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly applicationIds: ReadonlyArray<string>;
 }> {
@@ -811,7 +817,7 @@ export class DatabaseServicesRemain extends Data.TaggedError("Dokploy.DatabaseSe
 export class DatabaseDeleteUnconfirmed extends Data.TaggedError(
   "Dokploy.DatabaseDeleteUnconfirmed",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
 }> {
   override get message() {
@@ -828,7 +834,7 @@ export class DatabaseDeleteUnconfirmed extends Data.TaggedError(
  * it, so none was made. Nothing was changed.
  */
 export class DatabaseServiceRemains extends Data.TaggedError("Dokploy.DatabaseServiceRemains")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly appName: string;
   /** The old data volume, which holds the data. */
@@ -864,7 +870,7 @@ export class DatabaseServiceRemains extends Data.TaggedError("Dokploy.DatabaseSe
  * could be shown gone (`node-unrecorded`).
  */
 export class DatabaseNukeRefused extends Data.TaggedError("Dokploy.DatabaseNukeRefused")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly appName: string;
   readonly serverId: string;
@@ -886,7 +892,7 @@ export class DatabaseNukeRefused extends Data.TaggedError("Dokploy.DatabaseNukeR
  * source placement (`services/transfer.ts:499-518,545-581`, v0.31.4).
  */
 export class DatabaseVolumeMissing extends Data.TaggedError("Dokploy.DatabaseVolumeMissing")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly appName: string;
   readonly dataVolume: string;
@@ -905,7 +911,7 @@ export class DatabaseVolumeMissing extends Data.TaggedError("Dokploy.DatabaseVol
 
 /** A deploy of the database is still running, so destroy removed nothing. */
 export class DatabaseStillDeploying extends Data.TaggedError("Dokploy.DatabaseStillDeploying")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
 }> {
   override get message() {
@@ -915,7 +921,7 @@ export class DatabaseStillDeploying extends Data.TaggedError("Dokploy.DatabaseSt
 
 /** The database row is gone, but its Swarm service is still there or cannot be shown gone. */
 export class DatabaseServiceLeft extends Data.TaggedError("Dokploy.DatabaseServiceLeft")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly appName: string;
   readonly serviceId: string | undefined;

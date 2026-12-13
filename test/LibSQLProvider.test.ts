@@ -1,0 +1,473 @@
+import * as Test from "@alchemy.run/test/Vitest";
+import { describe, expect } from "@effect/vitest";
+import * as Drift from "alchemy/Drift";
+import * as Provider from "alchemy/Provider";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
+import { Effect, Layer, Redacted } from "effect";
+import { Target } from "../src/internal/Target.ts";
+import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { LibSQL, LibSQLProvider, type LibSQLProps } from "../src/LibSQL.ts";
+import { Providers } from "../src/Providers.ts";
+import { appliedThenLost } from "./databaseProvider.ts";
+import { ENVIRONMENT_ID, fakeDatabase, PROJECT_ID, type Intercept } from "./fakeDatabase.ts";
+import { refusal, type Reply } from "./fakeDokploy.ts";
+import { inPlan } from "./providerHarness.ts";
+import { ok } from "./recordingDokploy.ts";
+
+// `Dokploy.LibSQL` driven by the Alchemy engine. LibSQL's rows live here,
+// answered as Dokploy v0.31.4 does (`probes/fixtures/databases/libsql.*`):
+// create answers `true`, an update resets the image and namespaces it is
+// not sent, and a deploy runs the fixed image whatever the row names. The
+// Swarm services, volumes and nodes come from the shared database fake,
+// which builds the service from the row LibSQL's builder would give it.
+
+const PASSWORD = "libsqlcanary0123456789";
+
+// What Dokploy v0.31.4 runs (`utils/databases/libsql.ts`, `buildLibsql`),
+// written out here rather than taken from the provider.
+const IMAGE = "ghcr.io/tursodatabase/libsql-server:v0.24.32";
+const SQLD =
+  "sqld --db-path iku.db --http-listen-addr 0.0.0.0:8080 --grpc-listen-addr 0.0.0.0:5001 --admin-listen-addr 0.0.0.0:5000";
+const NAMESPACED = `${SQLD} --enable-namespaces`;
+/** `basic:` and base64 of `app:${PASSWORD}`. */
+const AUTH = "basic:YXBwOmxpYnNxbGNhbmFyeTAxMjM0NTY3ODk=";
+const ENV = ["SQLD_HTTP_AUTH=" + AUTH, "SQLD_NODE=primary"];
+
+type Row = Record<string, any>;
+const rows = new Map<string, Row>();
+const intercepts: Record<string, Intercept> = {};
+const ids = { next: 0 };
+
+const missing = (procedure: string) => refusal(procedure, 404, "LibSQL not found");
+
+const libsqlRow = (body: any): Row => {
+  const libsqlId = `ls${++ids.next}`;
+  const appName = `${body.appName}-x1y2z3`;
+  return {
+    libsqlId,
+    name: body.name,
+    appName,
+    description: body.description,
+    databaseUser: body.databaseUser,
+    databasePassword: body.databasePassword,
+    dockerImage: body.dockerImage,
+    sqldNode: body.sqldNode,
+    sqldPrimaryUrl: body.sqldPrimaryUrl,
+    enableNamespaces: body.enableNamespaces,
+    command: null,
+    args: null,
+    env: null,
+    externalPort: null,
+    externalGRPCPort: null,
+    externalAdminPort: null,
+    replicas: 1,
+    labelsSwarm: null,
+    environmentId: body.environmentId,
+    serverId: body.serverId,
+    applicationStatus: "idle",
+    placementSwarm: null,
+    updateConfigSwarm: null,
+    rollbackConfigSwarm: null,
+    modeSwarm: null,
+    networkSwarm: null,
+    stopGracePeriodSwarm: null,
+    endpointSpecSwarm: null,
+    networkIds: [],
+    detachDokployNetwork: false,
+    environment: {
+      environmentId: ENVIRONMENT_ID,
+      projectId: PROJECT_ID,
+      project: { projectId: PROJECT_ID, organizationId: "org-1" },
+    },
+    backups: [],
+    mounts: [
+      {
+        mountId: `m-${libsqlId}`,
+        type: "volume",
+        volumeName: `${appName}-data`,
+        mountPath: "/var/lib/sqld",
+        serviceType: "libsql",
+      },
+    ],
+  };
+};
+
+const real: Record<string, (body: any, url: URL) => Reply> = {
+  "libsql.create": (body) => {
+    const row = libsqlRow(body);
+    rows.set(row.libsqlId, row);
+    return ok(true);
+  },
+  "libsql.one": (_body, url) => {
+    const row = rows.get(url.searchParams.get("libsqlId") ?? "");
+    return row === undefined ? missing("libsql.one") : ok(structuredClone(row));
+  },
+  // `libsql.one.libsql-after-omit.json`: what is left out takes the
+  // create schema's default.
+  "libsql.update": (body) => {
+    const { libsqlId, ...fields } = body;
+    const row = rows.get(libsqlId);
+    if (row === undefined) return missing("libsql.update");
+    Object.assign(row, { dockerImage: IMAGE, enableNamespaces: false }, fields);
+    return ok(true);
+  },
+  "libsql.deploy": (body) => {
+    const row = rows.get(body.libsqlId);
+    if (row === undefined) return missing("libsql.deploy");
+    deployAs(row);
+    return ok({ ...row });
+  },
+  "libsql.remove": (body) => {
+    const row = rows.get(body.libsqlId);
+    if (row === undefined) return missing("libsql.remove");
+    rows.delete(body.libsqlId);
+    fake.services.delete(row.appName);
+    return ok({ ...row });
+  },
+  "project.one": () =>
+    ok({
+      environments: [
+        {
+          environmentId: ENVIRONMENT_ID,
+          libsql: [...rows.values()].map((row) => ({
+            libsqlId: row.libsqlId,
+            appName: row.appName,
+            name: row.name,
+          })),
+        },
+      ],
+    }),
+};
+
+/**
+ * Build the service as Dokploy does from `row`: its fixed image, `/bin/sh
+ * -c` with the `sqld` line, `--enable-namespaces` appended when the row
+ * enables them, and the env of the node kind and the basic auth of the
+ * user and password.
+ */
+const deployAs = (row: Row) => {
+  fake.deploy({
+    ...row,
+    redisId: row.libsqlId,
+    dockerImage: IMAGE,
+    command: "/bin/sh",
+    args: ["-c", row.enableNamespaces ? NAMESPACED : SQLD],
+  } as never);
+  const auth = Buffer.from(`${row.databaseUser}:${row.databasePassword}`).toString("base64");
+  containerSpec(row.appName).Env = [`SQLD_NODE=primary`, `SQLD_HTTP_AUTH=basic:${auth}`];
+};
+
+const containerSpec = (appName: string) =>
+  fake.services.get(appName)!.inspect.Spec.TaskTemplate.ContainerSpec;
+
+const fake = fakeDatabase(
+  "redis",
+  Object.fromEntries(
+    Object.entries(real).map(([procedure, answer]) => [
+      procedure,
+      (body: any, url: URL) => {
+        const intercept = intercepts[procedure];
+        return intercept === undefined
+          ? answer(body, url)
+          : intercept(body, url, () => answer(body, url));
+      },
+    ]),
+  ),
+);
+
+const layer = () =>
+  Layer.effect(Providers, Provider.collection([LibSQL])).pipe(
+    Layer.provide(LibSQLProvider()),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(fake.layer),
+  );
+
+const { test } = Test.make({ providers: layer() as never });
+
+/** Drift repair of `stack`, with the providers the deploys use. */
+const repair = (stack: Test.ScratchStack) =>
+  Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+    Effect.provide(stack.state),
+    Effect.provide(layer()),
+    Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+    Effect.provideService(Stage, stack.stage),
+    inPlan,
+  );
+
+const reset = () => {
+  fake.reset();
+  rows.clear();
+  ids.next = 0;
+  for (const key of Object.keys(intercepts)) delete intercepts[key];
+};
+
+/** Answer the next request to `procedure` with `answer`. */
+const once = (procedure: string, answer: Intercept) => {
+  intercepts[procedure] = (body, url, realAnswer) => {
+    delete intercepts[procedure];
+    return answer(body, url, realAnswer);
+  };
+};
+
+const writes = () =>
+  fake.sent
+    .filter((call) => /^libsql\.(create|update|deploy|remove)$/.test(call.procedure))
+    .map((call) => call.procedure);
+
+const props = (change: Partial<LibSQLProps> = {}): LibSQLProps => ({
+  environmentId: ENVIRONMENT_ID,
+  name: "app-db",
+  databaseUser: "app",
+  password: Redacted.make(PASSWORD),
+  settle: "10 millis",
+  ...change,
+});
+
+const declare = (change: Partial<LibSQLProps> = {}) => LibSQL("Db", props(change));
+
+const recorded = (stack: Test.ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Db" })) as unknown as
+      | { readonly status: string; readonly attr: Record<string, unknown> }
+      | undefined;
+  });
+
+describe("LibSQL", () => {
+  test.provider("creates, deploys the fixed image once, and keeps the volume", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare());
+      expect(writes()).toEqual([
+        "libsql.create",
+        "libsql.update",
+        "libsql.update",
+        "libsql.deploy",
+      ]);
+      expect(fake.bodies("libsql.create")[0]).toMatchObject({
+        dockerImage: IMAGE,
+        serverId: null,
+        sqldNode: "primary",
+        enableNamespaces: false,
+      });
+      // Every update keeps the image and namespaces.
+      for (const body of fake.bodies("libsql.update")) {
+        expect(body).toMatchObject({ dockerImage: IMAGE, enableNamespaces: false });
+      }
+      const spec = containerSpec(db.appName);
+      expect(spec.Image).toBe(IMAGE);
+      expect(spec.Command).toEqual(["/bin/sh"]);
+      expect(spec.Args).toEqual(["-c", SQLD]);
+      expect([...spec.Env].toSorted()).toEqual(ENV);
+      expect(spec.Mounts).toEqual([
+        { Type: "volume", Source: `${db.appName}-data`, Target: "/var/lib/sqld" },
+      ]);
+      expect(db).toMatchObject({
+        libsqlId: "ls1",
+        name: "app-db",
+        image: IMAGE,
+        port: 8080,
+        dataVolume: `${db.appName}-data`,
+        rollout: { image: IMAGE },
+        claimed: true,
+      });
+      expect(db.appName).toMatch(/-x1y2z3$/);
+      expect(db.neverDeployed).toBeUndefined();
+      expect(rows.get("ls1")!.labelsSwarm).toEqual({
+        [MARKER_LABEL]: workloadMarker(
+          { stack: stack.name, stage: stack.stage, logicalId: "Db" },
+          "created",
+          "ls1",
+        ),
+      });
+      const attr = JSON.stringify((yield* recorded(stack))!.attr);
+      expect(attr).not.toContain(PASSWORD);
+      expect(attr).not.toContain(AUTH.slice("basic:".length));
+
+      // A run with nothing changed writes nothing.
+      yield* stack.deploy(declare());
+      expect(writes()).toHaveLength(4);
+
+      yield* stack.destroy();
+      expect(writes().at(-1)).toBe("libsql.remove");
+      expect(rows.size).toBe(0);
+      expect(fake.services.size).toBe(0);
+      expect(fake.volumesAt(null).has(`${db.appName}-data`)).toBe(true);
+    }),
+  );
+
+  test.provider("finds the row again when the create's answer is lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("libsql.create", appliedThenLost);
+      const db = yield* stack.deploy(declare());
+      expect(writes().filter((write) => write === "libsql.create")).toHaveLength(1);
+      expect(db.libsqlId).toBe("ls1");
+      expect(rows.size).toBe(1);
+    }),
+  );
+
+  test.provider("runs sqld with namespaces when they are enabled", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare({ enableNamespaces: true }));
+      expect(containerSpec(db.appName).Args).toEqual(["-c", NAMESPACED]);
+      expect([...containerSpec(db.appName).Env].toSorted()).toEqual(ENV);
+      expect(db).toMatchObject({ enableNamespaces: true, rollout: { image: IMAGE } });
+      // A run with nothing changed writes nothing.
+      const before = writes().length;
+      yield* stack.deploy(declare({ enableNamespaces: true }));
+      expect(writes()).toHaveLength(before);
+    }),
+  );
+
+  test.provider("writes back the image and namespaces a dashboard update reset", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare({ enableNamespaces: true }));
+      Object.assign(rows.get(db.libsqlId)!, {
+        dockerImage: "ghcr.io/tursodatabase/libsql-server:v0.24.31",
+        enableNamespaces: false,
+      });
+      const before = writes().length;
+      const repaired = yield* stack.deploy(declare({ enableNamespaces: true }));
+      expect(writes().slice(before)).toEqual(["libsql.update", "libsql.deploy"]);
+      expect(fake.bodies("libsql.update").at(-1)).toMatchObject({
+        dockerImage: IMAGE,
+        enableNamespaces: true,
+      });
+      expect(repaired).toMatchObject({ image: IMAGE, enableNamespaces: true });
+      expect(containerSpec(db.appName).Args).toEqual(["-c", NAMESPACED]);
+    }),
+  );
+
+  test.provider("deploys namespaces back after a dashboard deploy ran without them", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare({ enableNamespaces: true }));
+      const row = rows.get(db.libsqlId)!;
+      row.enableNamespaces = false;
+      deployAs(row);
+      expect(containerSpec(db.appName).Args).toEqual(["-c", SQLD]);
+      const before = writes().length;
+      yield* stack.deploy(declare({ enableNamespaces: true }));
+      expect(writes().slice(before)).toEqual(["libsql.update", "libsql.deploy"]);
+      expect(containerSpec(db.appName).Args).toEqual(["-c", NAMESPACED]);
+    }),
+  );
+
+  const envDrifts: ReadonlyArray<readonly [string, (env: Array<string>) => Array<string>]> = [
+    ["missing", (env: Array<string>) => env.filter((line) => !line.startsWith("SQLD_HTTP_AUTH="))],
+    [
+      "another",
+      (env: Array<string>) =>
+        env.map((line) =>
+          line.startsWith("SQLD_HTTP_AUTH=")
+            ? `SQLD_HTTP_AUTH=basic:${Buffer.from("app:wrongpassword0000").toString("base64")}`
+            : line,
+        ),
+    ],
+    ["no node kind", (env: Array<string>) => env.filter((line) => line !== "SQLD_NODE=primary")],
+  ];
+  for (const [drift, change] of envDrifts) {
+    test.provider(`deploys again over a service with ${drift} auth env`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const db = yield* stack.deploy(declare());
+        const spec = containerSpec(db.appName);
+        spec.Env = change([...spec.Env]);
+        const before = writes().length;
+        const repaired = yield* stack.deploy(declare());
+        expect(writes().slice(before)).toEqual(["libsql.deploy"]);
+        expect([...containerSpec(db.appName).Env].toSorted()).toEqual(ENV);
+        expect(JSON.stringify(repaired)).not.toContain(PASSWORD);
+        expect(JSON.stringify(repaired)).not.toContain(AUTH.slice("basic:".length));
+      }),
+    );
+  }
+
+  test.provider("refuses a service whose sqld keeps its data elsewhere, sending nothing", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare());
+      containerSpec(db.appName).Args = ["-c", SQLD.replace("iku.db", "/tmp/iku.db")];
+      const before = writes().length;
+      const error = yield* Effect.flip(stack.deploy(declare({ name: "renamed" })));
+      expect(String(error)).toContain("DataOutsideVolume");
+      expect(writes()).toHaveLength(before);
+    }),
+  );
+
+  test.provider("never makes a deployed database again when its row is gone", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare());
+      // A dashboard delete takes the row and the service, and keeps the volume.
+      rows.delete(db.libsqlId);
+      fake.services.delete(db.appName);
+      const before = writes().length;
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(String(error)).toContain("LibSQLRowLost");
+      const repaired: any = yield* Effect.flip(repair(stack));
+      expect(repaired.cause).toMatchObject({
+        _tag: "Dokploy.LibSQLRowLost",
+        databaseId: db.libsqlId,
+        dataVolume: `${db.appName}-data`,
+      });
+      expect(writes()).toHaveLength(before);
+      expect(fake.volumesAt(null).has(`${db.appName}-data`)).toBe(true);
+    }),
+  );
+
+  test.provider("refuses to change the password or user, sending nothing", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const before = writes().length;
+      const password = yield* Effect.flip(
+        stack.deploy(declare({ password: Redacted.make("anotherpassword0123") })),
+      );
+      expect(String(password)).toContain("LibSQLChangeUnsupported");
+      expect(String(password)).not.toContain("anotherpassword0123");
+      const user = yield* Effect.flip(stack.deploy(declare({ databaseUser: "other" })));
+      expect(String(user)).toContain("LibSQLChangeUnsupported");
+      expect(writes()).toHaveLength(before);
+    }),
+  );
+
+  test.provider("leaves a database another stack labelled", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare());
+      rows.get(db.libsqlId)!.labelsSwarm = {
+        [MARKER_LABEL]: workloadMarker(
+          { stack: "other", stage: "prod", logicalId: "Db" },
+          "created",
+          db.libsqlId,
+        ),
+      };
+      const before = writes().length;
+      const error = yield* Effect.flip(stack.deploy(declare({ name: "renamed" })));
+      expect(String(error)).toMatch(/OwnedElsewhere|OwnershipChanged/);
+      const destroyed = yield* Effect.flip(stack.destroy());
+      expect(String(destroyed)).toContain("OwnershipChanged");
+      expect(writes()).toHaveLength(before);
+      expect(rows.has(db.libsqlId)).toBe(true);
+    }),
+  );
+
+  test.provider("refuses to make a deployed database's service again without its volume", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare());
+      fake.services.delete(db.appName);
+      fake.volumesAt(null).delete(`${db.appName}-data`);
+      const before = writes().length;
+      const error = yield* Effect.flip(stack.deploy(declare({ name: "renamed" })));
+      expect(String(error)).toContain("VolumeMissing");
+      expect(writes()).toHaveLength(before);
+    }),
+  );
+});

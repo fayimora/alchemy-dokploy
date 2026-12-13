@@ -1,6 +1,6 @@
 import type { DokployOpContext } from "@distilled.cloud/dokploy";
 import { Clock, Data, Duration, Effect, Option, Redacted, Semaphore } from "effect";
-import { DatabaseDeployStepFailed, type Engine } from "../api/database.ts";
+import { DatabaseDeployStepFailed, type DatabaseKind } from "../api/database.ts";
 import * as DockerApi from "../api/docker.ts";
 import {
   ServiceUnverifiable,
@@ -68,7 +68,7 @@ const FAILURE_TAILS: Record<DatabaseFailureReason, (failures: number) => string>
  * is carried.
  */
 export class DatabaseDeployFailed extends Data.TaggedError("Dokploy.DatabaseDeployFailed")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly reason: DatabaseFailureReason;
   /** Tasks of the new spec that failed, for `crash-loop`. */
@@ -95,7 +95,7 @@ const AMBIGUOUS_TAILS: Record<DatabaseAmbiguousCause, string> = {
 
 /** What runs cannot be told to be this deploy's result. */
 export class DatabaseDeployAmbiguous extends Data.TaggedError("Dokploy.DatabaseDeployAmbiguous")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly cause: DatabaseAmbiguousCause;
 }> {
@@ -114,7 +114,7 @@ const PHASE_TAILS: Record<DatabaseDeployPhase, string> = {
 
 /** The deadline, counted from just before the send, passed. */
 export class DatabaseDeployTimedOut extends Data.TaggedError("Dokploy.DatabaseDeployTimedOut")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly phase: DatabaseDeployPhase;
   readonly waited: Duration.Duration;
@@ -138,7 +138,7 @@ const UNSUPPORTED_TAILS: Record<UnsupportedServiceReason, string> = {
 export class DatabaseServiceUnsupported extends Data.TaggedError(
   "Dokploy.DatabaseServiceUnsupported",
 )<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly reason: UnsupportedServiceReason;
 }> {
@@ -169,6 +169,13 @@ export const placedDatabaseReads = (
   taskSpec: (taskId) => DockerApi.taskSpec(taskId, placement),
 });
 
+/**
+ * The workload a database's Docker errors name. LibSQL has no workload
+ * kind of its own there, so its errors name none.
+ */
+export const workloadOf = (engine: DatabaseKind): { readonly workload?: DockerApi.Workload } =>
+  engine === "libsql" ? {} : { workload: engine };
+
 /** {@link DatabaseReads} through the API layer, for a database on the Dokploy host. */
 export const databaseReads = placedDatabaseReads(DockerApi.LOCAL);
 
@@ -182,7 +189,7 @@ const locks = new Map<string, Semaphore.Semaphore>();
  * check reports them. The lock is not reentrant.
  */
 export const withDatabaseLock =
-  (origin: string, engine: Engine, databaseId: string) =>
+  (origin: string, engine: DatabaseKind, databaseId: string) =>
   <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.suspend(() => {
       const key = JSON.stringify([origin, engine, databaseId]);
@@ -227,7 +234,7 @@ export interface DatabaseRolloutInput<
   E4 = never,
   R4 = never,
 > {
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly appName: string;
   /** The service id recorded after an earlier rollout; checked before it is used. */
@@ -289,7 +296,7 @@ export interface DatabaseBaseline {
 
 /** The fixed inputs of {@link judgeDatabase}. */
 export interface DatabasePolicy {
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly outcome: SendOutcome;
   readonly baseline: DatabaseBaseline;
@@ -520,7 +527,7 @@ type Classified<E> =
 
 /** How a failed send ended. Typed API errors are Dokploy's refusals; an unrecognized 500 fails. */
 const classify = <E extends { readonly _tag: string }>(
-  engine: Engine,
+  engine: DatabaseKind,
   databaseId: string,
   error: E,
 ): Classified<E> => {
@@ -587,7 +594,7 @@ export const databaseRollout = <
     const query = (serviceId: string | undefined, neverDeployed: boolean): ServiceQuery => ({
       applicationId: databaseId,
       appName,
-      workload: engine,
+      ...workloadOf(engine),
       serviceId,
       neverDeployed,
     });
@@ -598,7 +605,7 @@ export const databaseRollout = <
         appName,
         reason: resolved.reason,
         withheld: "deploy",
-        workload: engine,
+        ...workloadOf(engine),
       });
     }
     const service = resolved._tag === "Found" ? resolved.service : undefined;
