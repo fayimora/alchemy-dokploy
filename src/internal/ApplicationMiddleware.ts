@@ -1,8 +1,13 @@
 import { cached } from "alchemy/Artifacts";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import { State } from "alchemy/State";
 import { Data, Effect, Semaphore } from "effect";
+import * as ApplicationApi from "../api/application.ts";
 import * as MiddlewareApi from "../api/applicationMiddleware.ts";
 import { outcomeUnknown } from "./DeployQueue.ts";
-import { createIntent, recordCreateIntent } from "./StateRow.ts";
+import { withApplicationRoutes } from "./RouteLock.ts";
+import { createIntent, recordCreateIntent, stateRow } from "./StateRow.ts";
 import { Target, type TargetStamp } from "./Target.ts";
 
 // Shared by `Dokploy.Redirect` and `Dokploy.BasicAuth`: both are rows of an
@@ -126,6 +131,24 @@ export class MiddlewareAttemptUnreadable extends Data.TaggedError(
 }
 
 /**
+ * The application runs on a remote server. Dokploy v0.31.4 writes a
+ * redirect's middleware there after it answers a create, and no read shows
+ * the middlewares file of a remote server to an API key, so the provider
+ * cannot prove a write there took effect. Nothing was sent.
+ */
+export class MiddlewareRemoteUnsupported extends Data.TaggedError(
+  "Dokploy.MiddlewareRemoteUnsupported",
+)<{
+  readonly object: MiddlewareObject;
+  readonly applicationId: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Application ${this.applicationId} runs on remote server ${this.serverId}, where Dokploy writes Traefik middlewares over SSH without reporting a failure, so a ${this.object} there could not be checked. Nothing was sent. Manage it in the dashboard, or declare it on an application on the Dokploy host.`;
+  }
+}
+
+/**
  * State could not record a step of a create before the write that needs
  * it, as in drift repair, whose row is not in flight. Without the record, a
  * create whose answer is lost, or a row set to the declared values before
@@ -190,24 +213,48 @@ export interface MiddlewareKind<Row extends { readonly applicationId: string }> 
 const locks = new Map<string, Semaphore.Semaphore>();
 
 /**
- * Run `self` holding the in-process lock for middleware writes on one
- * Dokploy instance. Dokploy reads, changes and writes back one shared
- * middlewares file for every redirect and BasicAuth write, so two writes
- * at once could each drop the other's change; and the duplicate checks
- * before a create, a rename or a delete hold only while no other write
- * runs. Deploys in other processes are not locked out.
+ * Run `self` holding the in-process locks for a middleware write on
+ * `applicationId` of one Dokploy instance: first its application's
+ * routes, which domain writes take too ({@link withApplicationRoutes}),
+ * then the instance's middlewares. Dokploy reads, changes and writes back
+ * one shared middlewares file for every redirect and BasicAuth write, so
+ * two writes at once could each drop the other's change; and the duplicate
+ * checks before a create, a rename or a delete hold only while no other
+ * write runs. Deploys in other processes are not locked out.
  */
 export const withMiddlewareLock =
-  (origin: string) =>
+  (origin: string, applicationId: string) =>
   <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    Effect.suspend(() => {
-      let lock = locks.get(origin);
-      if (lock === undefined) {
-        lock = Semaphore.makeUnsafe(1);
-        locks.set(origin, lock);
-      }
-      return lock.withPermits(1)(self);
-    });
+    withApplicationRoutes(
+      origin,
+      applicationId,
+    )(
+      Effect.suspend(() => {
+        let lock = locks.get(origin);
+        if (lock === undefined) {
+          lock = Semaphore.makeUnsafe(1);
+          locks.set(origin, lock);
+        }
+        return lock.withPermits(1)(self);
+      }),
+    );
+
+/**
+ * The application, when it runs on the Dokploy host; otherwise
+ * {@link MiddlewareRemoteUnsupported}. Checked before every write.
+ */
+export const localApplication = (object: MiddlewareObject, applicationId: string) =>
+  Effect.flatMap(ApplicationApi.serverOf(applicationId), (application) =>
+    application.serverId === null
+      ? Effect.succeed(application)
+      : Effect.fail(
+          new MiddlewareRemoteUnsupported({
+            object,
+            applicationId,
+            serverId: application.serverId,
+          }),
+        ),
+  );
 
 /**
  * Whether a failed create may still have made its row: the answer was
@@ -305,13 +352,63 @@ const markedRow = <Row extends { readonly applicationId: string }>(
     : Effect.succeed(found[0]);
 };
 
+// The engine admits a `creating` row without attributes by writing the
+// row anew before its reconcile, which drops the create intent beside its
+// attributes. The plan's read of that row runs first, in the same process,
+// so each intent read or recorded is also kept here, by state store, and
+// written back when the admitted row no longer holds it.
+const carried = new WeakMap<object, Map<string, object>>();
+
+const carriedIntents = Effect.fn(function* (resourceType: string, fqn: string, instanceId: string) {
+  const store = yield* State;
+  let intents = carried.get(store);
+  if (intents === undefined) {
+    intents = new Map();
+    carried.set(store, intents);
+  }
+  const key = JSON.stringify([(yield* Stack).name, yield* Stage, resourceType, fqn, instanceId]);
+  return {
+    get: () => intents.get(key),
+    set: (intent: object) => void intents.set(key, intent),
+  };
+});
+
 /** Record `intent` as the attempt of the generation `instanceId` of the resource at `fqn`. */
-const record = <Row extends { readonly applicationId: string }>(
+const record = Effect.fn(function* <Row extends { readonly applicationId: string }>(
   kind: MiddlewareKind<Row>,
   fqn: string,
   instanceId: string,
   intent: CreateIntent,
-) => recordCreateIntent(fqn, kind.resourceType, instanceId, intent);
+) {
+  const written = yield* recordCreateIntent(fqn, kind.resourceType, instanceId, intent);
+  if (written) (yield* carriedIntents(kind.resourceType, fqn, instanceId)).set(intent);
+  return written;
+});
+
+/**
+ * The intent state records for the generation, or the one this process
+ * last saw for it when the engine's admission dropped it: the row is that
+ * generation's, still creating, with no attributes and no intent. Written
+ * back to state before it is used.
+ */
+const storedIntent = Effect.fn(function* (resourceType: string, fqn: string, instanceId: string) {
+  const intents = yield* carriedIntents(resourceType, fqn, instanceId);
+  const recorded = yield* createIntent(fqn, resourceType, instanceId);
+  if (recorded !== undefined) {
+    intents.set(recorded);
+    return recorded;
+  }
+  const kept = intents.get();
+  if (kept === undefined) return undefined;
+  const row = yield* stateRow(fqn, resourceType);
+  const admitted =
+    row !== undefined &&
+    row.instanceId === instanceId &&
+    (row.status === "creating" || row.status === "replacing") &&
+    row.attr === undefined;
+  if (!admitted) return undefined;
+  return (yield* recordCreateIntent(fqn, resourceType, instanceId, kept)) ? kept : undefined;
+});
 
 /** What {@link recoverAttempt} found for the attempt state records. */
 export interface Attempt<Row> {
@@ -339,7 +436,7 @@ export const recoverAttempt = Effect.fn(function* <
   instanceId: string,
   find: (id: string, applicationId: string) => Effect.Effect<Row | undefined, E, R>,
 ) {
-  const recorded = yield* createIntent(fqn, kind.resourceType, instanceId);
+  const recorded = yield* storedIntent(kind.resourceType, fqn, instanceId);
   if (recorded === undefined) return undefined;
   const intent = yield* readIntent(kind.object, fqn, recorded);
   yield* (yield* Target).bind(intent.target);
@@ -371,6 +468,40 @@ export const recordProof = Effect.fn(function* <Row extends { readonly applicati
       step: "proof",
     });
   }
+});
+
+/**
+ * Record the id of the row `id` when the plan recovered it, by its
+ * marker, from an attempt of this generation and the engine hands it to
+ * reconcile as `output`: the plan keeps what it read in memory only, so
+ * without this the row would be changed before state records it. Nothing
+ * to do for an attempt with its id recorded, or for a generation that
+ * records none. A marked row other than `id` fails with
+ * {@link MiddlewareRowMismatch}.
+ */
+export const proveRecovered = Effect.fn(function* <
+  Row extends { readonly applicationId: string },
+  E,
+  R,
+>(
+  kind: MiddlewareKind<Row>,
+  fqn: string,
+  instanceId: string,
+  id: string,
+  find: (id: string, applicationId: string) => Effect.Effect<Row | undefined, E, R>,
+) {
+  const attempt = yield* recoverAttempt(kind, fqn, instanceId, find);
+  if (attempt?.row === undefined || attempt.intent.id !== undefined) return;
+  if (kind.idOf(attempt.row) !== id) {
+    return yield* new MiddlewareRowMismatch({
+      object: kind.object,
+      id,
+      applicationId: attempt.intent.applicationId,
+      foundId: kind.idOf(attempt.row),
+      foundApplicationId: attempt.row.applicationId,
+    });
+  }
+  yield* recordProof(kind, fqn, instanceId, attempt);
 });
 
 /**

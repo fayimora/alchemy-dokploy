@@ -3,7 +3,7 @@ import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
-import { Data, Effect, Semaphore } from "effect";
+import { Data, Effect } from "effect";
 import * as ApplicationApi from "./api/application.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as DomainApi from "./api/domain.ts";
@@ -14,6 +14,7 @@ import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { keyedRouters, routerNames, routersIn, routes, ruleHost } from "./internal/RouteFile.ts";
+import { withApplicationRoutes } from "./internal/RouteLock.ts";
 import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
 import {
   checkpointAttributes,
@@ -609,27 +610,6 @@ const conflictWith = (
     host: desired.host,
     path: desired.path,
   });
-
-const routeLocks = new Map<string, Semaphore.Semaphore>();
-
-/**
- * Run `self` holding the in-process lock for the routes of one
- * application, so that two domains of it never both pass the conflict
- * check before either is written. Deploys in other processes are not
- * locked out.
- */
-const withRouteLock =
-  (origin: string, applicationId: string) =>
-  <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    Effect.suspend(() => {
-      const key = JSON.stringify([origin, applicationId]);
-      let lock = routeLocks.get(key);
-      if (lock === undefined) {
-        lock = Semaphore.makeUnsafe(1);
-        routeLocks.set(key, lock);
-      }
-      return lock.withPermits(1)(self);
-    });
 
 /** Whether a failed request is Dokploy refusing the API key the permission. */
 const refused = (error: { readonly _tag: string }): error is RequestFailed =>
@@ -1272,7 +1252,7 @@ export const DomainProvider = () =>
           ? {}
           : { certificateRevision: news.certificateRevision };
 
-      return yield* withRouteLock(
+      return yield* withApplicationRoutes(
         stamp.origin,
         applicationId,
       )(
@@ -1441,7 +1421,7 @@ export const DomainProvider = () =>
         return;
       }
       yield* target.assertDeletable;
-      return yield* withRouteLock(
+      return yield* withApplicationRoutes(
         output.target.origin,
         output.applicationId,
       )(deleteDomain(fqn, instanceId, output));

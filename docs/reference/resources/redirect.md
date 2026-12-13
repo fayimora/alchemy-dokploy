@@ -40,12 +40,16 @@ A redirect has no place for an ownership marker, so ownership is the id in state
 - If an open attempt was on another application than the declared one, the deploy fails with `MiddlewareAttemptOpen` and sends nothing. Set `applicationId` back and deploy, or destroy the resource, which looks for the redirect once more. An attempt Dokploy refused does not block.
 - If the declared regex is taken between the marked create and the change, the deploy fails with `RedirectConflict`. State keeps the id of the marked redirect, and the next deploy sets it, or a destroy deletes it.
 - Before a create, and before a change of `regex`, the provider fails with `RedirectConflict` when another redirect of the application has the same regex. The error has `managedBy` when another resource in the stack records that redirect. Without it, the redirect is not claimed: it may be someone else's.
-- Redirect and BasicAuth writes on one Dokploy instance take turns in one process. Dokploy rewrites one shared middlewares file for each of them.
+- If the plan finds the marked redirect of an earlier attempt, the deploy records its id in state before it sets the declared props. A change whose answer is lost is then found again by the id.
+- When an earlier create's answer was lost and its redirect has not appeared, the engine rewrites the state row before the deploy's create runs, which drops the recorded attempt. The provider keeps the attempt it read during the plan in memory and writes it back before anything else, so the retry still sends the same marker and still refuses another application.
+- Writes on one application, including its domains, take turns in one process, and Redirect and BasicAuth writes on one Dokploy instance take turns in one process. Dokploy rewrites the application's route file and one shared middlewares file for each of them.
 
 ### Limits
 
 - A lost create whose redirect lands only after the resource was destroyed, or after a refused attempt was given up, is left with its marker regex. It matches nothing; delete it in the dashboard.
 - Deploys in other processes are not locked out. The duplicate checks are made just before each write, not as one step with it.
+- The attempt kept in memory survives only within one process, from the plan to the create. If the process stops between the engine's rewrite and the provider's write-back, the attempt is lost, and a late redirect with its marker regex is left. It matches nothing; delete it in the dashboard.
+- On the Dokploy host, the provider checks the rows, not Traefik's middlewares file.
 
 ## Drift
 
@@ -62,7 +66,7 @@ The application extras probe checked redirects on Dokploy v0.31.4 with HTTPS off
 - On a domain with `https: true`, requests land on the HTTPS router, so the URL the regex sees starts with `https://`. A regex that starts with `^http://` matches only plain HTTP requests. Use `^https?://` to match both.
 - On such a domain, the HTTP router also gets the middleware when the redirect is written, next to its redirect to HTTPS. A domain written afterwards keeps only the redirect to HTTPS on its HTTP router.
 - Preview domains never get redirects.
-- On a remote server, Dokploy writes the middleware over SSH and does not report a failed write. The provider does not check the Traefik files there.
+- On a remote server, Dokploy writes a new redirect's middleware over SSH after it answers the create, without waiting, so the change that sets the declared regex can land first and be overwritten with the marker. No API read shows a remote server's middlewares file to check it. So on an application on a remote server, every create and change fails with `MiddlewareRemoteUnsupported` before anything is sent, even when the redirect already holds the declared props. Destroy still deletes such a redirect: Dokploy waits for that write.
 
 ## Renames and type changes
 

@@ -3,18 +3,29 @@ import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Data, Effect, Redacted } from "effect";
+import * as ApplicationApi from "./api/application.ts";
 import * as SecurityApi from "./api/security.ts";
 import {
   attemptToken,
   confirmedPresent,
   createMarked,
+  createOutcomeOpen,
+  localApplication,
   ownedRow,
+  proveRecovered,
   recordProof,
   recoverAttempt,
   rowsOfApplication,
   withMiddlewareLock,
   type MiddlewareKind,
 } from "./internal/ApplicationMiddleware.ts";
+import {
+  guarded,
+  guardUsername,
+  linesOf,
+  readProtection,
+  type Unverifiable,
+} from "./internal/BasicAuthGuard.ts";
 import { recordedElsewhere } from "./internal/Claim.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
@@ -42,9 +53,10 @@ export interface BasicAuthProps {
    */
   username: string;
   /**
-   * The password. Changing it rotates the credentials in place. Dokploy
-   * stores it in plain text and returns it on reads; Traefik gets a bcrypt
-   * hash of it. A plain string makes the declaration die with
+   * The password, at most 72 bytes in UTF-8. Changing it rotates the
+   * credentials in place. Dokploy stores it in plain text and returns it on
+   * reads; Traefik gets a bcrypt hash of it, which ignores bytes after the
+   * 72nd. A plain string makes the declaration die with
    * {@link InvalidBasicAuthProps} before the plan can print it.
    */
   password: Redacted.Redacted<string>;
@@ -205,6 +217,72 @@ export class BasicAuthUpdateUnconfirmed extends Data.TaggedError(
   }
 }
 
+/**
+ * The Traefik files of the Dokploy host could not be read, so a change of
+ * BasicAuth there could not be checked: Dokploy refused the API key, which
+ * needs the admin role to read the middlewares file, or answered something
+ * that is not a file, as Dokploy Cloud does. Refused before a write
+ * (`written` false), nothing was sent.
+ */
+export class BasicAuthUnverifiable extends Data.TaggedError("Dokploy.BasicAuthUnverifiable")<{
+  readonly applicationId: string;
+  readonly reason: Unverifiable;
+  readonly written: boolean;
+}> {
+  override get message() {
+    const why =
+      this.reason === "refused"
+        ? "Dokploy refused the API key settings.readMiddlewareTraefikConfig or application.readTraefikConfig: use an admin API key"
+        : "Dokploy did not answer them as files, as on Dokploy Cloud, where the provider cannot manage BasicAuth";
+    const done = this.written
+      ? "A write went out before the read, so its effect is unchecked; run again once the files can be read."
+      : "Nothing was sent.";
+    return `The provider checks every BasicAuth change of application ${this.applicationId} in the Traefik files of the Dokploy host, and could not read them: ${why}. ${done}`;
+  }
+}
+
+/**
+ * After a write, the Traefik files of the Dokploy host do not show the
+ * user the write was for in the application's `auth-<appName>` middleware,
+ * or that middleware on every router of the application. `guard`: the
+ * guard user added before a change that would remove the last user; the
+ * entry was not changed. `update`: the declared user, after the change.
+ * A guard user stays until the declared one shows, so the application
+ * keeps asking for credentials.
+ */
+export class BasicAuthProtectionUnconfirmed extends Data.TaggedError(
+  "Dokploy.BasicAuthProtectionUnconfirmed",
+)<{
+  readonly applicationId: string;
+  readonly securityId: string;
+  readonly step: "guard" | "update";
+}> {
+  override get message() {
+    const what =
+      this.step === "guard"
+        ? "the guard user added so that the change could not leave the application without BasicAuth does not show, so the entry was not changed"
+        : "the declared user of the entry does not show after the change; any guard user stays, so the application keeps asking for credentials";
+    return `In the Traefik files of the Dokploy host, for BasicAuth entry ${this.securityId} of application ${this.applicationId}, ${what}. Deploy again: the next deploy checks the files and writes the change again.`;
+  }
+}
+
+/**
+ * Traefik's middlewares file still holds a user of the application with a
+ * name whose entry was deleted: Dokploy deletes the row before it rewrites
+ * the file, and can fail in between. A missing row is never taken for a
+ * removed user.
+ */
+export class BasicAuthRevocationUnconfirmed extends Data.TaggedError(
+  "Dokploy.BasicAuthRevocationUnconfirmed",
+)<{
+  readonly applicationId: string;
+  readonly username: string;
+}> {
+  override get message() {
+    return `The Traefik middleware of application ${this.applicationId} still lets a user named ${this.username} in, and Dokploy has no entry left for it. In the dashboard, add a BasicAuth user with that name to the application and delete it again, which removes every line with the name, then run again.`;
+  }
+}
+
 /** The state at this logical id records another resource type. Nothing was changed. */
 export class BasicAuthTypeChanged extends Data.TaggedError("Dokploy.BasicAuthTypeChanged")<{
   readonly fqn: string;
@@ -232,6 +310,9 @@ export class BasicAuthRenameUnsupported extends Data.TaggedError(
 }
 
 const PASSWORD_REASON = "must be a Redacted string, for example Redacted.make(value).";
+
+/** The bytes of a password bcrypt reads. */
+const MAX_PASSWORD_BYTES = 72;
 
 /**
  * {@link InvalidBasicAuthProps} when the password is known and not
@@ -277,6 +358,16 @@ export const desiredCredentials = (
   if (typeof text !== "string" || text === "") {
     return Effect.fail(
       new InvalidBasicAuthProps({ field: "password", reason: "must be a non-empty string." }),
+    );
+  }
+  // Dokploy hashes it with bcrypt, which ignores every byte after the 72nd,
+  // so a rotation that changed only those would leave the old one working.
+  if (Buffer.byteLength(text, "utf8") > MAX_PASSWORD_BYTES) {
+    return Effect.fail(
+      new InvalidBasicAuthProps({
+        field: "password",
+        reason: `must be at most ${MAX_PASSWORD_BYTES} bytes in UTF-8: bcrypt ignores the rest.`,
+      }),
     );
   }
   return Effect.succeed({ username, password });
@@ -382,11 +473,113 @@ const refuseCollision = Effect.fn(function* (
   });
 });
 
+/** {@link Protection} of the application, or {@link BasicAuthUnverifiable}. */
+const protectionOf = (application: ApplicationApi.ApplicationServer, written: boolean) =>
+  Effect.flatMap(readProtection(application), (protection) =>
+    typeof protection === "string"
+      ? Effect.fail(
+          new BasicAuthUnverifiable({
+            applicationId: application.applicationId,
+            reason: protection,
+            written,
+          }),
+        )
+      : Effect.succeed(protection),
+  );
+
+/**
+ * The application, when it runs on the Dokploy host and the provider can
+ * read the Traefik files there, which every change is checked in; checked
+ * before any write.
+ */
+const checkedApplication = (applicationId: string) =>
+  Effect.tap(localApplication("BasicAuth entry", applicationId), (application) =>
+    protectionOf(application, false),
+  );
+
+/** The entries of the application named `username`. */
+const entriesNamed = (applicationId: string, username: string) =>
+  Effect.map(rowsOfApplication(kind, applicationId), (rows) =>
+    rows.filter((row) => row.username === username),
+  );
+
+const removeEntry = (securityId: string) =>
+  SecurityApi.remove(securityId).pipe(
+    Effect.catchTag("Dokploy.SecurityNotFound", () => Effect.void),
+  );
+
+/**
+ * Set the entry `live` to `desired`, unless it holds them and the
+ * declared user guards the application, and check the change in the
+ * Traefik files of the Dokploy host. A change that would remove the
+ * application's last user line goes behind a guard user first, and the
+ * guard goes only once the declared user shows; any failure in between
+ * keeps it, and the next deploy finishes.
+ */
+const applyCredentials = Effect.fn(function* (input: {
+  readonly fqn: string;
+  readonly stamp: TargetStamp;
+  readonly guard: string;
+  readonly application: ApplicationApi.ApplicationServer;
+  readonly live: SecurityApi.SecurityRow;
+  readonly desired: SecurityApi.Credentials;
+}) {
+  const { fqn, stamp, guard, application, desired } = input;
+  const { applicationId } = application;
+  const { securityId } = input.live;
+  const unconfirmed = (step: "guard" | "update") =>
+    new BasicAuthProtectionUnconfirmed({ applicationId, securityId, step });
+  let live = input.live;
+  let protection = yield* protectionOf(application, false);
+  if (!sameCredentials(live, desired) || !guarded(protection, desired.username)) {
+    const rows = yield* rowsOfApplication(kind, applicationId);
+    yield* refuseCollision(fqn, stamp, applicationId, rows, desired.username, live);
+    yield* (yield* Target).assertWritable;
+    if (protection.users.every((user) => user === live.username)) {
+      // A guard entry whose user is not in the middleware guards nothing,
+      // and holds the name a new guard needs.
+      for (const row of rows.filter((row) => row.username === guard)) {
+        yield* removeEntry(row.securityId);
+      }
+      yield* SecurityApi.create({
+        applicationId,
+        username: guard,
+        password: attemptPassword(),
+      }).pipe(Effect.catchIf(createOutcomeOpen, () => Effect.void));
+      protection = yield* protectionOf(application, true);
+      if (!guarded(protection, guard)) return yield* unconfirmed("guard");
+    }
+    yield* SecurityApi.update({ securityId, ...desired });
+    // The answer is empty, so only a read shows the change.
+    const after = yield* findEntry(securityId, applicationId);
+    if (after === undefined) {
+      return yield* new BasicAuthGone({ securityId, destroyUnfinished: false });
+    }
+    if (!sameCredentials(after, desired)) {
+      return yield* new BasicAuthUpdateUnconfirmed({ securityId });
+    }
+    live = after;
+    protection = yield* protectionOf(application, true);
+    if (!guarded(protection, desired.username)) return yield* unconfirmed("update");
+  }
+  // The guard goes once the declared user guards the application.
+  const guards = yield* entriesNamed(applicationId, guard);
+  if (guards.length === 0 && linesOf(protection, guard) === 0) return live;
+  if (guards.length > 0) yield* (yield* Target).assertWritable;
+  for (const row of guards) yield* removeEntry(row.securityId);
+  protection = yield* protectionOf(application, true);
+  if (linesOf(protection, guard) > 0) {
+    return yield* new BasicAuthRevocationUnconfirmed({ applicationId, username: guard });
+  }
+  if (!guarded(protection, desired.username)) return yield* unconfirmed("update");
+  return live;
+});
+
 export const BasicAuthProvider = () =>
   Provider.succeed(BasicAuth, {
     stables: ["securityId", "applicationId"],
 
-    diff: Effect.fn(function* ({ fqn, news, output }) {
+    diff: Effect.fn(function* ({ fqn, instanceId, news, output }) {
       yield* refuseRename(fqn, (formerFqns) => new BasicAuthRenameUnsupported({ fqn, formerFqns }));
       yield* refuseTypeChange(fqn, TYPE, BasicAuthTypeChanged);
       // The plan checks no prop of a new resource, and would print this one.
@@ -397,6 +590,12 @@ export const BasicAuthProvider = () =>
       const known = isResolved(applicationId);
       if (known && applicationId !== output.applicationId) return { action: "replace" as const };
       if (!(yield* entryPresent(output))) return { action: "replace" as const };
+      // A guard an interrupted change left is removed by an update.
+      const guards = yield* entriesNamed(
+        output.applicationId,
+        guardUsername(output.target, fqn, instanceId),
+      );
+      if (guards.length > 0) return { action: "update" as const };
       if (!known || !isResolved(news)) return { action: "update" as const };
       const desired = yield* desiredCredentials(news);
       if (desired.username !== output.username) return { action: "update" as const };
@@ -444,10 +643,16 @@ export const BasicAuthProvider = () =>
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
 
-      return yield* withMiddlewareLock(stamp.origin)(
+      return yield* withMiddlewareLock(
+        stamp.origin,
+        applicationId,
+      )(
         Effect.gen(function* () {
+          const checked = yield* Effect.cached(checkedApplication(applicationId));
           let current = output;
-          if (current === undefined) {
+          if (current !== undefined) {
+            yield* proveRecovered(kind, fqn, instanceId, current.securityId, findEntry);
+          } else {
             const attempt = yield* recoverAttempt(kind, fqn, instanceId, findEntry);
             if (attempt?.row !== undefined) {
               yield* recordProof(kind, fqn, instanceId, attempt);
@@ -456,6 +661,7 @@ export const BasicAuthProvider = () =>
               const token = yield* attemptToken(kind, attempt, applicationId);
               const rows = yield* rowsOfApplication(kind, applicationId);
               yield* refuseCollision(fqn, stamp, applicationId, rows, desired.username);
+              yield* checked;
               yield* target.assertWritable;
               // The entry is made under the marker, with a password no one
               // knows, and renamed below once its id is recorded.
@@ -491,50 +697,67 @@ export const BasicAuthProvider = () =>
               destroyUnfinished: (yield* resumedDestroy(fqn, TYPE, instanceId)) !== undefined,
             });
           }
-          if (sameCredentials(live, desired)) return toAttributes(live, stamp);
-          const rows = yield* rowsOfApplication(kind, applicationId);
-          yield* refuseCollision(fqn, stamp, applicationId, rows, desired.username, live);
-          yield* target.assertWritable;
-          yield* SecurityApi.update({ securityId, ...desired });
-          // The answer is empty, so only a read shows the change.
-          const after = yield* findEntry(securityId, applicationId);
-          if (after === undefined) {
-            return yield* new BasicAuthGone({ securityId, destroyUnfinished: false });
-          }
-          if (!sameCredentials(after, desired)) {
-            return yield* new BasicAuthUpdateUnconfirmed({ securityId });
-          }
+          const after = yield* applyCredentials({
+            fqn,
+            stamp,
+            guard: guardUsername(stamp, fqn, instanceId),
+            application: yield* checked,
+            live,
+            desired,
+          });
           return toAttributes(after, stamp);
         }),
       );
     }),
 
-    delete: Effect.fn(function* ({ fqn, output }) {
+    delete: Effect.fn(function* ({ fqn, instanceId, output }) {
       yield* refuseTypeChange(fqn, TYPE, BasicAuthTypeChanged);
       const target = yield* Target;
       yield* target.bind(output.target);
-      yield* withMiddlewareLock(output.target.origin)(
+      yield* withMiddlewareLock(
+        output.target.origin,
+        output.applicationId,
+      )(
         Effect.gen(function* () {
           // Dokploy looks the entry up on the whole instance, so "not found"
-          // means it is gone, as when its application was deleted first.
+          // means the row is gone, as when its application was deleted
+          // first, which takes its route file with it. A row gone while
+          // its application stays is not taken for a removed user: Dokploy
+          // deletes the row before it rewrites the middleware.
           const live = yield* findEntry(output.securityId, output.applicationId);
-          if (live === undefined) return;
-          const rows = yield* rowsOfApplication(kind, live.applicationId);
-          const sharing = rows.filter(
-            (row) => row.securityId !== live.securityId && row.username === live.username,
+          const present = yield* ApplicationApi.serverOf(output.applicationId).pipe(
+            Effect.as(true),
+            Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
           );
-          if (sharing.length > 0) {
-            return yield* new BasicAuthUsernameShared({
-              securityId: live.securityId,
-              applicationId: live.applicationId,
-              username: live.username,
-              others: sharing.map((row) => row.securityId),
-            });
+          if (live === undefined && !present) return;
+          const application = yield* checkedApplication(output.applicationId);
+          const { applicationId } = application;
+          if (live !== undefined) {
+            const sharing = yield* entriesNamed(applicationId, live.username);
+            const others = sharing.filter((row) => row.securityId !== live.securityId);
+            if (others.length > 0) {
+              return yield* new BasicAuthUsernameShared({
+                securityId: live.securityId,
+                applicationId,
+                username: live.username,
+                others: others.map((row) => row.securityId),
+              });
+            }
+            yield* target.assertDeletable;
+            yield* removeEntry(output.securityId);
           }
-          yield* target.assertDeletable;
-          yield* SecurityApi.remove(output.securityId).pipe(
-            Effect.catchTag("Dokploy.SecurityNotFound", () => Effect.void),
-          );
+          const guard = guardUsername(output.target, fqn, instanceId);
+          const guards = yield* entriesNamed(applicationId, guard);
+          if (guards.length > 0) yield* target.assertDeletable;
+          for (const row of guards) yield* removeEntry(row.securityId);
+          const rows = yield* rowsOfApplication(kind, applicationId);
+          const protection = yield* protectionOf(application, true);
+          for (const username of [live?.username ?? output.username, guard]) {
+            const kept = rows.filter((row) => row.username === username).length;
+            if (linesOf(protection, username) > kept) {
+              return yield* new BasicAuthRevocationUnconfirmed({ applicationId, username });
+            }
+          }
         }),
       );
     }),

@@ -8,7 +8,9 @@ import {
   attemptToken,
   confirmedPresent,
   createMarked,
+  localApplication,
   ownedRow,
+  proveRecovered,
   recordProof,
   recoverAttempt,
   rowsOfApplication,
@@ -351,10 +353,19 @@ export const RedirectProvider = () =>
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
 
-      return yield* withMiddlewareLock(stamp.origin)(
+      return yield* withMiddlewareLock(
+        stamp.origin,
+        applicationId,
+      )(
         Effect.gen(function* () {
+          // Checked before any write, and before a redirect is reported
+          // done: on a remote server Dokploy writes the middleware of a
+          // create after it answers, so neither could be proven.
+          const local = yield* Effect.cached(localApplication("redirect", applicationId));
           let current = output;
-          if (current === undefined) {
+          if (current !== undefined) {
+            yield* proveRecovered(kind, fqn, instanceId, current.redirectId, findRedirect);
+          } else {
             const attempt = yield* recoverAttempt(kind, fqn, instanceId, findRedirect);
             if (attempt?.row !== undefined) {
               yield* recordProof(kind, fqn, instanceId, attempt);
@@ -363,6 +374,7 @@ export const RedirectProvider = () =>
               const token = yield* attemptToken(kind, attempt, applicationId);
               const rows = yield* rowsOfApplication(kind, applicationId);
               yield* refuseConflict(fqn, stamp, applicationId, rows, desired.regex);
+              yield* local;
               yield* target.assertWritable;
               // The redirect is made with the marker as its regex, and set
               // to the declared props below once its id is recorded.
@@ -394,6 +406,7 @@ export const RedirectProvider = () =>
               destroyUnfinished: (yield* resumedDestroy(fqn, TYPE, instanceId)) !== undefined,
             });
           }
+          yield* local;
           if (sameTuple(live, desired)) return toAttributes(live, stamp);
           if (live.regex !== desired.regex) {
             const rows = yield* rowsOfApplication(kind, applicationId);
@@ -410,7 +423,10 @@ export const RedirectProvider = () =>
       yield* refuseTypeChange(fqn, TYPE, RedirectTypeChanged);
       const target = yield* Target;
       yield* target.bind(output.target);
-      yield* withMiddlewareLock(output.target.origin)(
+      yield* withMiddlewareLock(
+        output.target.origin,
+        output.applicationId,
+      )(
         Effect.gen(function* () {
           // Dokploy looks the redirect up on the whole instance, so "not
           // found" means it is gone, as when its application was deleted
