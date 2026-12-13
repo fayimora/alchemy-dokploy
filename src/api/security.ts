@@ -1,6 +1,6 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Redacted, Schema } from "effect";
-import { Ignored, mutation, query, whenNotFound } from "./operation.ts";
+import { Ignored, mutation, onlyDokployDenials, query, whenNotFound } from "./operation.ts";
 
 // Dokploy stores a BasicAuth password as sent and returns it in plain text
 // from `security.one`, `application.one` and `security.delete`
@@ -43,12 +43,15 @@ const missing = (securityId: string) =>
  * Dokploy answers `true` with no id (`extras/security.create.json`): the
  * new row is found through `application.one`. Sent once, never retried. A
  * username the application already has fails on Dokploy's unique key, with a
- * message that may quote the password; only the error tag is kept.
+ * message that may quote the password; only the error tag is kept. A 401
+ * or 403 counts as Dokploy's denial, which rolls the row back, only as its
+ * JSON error of this procedure ({@link onlyDokployDenials}): a proxy's page
+ * leaves the create open.
  */
 export const create = (input: Credentials & { readonly applicationId: string }) =>
   Dokploy.security
     .createSecurity({ ...input, password: Redacted.value(input.password) })
-    .pipe(mutation("security.create", Schema.Literal(true)));
+    .pipe(onlyDokployDenials("security.create"), mutation("security.create", Schema.Literal(true)));
 
 export const one = (securityId: string) =>
   Dokploy.security
@@ -58,12 +61,17 @@ export const one = (securityId: string) =>
 /**
  * Replace a row's username and password. Dokploy removes the old username
  * from the middleware, then adds the new one, and answers with an empty
- * body (`extras/security.update.json`).
+ * body (`extras/security.update.json`). A 401 or 403 counts as Dokploy's
+ * denial, which ends the update, only as its JSON error of this procedure
+ * ({@link onlyDokployDenials}): a proxy's page leaves a rename open.
  */
 export const update = (input: Credentials & { readonly securityId: string }) =>
   Dokploy.security
     .updateSecurity({ ...input, password: Redacted.value(input.password) })
-    .pipe(mutation("security.update", Ignored, missing(input.securityId)));
+    .pipe(
+      onlyDokployDenials("security.update"),
+      mutation("security.update", Ignored, missing(input.securityId)),
+    );
 
 /**
  * Delete a row and remove its username from the middleware. Dokploy

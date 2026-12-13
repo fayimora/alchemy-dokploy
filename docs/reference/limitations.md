@@ -136,7 +136,8 @@ Two more limits apply to builds:
 
 - Ownership of a redirect or BasicAuth entry is the id in state: nothing in Dokploy marks it, so nuke never lists them.
 - Writes on one instance, domain writes included, take turns only in one process. Deploys in other processes are not locked out, and the duplicate checks are made just before each write.
-- A destroy that runs while a replacement's create has no recorded outcome fails with `MiddlewareReplacementOpen` and keeps the old row. Deploy the replacement first, then destroy.
+- A destroy that runs while a replacement's create has no recorded outcome fails with `MiddlewareReplacementOpen` and keeps the old row. Deploy the replacement first, then destroy. A create that never lands is recovered with a row carrying its exact marker, never by deleting state: see [An open create](resources/basic-auth.md#an-open-create).
+- A BasicAuth rename whose answer is lost blocks every change and destroy of the entry with `BasicAuthRenameOpen` until the entry has the new name: see [An open rename](resources/basic-auth.md#an-open-rename). A 401 or 403 page from a proxy in front of Dokploy counts as a lost answer, not a refusal.
 - A lost create whose row lands after the resource was destroyed is left with its marker. Delete it in the dashboard.
 - When a BasicAuth entry deleted outside the stack is replaced on the same application, the old entry's cleanup counts a line with its username as the new entry's only while the new entry has that username. If the new entry is gone or renamed first, the cleanup fails with `BasicAuthRevocationUnconfirmed` while such a line is left.
 - Neither writes to an application on a remote server: creates and changes fail with `MiddlewareRemoteUnsupported` before anything is sent. A BasicAuth destroy fails there too; a Redirect destroy still deletes.

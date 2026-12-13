@@ -39,6 +39,7 @@ A redirect has no place for an ownership marker, so ownership is the id in state
 - The provider sends a create only after state records the attempt, and changes the new redirect only after state records its id. If state cannot record either, as in drift repair, the hook fails with `MiddlewareRepairNeedsDeploy` and sends nothing more. Run a deploy.
 - If more than one new redirect has the marker, the deploy fails with `MiddlewareCreateAmbiguous` and claims none. Delete all but one in the dashboard, then deploy again.
 - An attempt Dokploy refused does not block: its transaction was rolled back, and the next deploy sends a create with a new marker.
+- A 401 or 403 counts as Dokploy's refusal of `redirects.create` only when its body is Dokploy's JSON error for that procedure. A proxy or gateway page with either status leaves the attempt open, as a lost answer does, since the forwarded request may still run.
 - If the declared regex is taken between the marked create and the change, the deploy fails with `RedirectConflict`. State keeps the id of the marked redirect, and the next deploy sets it, or a destroy deletes it.
 - Before a create, and before a change of `regex`, the provider fails with `RedirectConflict` when another redirect of the application has the same regex. The error has `managedBy` when another resource in the stack records that redirect. Without it, the redirect is not claimed: it may be someone else's.
 - If the plan finds the marked redirect of an earlier attempt, the deploy records its id in state before it sets the declared props. A change whose answer is lost is then found again by the id.
@@ -46,18 +47,17 @@ A redirect has no place for an ownership marker, so ownership is the id in state
 
 ### Limits
 
-- A lost create whose redirect lands only after its attempt was removed from state, as [An open create](#an-open-create) describes, is left with its marker regex. It matches nothing; delete it in the dashboard.
 - Deploys in other processes are not locked out. The duplicate checks are made just before each write, not as one step with it.
 - On the Dokploy host, the provider checks the rows, not Traefik's middlewares file.
 
 ### An open create
 
-`MiddlewareAttemptOpen` names the application, the marker regex, and the state record of the attempt.
+`MiddlewareAttemptOpen` names the application, the marker regex, and the state record of the attempt. Never delete that record from state: during a replacement it also holds the older redirect, which would stay in Dokploy with no record.
 
 1. Look for a redirect with the marker regex on that application in the dashboard.
 2. If it is there, run the deploy or destroy again. It claims the redirect, then sets or deletes it.
-3. If it is not there and the create cannot land any more, for example because Dokploy's logs show the request failed, run `alchemy state delete <stack>/<stage>/<fqn>` with the path the error gives. This drops the attempt without touching Dokploy.
-4. Deploy again. If a redirect with the marker shows up later, it is not claimed: delete it in the dashboard.
+3. If it is not there, first rule out that the create is still in flight, for example in Dokploy's logs. Only then add a redirect to that application in the dashboard whose regex is exactly the marker, with any replacement. The marker matches no URL.
+4. Deploy. It claims that redirect and sets the declared props. During a replacement, it then deletes the older redirect. Run a destroy afterwards if the resource should go.
 
 ## Drift
 
@@ -87,7 +87,7 @@ Neither failure changes anything.
 
 Destroy deletes the redirect and its middleware. A redirect already gone, as when its application was deleted first, counts as deleted. A create whose outcome is open fails the destroy with `MiddlewareAttemptOpen`, and state keeps it. See [An open create](#an-open-create).
 
-While a replacement's create, as after `applicationId` changed, has no recorded outcome, deleting the old redirect would make Alchemy drop the only record of that create. So the destroy fails with `MiddlewareReplacementOpen` and keeps the old redirect, even when the new one has shown. Deploy again with the declaration that made the replacement, then destroy.
+While a replacement's create, as after `applicationId` changed, has no recorded outcome, deleting the old redirect would make Alchemy drop the only record of that create. So the destroy fails with `MiddlewareReplacementOpen` and keeps the old redirect, even when the new one has shown. Deploy again with the declaration that made the replacement, then destroy. If that deploy fails with `MiddlewareAttemptOpen`, see [An open create](#an-open-create).
 
 ## Nuke
 

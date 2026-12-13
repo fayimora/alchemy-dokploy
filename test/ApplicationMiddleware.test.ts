@@ -70,6 +70,15 @@ interface Faults {
   loseCreate?: "after-insert" | "before-insert";
   /** Refuse every create with a 400, inserting nothing. */
   refuseCreate?: boolean;
+  /** Answer every create with this, inserting nothing, as a proxy's page or Dokploy's denial. */
+  createReply?: Reply;
+  /** Answer `security.update` with this, changing nothing. */
+  updateReply?: Reply;
+  /**
+   * Lose the answer of `security.update` while Dokploy still runs it: it
+   * changes nothing until the test calls `landUpdates`.
+   */
+  delayUpdate?: boolean;
   /** Insert this many rows per create. */
   copies?: number;
   /** `redirects.one`/`security.one` say 404 while the listing still shows the row. */
@@ -204,6 +213,9 @@ const fakeApplication = (faults: Faults = {}) => {
     });
   let next = 1;
   let fake: ReturnType<typeof instance>;
+  const delayed: Array<() => void> = [];
+  /** Run the updates {@link Faults.delayUpdate} held, as Dokploy finishing them. */
+  const landUpdates = () => delayed.splice(0).forEach((land) => land());
   const last = (procedure: string) => fake.bodies[procedure]!.at(-1) as any;
   const ok = (body: unknown): Reply => ({ status: 200, body });
   const lost: Reply = { status: 0, body: null, unreachable: new Error("connection reset") };
@@ -211,6 +223,7 @@ const fakeApplication = (faults: Faults = {}) => {
     const body = last(procedure);
     if (!local(body.applicationId)) return refusal(procedure, 404, "Service not found");
     if (faults.refuseCreate) return refusal(procedure, 400, "Bad request");
+    if (faults.createReply) return faults.createReply;
     if (faults.loseCreate === "before-insert") return lost;
     for (let copy = 0; copy < (faults.copies ?? 1); copy++) insert(body);
     faults.afterCreate?.({ redirects, security });
@@ -283,6 +296,16 @@ const fakeApplication = (faults: Faults = {}) => {
       const body = last("security.update");
       const row = security.find((item) => item.securityId === body.securityId);
       if (row === undefined) return refusal("security.update", 404, "Security not found");
+      if (faults.updateReply) return faults.updateReply;
+      if (faults.delayUpdate) {
+        delayed.push(() => {
+          removeLines(row.username);
+          dropOne(traefik.missing, row.username);
+          Object.assign(row, body);
+          traefik.stripped = false;
+        });
+        return lost;
+      }
       if (faults.ignoreUpdate) return { status: 200, body: "", contentType: "application/json" };
       if (row.applicationId !== APP) {
         Object.assign(row, body);
@@ -318,7 +341,7 @@ const fakeApplication = (faults: Faults = {}) => {
       return ok(row);
     },
   });
-  return { ...fake, redirects, security, traefik, users, routed, otherUsers };
+  return { ...fake, redirects, security, traefik, users, routed, otherUsers, landUpdates };
 };
 
 type Fake = ReturnType<typeof fakeApplication>;
@@ -670,7 +693,10 @@ describe("Redirect", () => {
           marker: result.token,
           statePath: "test-stack/test/Res",
         });
-        expect(error.message).toContain("alchemy state delete test-stack/test/Res");
+        // The recovery adds the exact marker for the next run to claim; it
+        // never edits state, which may hold an older generation.
+        expect(error.message).toContain(`a redirect whose regex is exactly ${result.token}`);
+        expect(error.message).not.toContain("alchemy state delete");
       }
       expect(result.intent).toMatchObject({ token: result.token });
       expect(fake.calls["redirects.create"]).toBe(1);
@@ -1341,6 +1367,15 @@ describe("BasicAuth", () => {
   );
 });
 
+/** Dokploy's tRPC denial of `procedure`, with the code and status in `data` too. */
+const denial = (procedure: string, status: 401 | 403): Reply => {
+  const code = status === 401 ? "UNAUTHORIZED" : "FORBIDDEN";
+  return {
+    status,
+    body: { message: "Denied", code, data: { code, httpStatus: status, path: procedure } },
+  };
+};
+
 describe("create attempts of either kind", () => {
   const OTHER_TARGET = { ...stamp, origin: "https://other-dokploy.test" };
   const kinds = [
@@ -1449,6 +1484,45 @@ describe("create attempts of either kind", () => {
           expect(found).toMatchObject({ applicationId: APP });
           expect(writes(fake)).toEqual([]);
         }),
+    );
+
+    it.effect(`${kind.type}: takes only Dokploy's 401 or 403 for a refused create`, () =>
+      Effect.gen(function* () {
+        for (const [reply, denied] of [
+          [{ status: 403, body: "<html>Forbidden</html>" }, false],
+          [{ status: 401, body: "<html>Unauthorized</html>" }, false],
+          [denial(kind.create, 403), true],
+        ] as const) {
+          const faults: Faults = { createReply: reply };
+          const fake = fakeApplication(faults);
+          const result = yield* Effect.gen(function* () {
+            const provider = yield* kind.provider;
+            const failed = yield* Effect.flip(provider.reconcile(hookArgs(kind.props)));
+            faults.createReply = undefined;
+            const intent = (yield* stateRow).createIntent;
+            // The create a proxy answered for lands late.
+            kind.add(fake, "late", intent.token);
+            const found = yield* provider.read({ ...hookArgs(kind.props), olds: kind.props });
+            return { failed, intent, found };
+          }).pipe(provide(fake, { Res: creating(kind.type, kind.props) }));
+          if (denied) {
+            expect(result.failed).toMatchObject({
+              _tag: "Dokploy.RequestFailed",
+              reason: "Forbidden",
+            });
+            expect(result.intent.refused).toBe(true);
+            expect(result.found).toBeUndefined();
+          } else {
+            expect(result.failed).toMatchObject({
+              _tag: "Dokploy.MiddlewareCreateUnconfirmed",
+              answered: false,
+            });
+            expect(result.intent.refused).toBeUndefined();
+            expect(result.found).toMatchObject({ applicationId: APP });
+          }
+          expect(fake.calls[kind.create]).toBe(1);
+        }
+      }),
     );
 
     it.effect(`${kind.type}: sends no create when state cannot record the attempt`, () =>
@@ -1737,6 +1811,8 @@ describe("BasicAuth in Traefik", () => {
         ...STAGE_OUTPUT,
         guard: expect.objectContaining({ securityId: expect.any(String) }),
         renaming: "renamed",
+        // Dokploy refused it, so its request ended.
+        renameSettled: true,
       });
       expect(result.diff).toEqual({ action: "update" });
       expect(result.stray).toEqual(
@@ -1788,6 +1864,165 @@ describe("BasicAuth in Traefik", () => {
       );
       expect(fake.security).toEqual([]);
       expect(fake.users()).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "a rename not answered blocks the plan, a revert, a retry and a destroy until it lands",
+    () =>
+      Effect.gen(function* () {
+        const faults: Faults = { delayUpdate: true };
+        const fake = fakeApplication(faults);
+        fake.security.push(entry("s0", "stage"), entry("s9", "other"));
+        const RENAMED = { ...STAGE, username: "renamed" };
+        const result = yield* Effect.gen(function* () {
+          const provider = yield* basicAuthProvider;
+          const failed = yield* Effect.flip(provider.reconcile(hookArgs(RENAMED, STAGE_OUTPUT)));
+          faults.delayUpdate = undefined;
+          const recorded = (yield* stateRow).attr;
+          // Each could race it: no Traefik read proves it will not land.
+          const open = yield* Effect.all([
+            Effect.flip(provider.diff!(diffArgs(STAGE, recorded))),
+            Effect.flip(provider.reconcile(hookArgs(STAGE, recorded))),
+            Effect.flip(provider.reconcile(hookArgs(RENAMED, recorded))),
+            Effect.flip(provider.delete(deleteArgs(STAGE, recorded))),
+          ]);
+          const sentBefore = writes(fake).map((procedure) => [procedure, fake.calls[procedure]]);
+          // Dokploy saves it late, and another write put the old name's line back.
+          fake.landUpdates();
+          fake.traefik.extra.push("stage");
+          const stray = yield* Effect.flip(provider.reconcile(hookArgs(STAGE, recorded)));
+          fake.traefik.extra.length = 0;
+          const reverted = yield* provider.reconcile(hookArgs(STAGE, recorded));
+          return { failed, recorded, open, sentBefore, stray, reverted };
+        }).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
+        expect(result.failed).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+        expect(result.recorded).toEqual({ ...STAGE_OUTPUT, renaming: "renamed" });
+        expect(result.open).toEqual(
+          Array(4).fill(
+            expect.objectContaining({
+              _tag: "Dokploy.BasicAuthRenameOpen",
+              applicationId: APP,
+              securityId: "s0",
+              username: "renamed",
+            }),
+          ),
+        );
+        expect(result.sentBefore).toEqual([["security.update", 1]]);
+        expect(result.stray).toMatchObject({
+          _tag: "Dokploy.BasicAuthStrayUser",
+          securityId: "s0",
+          username: "stage",
+        });
+        expect(result.reverted).toEqual(STAGE_OUTPUT);
+        expect(fake.calls["security.update"]).toBe(2);
+        expect(fake.calls["security.delete"]).toBeUndefined();
+        expect(fake.users().sort()).toEqual(["other", "stage"]);
+      }),
+  );
+
+  it.effect("ends a rename that never lands once the entry has its name in the dashboard", () =>
+    Effect.gen(function* () {
+      const faults: Faults = { delayUpdate: true };
+      const fake = fakeApplication(faults);
+      fake.security.push(entry("s0", "stage"), entry("s9", "other"));
+      const result = yield* Effect.gen(function* () {
+        const provider = yield* basicAuthProvider;
+        yield* Effect.flip(
+          provider.reconcile(hookArgs({ ...STAGE, username: "renamed" }, STAGE_OUTPUT)),
+        );
+        faults.delayUpdate = undefined;
+        const recorded = (yield* stateRow).attr;
+        // Dokploy's logs show the request died: the operator renames the
+        // entry as BasicAuthRenameOpen says, with a password used nowhere else.
+        Object.assign(fake.security[0]!, { username: "renamed", password: "operator-only-3e1a" });
+        const reverted = yield* provider.reconcile(hookArgs(STAGE, recorded));
+        return { reverted };
+      }).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
+      expect(result.reverted).toEqual(STAGE_OUTPUT);
+      expect(fake.security).toMatchObject([{ username: "stage", password: CANARY }, {}]);
+      expect(fake.users().sort()).toEqual(["other", "stage"]);
+    }),
+  );
+
+  it.effect("keeps the rename of a marked entry open until it lands", () =>
+    Effect.gen(function* () {
+      const faults: Faults = { delayUpdate: true };
+      const fake = fakeApplication(faults);
+      const result = yield* Effect.gen(function* () {
+        const provider = yield* basicAuthProvider;
+        const failed = yield* Effect.flip(provider.reconcile(hookArgs(STAGE)));
+        faults.delayUpdate = undefined;
+        const recorded = (yield* stateRow).attr;
+        const open = yield* Effect.flip(provider.reconcile(hookArgs(STAGE, recorded)));
+        fake.landUpdates();
+        const written = yield* provider.reconcile(hookArgs(STAGE, recorded));
+        return { failed, recorded, open, written };
+      }).pipe(provide(fake, { Res: creating("Dokploy.BasicAuth", STAGE) }));
+      expect(result.failed).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+      expect(result.recorded).toMatchObject({
+        username: expect.stringMatching(BASIC_MARKER),
+        renaming: "stage",
+      });
+      expect(result.recorded.renameSettled).toBeUndefined();
+      expect(result.open).toMatchObject({ _tag: "Dokploy.BasicAuthRenameOpen", username: "stage" });
+      expect(result.written).toMatchObject({ username: "stage" });
+      // The late rename set the declared credentials: nothing more to send.
+      expect(fake.calls["security.update"]).toBe(1);
+      expect(fake.users()).toEqual(["stage"]);
+      expect(guardRows(fake)).toEqual([]);
+    }),
+  );
+
+  it.effect("takes only Dokploy's 401 or 403 as the end of a guard create or a rename", () =>
+    Effect.gen(function* () {
+      const PROXY: Reply = { status: 401, body: "<html>Unauthorized</html>" };
+      for (const [reply, denied] of [
+        [PROXY, false],
+        [denial("security.create", 401), true],
+      ] as const) {
+        const faults: Faults = { createReply: reply };
+        const fake = fakeApplication(faults);
+        fake.security.push(entry("s0", "stage"));
+        const recorded = yield* Effect.gen(function* () {
+          const provider = yield* basicAuthProvider;
+          yield* Effect.flip(provider.reconcile(hookArgs(ROTATED_STAGE, STAGE_OUTPUT)));
+          return (yield* stateRow).attr;
+        }).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
+        // A guard behind a proxy's page may still land, so it stays open.
+        expect(recorded.guard.refused).toBe(denied ? true : undefined);
+        expect(fake.calls["security.update"]).toBeUndefined();
+      }
+      for (const [reply, denied] of [
+        [{ ...PROXY, status: 403 }, false],
+        [denial("security.update", 403), true],
+      ] as const) {
+        const faults: Faults = { updateReply: reply };
+        const fake = fakeApplication(faults);
+        fake.security.push(entry("s0", "stage"), entry("s9", "other"));
+        const result = yield* Effect.gen(function* () {
+          const provider = yield* basicAuthProvider;
+          yield* Effect.flip(
+            provider.reconcile(hookArgs({ ...STAGE, username: "renamed" }, STAGE_OUTPUT)),
+          );
+          faults.updateReply = undefined;
+          const recorded = (yield* stateRow).attr;
+          return {
+            recorded,
+            next: yield* provider
+              .reconcile(hookArgs(STAGE, recorded))
+              .pipe(Effect.catch((error) => Effect.succeed(error))),
+          };
+        }).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
+        expect(result.recorded.renaming).toBe("renamed");
+        expect(result.recorded.renameSettled).toBe(denied ? true : undefined);
+        // Denied, the rename ended; behind a proxy's page it may still land.
+        expect(result.next).toEqual(
+          denied
+            ? STAGE_OUTPUT
+            : expect.objectContaining({ _tag: "Dokploy.BasicAuthRenameOpen", username: "renamed" }),
+        );
+      }
     }),
   );
 
@@ -2385,6 +2620,9 @@ const leftLine = engineWith();
 const movedThenLost = engineWith();
 const guardLost = engineWith();
 const renameRolledBack = engineWith();
+const movedNeverLands = engineWith();
+const guardThenMoved = engineWith();
+const guardThenGone = engineWith();
 
 describe("lifecycle failures through the engine", () => {
   restored.test.provider(
@@ -2535,6 +2773,143 @@ describe("lifecycle failures through the engine", () => {
         yield* stack.destroy();
         expect(fake.security).toEqual([]);
         expect(fake.users()).toEqual([]);
+      }),
+  );
+  movedNeverLands.test.provider(
+    "a moved create that never lands keeps the old rows, and an exact placeholder recovers it",
+    (stack) =>
+      Effect.gen(function* () {
+        const { faults, fake } = movedNeverLands;
+        faults.secondApp = true;
+        const declare = (applicationId: string) =>
+          Effect.gen(function* () {
+            const redirect = yield* Dokploy.Redirect("WWW", { ...WWW, applicationId });
+            const auth = yield* Dokploy.BasicAuth("Stage", { ...STAGE, applicationId });
+            return { redirect, auth };
+          });
+        yield* stack.deploy(declare(APP));
+        faults.loseCreate = "before-insert";
+        yield* Effect.flip(stack.deploy(declare(OTHER_APP)));
+        faults.loseCreate = undefined;
+        const open: any = yield* Effect.flip(stack.deploy(declare(OTHER_APP)));
+        expect(open).toMatchObject({
+          _tag: "Dokploy.MiddlewareAttemptOpen",
+          applicationId: OTHER_APP,
+        });
+        // State also holds the old generation, so the recovery never edits it.
+        expect(open.message).not.toContain("state delete");
+        const destroyed: any = yield* Effect.flip(stack.destroy());
+        expect(destroyed.failures.map((failure: any) => Cause.squash(failure.cause))).toEqual([
+          expect.objectContaining({ _tag: "Dokploy.MiddlewareReplacementOpen" }),
+          expect.objectContaining({ _tag: "Dokploy.MiddlewareReplacementOpen" }),
+        ]);
+        expect(fake.redirects.map((row) => row.applicationId)).toEqual([APP]);
+        expect(fake.users()).toEqual(["stage"]);
+        // Dokploy's logs rule the creates out: the operator adds the exact markers.
+        const redirectMarker = (fake.bodies["redirects.create"] as Array<any>).at(-1).regex;
+        const authMarker = (fake.bodies["security.create"] as Array<any>).at(-1).username;
+        fake.redirects.push(
+          redirectRow("placeholder-r", {
+            applicationId: OTHER_APP,
+            regex: redirectMarker,
+            replacement: "/",
+          }),
+        );
+        fake.security.push({
+          ...entry("placeholder-s", authMarker, "operator-only-9b2d"),
+          applicationId: OTHER_APP,
+        });
+        const moved = yield* stack.deploy(declare(OTHER_APP));
+        expect(moved.redirect).toMatchObject({
+          redirectId: "placeholder-r",
+          applicationId: OTHER_APP,
+          regex: WWW.regex,
+          replacement: WWW.replacement,
+        });
+        expect(moved.auth).toMatchObject({ securityId: "placeholder-s", username: "stage" });
+        expect(fake.security).toMatchObject([{ securityId: "placeholder-s", password: CANARY }]);
+        // The deploy deleted the old generation's rows.
+        expect(fake.redirects.map((row) => row.redirectId)).toEqual(["placeholder-r"]);
+        expect(fake.users()).toEqual([]);
+        expect(fake.otherUsers()).toEqual(["stage"]);
+        yield* stack.destroy();
+        expect(fake.redirects).toEqual([]);
+        expect(fake.security).toEqual([]);
+      }),
+  );
+
+  guardThenMoved.test.provider(
+    "a guard that lands late is recorded before the entry moves, then goes with it",
+    (stack) =>
+      Effect.gen(function* () {
+        const { faults, fake } = guardThenMoved;
+        faults.secondApp = true;
+        const declare = (applicationId: string, password = CANARY) =>
+          Dokploy.BasicAuth("Stage", {
+            ...STAGE,
+            applicationId,
+            password: Redacted.make(password),
+          });
+        yield* stack.deploy(declare(APP));
+        faults.loseCreate = "before-insert";
+        expect(yield* Effect.flip(stack.deploy(declare(APP, ROTATED)))).toMatchObject({
+          _tag: "Dokploy.BasicAuthGuardOpen",
+        });
+        faults.loseCreate = undefined;
+        const guard = (fake.bodies["security.create"] as Array<any>).at(-1).username;
+        fake.security.push(entry("late-guard", guard, "unknown"));
+        // The move plans an update of this generation first, which records
+        // the guard's id and writes nothing.
+        expect((yield* stack.plan(declare(OTHER_APP))).resources.Stage?.action).toBe("update");
+        const sent = writes(fake).map((procedure) => [procedure, fake.calls[procedure]]);
+        expect(yield* Effect.flip(stack.deploy(declare(OTHER_APP)))).toMatchObject({
+          _tag: "Dokploy.BasicAuthApplicationChanged",
+        });
+        expect(writes(fake).map((procedure) => [procedure, fake.calls[procedure]])).toEqual(sent);
+        expect(fake.users().sort()).toEqual([guard, "stage"].sort());
+        expect((yield* stack.plan(declare(OTHER_APP))).resources.Stage?.action).toBe("replace");
+        yield* stack.deploy(declare(OTHER_APP));
+        expect(fake.users()).toEqual([]);
+        expect(fake.otherUsers()).toEqual(["stage"]);
+        expect(guardRows(fake)).toEqual([]);
+        yield* stack.destroy();
+        expect(fake.security).toEqual([]);
+      }),
+  );
+
+  guardThenGone.test.provider(
+    "a guard that lands late is recorded before a deleted entry is replaced, and goes after",
+    (stack) =>
+      Effect.gen(function* () {
+        const { faults, fake } = guardThenGone;
+        const rotated = Dokploy.BasicAuth("Stage", ROTATED_STAGE);
+        yield* stack.deploy(Dokploy.BasicAuth("Stage", STAGE));
+        faults.loseCreate = "before-insert";
+        expect(yield* Effect.flip(stack.deploy(rotated))).toMatchObject({
+          _tag: "Dokploy.BasicAuthGuardOpen",
+        });
+        faults.loseCreate = undefined;
+        const guard = (fake.bodies["security.create"] as Array<any>).at(-1).username;
+        fake.security.push(entry("late-guard", guard, "unknown"));
+        // The entry is deleted in the dashboard; the guard keeps the routes asking.
+        fake.security.splice(
+          fake.security.findIndex((row) => row.username === "stage"),
+          1,
+        );
+        expect((yield* stack.plan(rotated)).resources.Stage?.action).toBe("update");
+        expect(yield* Effect.flip(stack.deploy(rotated))).toMatchObject({
+          _tag: "Dokploy.BasicAuthGone",
+        });
+        expect(fake.users()).toEqual([guard]);
+        expect(fake.routed()).toBe(true);
+        expect((yield* stack.plan(rotated)).resources.Stage?.action).toBe("replace");
+        yield* stack.deploy(rotated);
+        expect(fake.users()).toEqual(["stage"]);
+        expect(fake.routed()).toBe(true);
+        expect(guardRows(fake)).toEqual([]);
+        expect(fake.security).toMatchObject([{ username: "stage", password: ROTATED }]);
+        yield* stack.destroy();
+        expect(fake.security).toEqual([]);
       }),
   );
 });

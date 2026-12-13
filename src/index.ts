@@ -199,6 +199,7 @@ export {
   BasicAuthGuardOpen,
   BasicAuthGuardRenamed,
   BasicAuthProtectionUnconfirmed,
+  BasicAuthRenameOpen,
   BasicAuthRenameUnsupported,
   BasicAuthRevocationUnconfirmed,
   BasicAuthStrayUser,
