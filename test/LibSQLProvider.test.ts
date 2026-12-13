@@ -504,6 +504,32 @@ describe("LibSQL", () => {
     }),
   );
 
+  test.provider("sends no deploy while Docker lists none of a found service's tasks", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const db = yield* stack.deploy(declare({ enableNamespaces: true }));
+      const row = rows.get(db.libsqlId)!;
+      row.enableNamespaces = false;
+      deployAs(row);
+      // Dokploy answers `[]` whenever `docker service ps` fails.
+      fake.intercepts["docker.getServiceContainersByAppName"] = () => ok([]);
+      const before = swarm(db.appName);
+      const error = yield* Effect.flip(stack.deploy(declare({ enableNamespaces: true })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseServiceUnsupported",
+        reason: "tasks-unlisted",
+      });
+      expect(writes().filter((write) => write === "libsql.deploy")).toHaveLength(1);
+      expect(swarm(db.appName)).toEqual(before);
+      // Once the listing works again, the next run deploys.
+      delete fake.intercepts["docker.getServiceContainersByAppName"];
+      yield* stack.deploy(declare({ enableNamespaces: true }));
+      expect(writes().filter((write) => write === "libsql.deploy")).toHaveLength(2);
+      expect(swarm(db.appName).tasks.at(-1)).toMatch(/:running$/);
+      expect((yield* recorded(stack))!.attr.rolloutPending).toBeUndefined();
+    }),
+  );
+
   test.provider("accepts the deploy of an unchanged spec, which restarts nothing", (stack) =>
     Effect.gen(function* () {
       reset();
