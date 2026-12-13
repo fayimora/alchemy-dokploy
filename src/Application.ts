@@ -12,6 +12,7 @@ import * as DeploymentApi from "./api/deployment.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as GitProviderApi from "./api/gitProvider.ts";
+import * as MountApi from "./api/mount.ts";
 import { query } from "./api/operation.ts";
 import * as PatchApi from "./api/patch.ts";
 import * as PortApi from "./api/port.ts";
@@ -47,6 +48,21 @@ import {
   type EnvMap,
 } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import {
+  ApplicationMountChanged,
+  ApplicationMountConflict,
+  MOUNT_KEY,
+  mountPathProblem,
+  mountsComponent,
+  planMounts,
+  resolveMounts,
+  VOLUME_NAME,
+  type DeclaredMount,
+  type DesiredMount,
+  type ManagedMount,
+  type MountPlan,
+  type MountUpdate,
+} from "./internal/Mounts.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import {
   planPorts,
@@ -84,7 +100,7 @@ import {
   type SourceRefs,
 } from "./internal/Source.ts";
 
-export { ApplicationInvalidProps };
+export { ApplicationInvalidProps, ApplicationMountChanged, ApplicationMountConflict };
 import {
   beginReconcile,
   checkpointAttempt,
@@ -131,6 +147,41 @@ export interface ApplicationPortProps {
   /** Default `ingress`. */
   publishMode?: "ingress" | "host";
 }
+
+/**
+ * A named Docker volume mounted whole on `mountPath`. The volume outlives
+ * the mount and the application: destroy and dropping the key keep it.
+ */
+export interface ApplicationVolumeMountProps {
+  type: "volume";
+  /** An absolute, normalized path in the container, not `/`. */
+  mountPath: string;
+  /**
+   * The Docker volume. Default `<appName>-<key>`. It cannot change for a
+   * key: a new volume would be mounted empty in place of the old one.
+   */
+  volumeName?: string;
+}
+
+/**
+ * A file Dokploy writes on the server and binds read-write on `mountPath`.
+ * A change to the content reaches the running container with no deploy.
+ */
+export interface ApplicationFileMountProps {
+  type: "file";
+  /** An absolute, normalized path in the container, not `/`. */
+  mountPath: string;
+  /**
+   * The file's content. `Redacted` keeps a secret out of the plan; it never
+   * reaches state either way, but Dokploy shows it in the dashboard.
+   */
+  content: string | Redacted.Redacted<string>;
+}
+
+export type ApplicationMountProps = ApplicationVolumeMountProps | ApplicationFileMountProps;
+
+/** A mount this resource made and manages, without a file's content. */
+export type ApplicationMount = ManagedMount;
 
 /** Swarm resource limits. Each one omitted means no limit. */
 export interface ApplicationResources {
@@ -397,6 +448,17 @@ export interface ApplicationProps {
    */
   ports?: ReadonlyArray<ApplicationPortProps>;
   /**
+   * The named volumes and files this resource mounts, by a stable key of
+   * lowercase letters, digits and dashes. Omitted leaves the live mounts
+   * alone. Given, the listed mounts are made or updated and the ones this
+   * resource made that are no longer listed are deleted; their volumes
+   * stay. A mount this resource did not make is never changed, and one on a
+   * declared path, volume or file fails with `ApplicationMountConflict`.
+   * Bind mounts of host paths are not supported. Mounts need a Swarm of one
+   * node, where the volumes and files are.
+   */
+  mounts?: Readonly<Record<string, ApplicationMountProps>>;
+  /**
    * Each Swarm setting below is written whole. Omitted leaves the live
    * setting alone; `null` puts back Dokploy's default. A change deploys.
    */
@@ -460,6 +522,8 @@ export interface RolloutFingerprint {
   readonly env: string;
   /** The managed ports, as sorted `published:target/protocol/mode`. */
   readonly ports: ReadonlyArray<string>;
+  /** The managed mounts, as sorted `key=type:source:mountPath`; absent for none. */
+  readonly mounts?: ReadonlyArray<string>;
   /** What a Git source built, absent for a Docker image. */
   readonly source?: GitRollout;
   /**
@@ -553,6 +617,17 @@ export interface ApplicationAttributes {
   envRevision?: string;
   /** The port rows this resource made and manages. */
   ports: ReadonlyArray<ApplicationPort>;
+  /** The mount rows this resource made and manages. A file's content is never recorded. */
+  mounts?: ReadonlyArray<ApplicationMount>;
+  /**
+   * Mount paths a reconcile that writes mounts is still settling: a mount
+   * it creates until state records its row, and a path it removes or moves
+   * away from until its rollout succeeds. While a path is here, a live
+   * mount state does not record on it fails the next deploy with
+   * `ApplicationMountConflict`, and the rollout checks that the service
+   * mounts nothing there unless the props list it.
+   */
+  mountsUnsettled?: ReadonlyArray<string>;
   /** What the last successful rollout deployed. */
   rollout?: RolloutFingerprint;
   /** The deployment row of the last successful rollout. */
@@ -1025,6 +1100,45 @@ export class ApplicationSingleNodeRequired extends Data.TaggedError(
 }
 
 /**
+ * A named volume and a managed file stay on the node that holds them, so
+ * an application with mounts deploys only to a Swarm of exactly one node:
+ * on another node its tasks would get an empty volume or no file. Nothing
+ * was written.
+ */
+export class ApplicationMountsNeedSingleNode extends Data.TaggedError(
+  "Dokploy.ApplicationMountsNeedSingleNode",
+)<{
+  readonly applicationId: string;
+  /** How many nodes Swarm lists, or `undefined` when the list could not be read. */
+  readonly nodes: number | undefined;
+}> {
+  override get message() {
+    const found =
+      this.nodes === undefined
+        ? "The Swarm node list could not be read"
+        : `Swarm lists ${this.nodes} nodes`;
+    return `Dokploy application ${this.applicationId} declares mounts, whose volumes and files stay on the node that holds them, so it deploys only to a Swarm of exactly one node. ${found}, so nothing was written.`;
+  }
+}
+
+/**
+ * The file Dokploy wrote for a managed file mount does not hold the
+ * declared content when read back from the server. The next deploy writes
+ * it again.
+ */
+export class ApplicationMountContentUnverified extends Data.TaggedError(
+  "Dokploy.ApplicationMountContentUnverified",
+)<{
+  readonly applicationId: string;
+  readonly key: string;
+  readonly mountId: string;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} was sent the content of file mount ${this.key} (row ${this.mountId}), but the file on the server does not hold it. Deploy again; if it persists, check the server's disk and the file in the dashboard.`;
+  }
+}
+
+/**
  * The source, the build settings or the env-file setting of the
  * application no longer is what this deploy wrote, or a patch was
  * enabled. The next deploy writes them again and deploys.
@@ -1158,6 +1272,8 @@ export interface DesiredApplication extends DesiredSource {
   readonly resources: ApplicationLimits;
   /** `undefined` when the props leave ports alone. */
   readonly ports: ReadonlyArray<DesiredPort> | undefined;
+  /** `undefined` when the props leave mounts alone. */
+  readonly mounts: ReadonlyArray<DeclaredMount> | undefined;
   /** The Swarm settings the props manage, in Dokploy's form. */
   readonly swarm: SwarmSettings;
   /** `undefined` when the props leave labels alone. */
@@ -1428,6 +1544,67 @@ const checkLabels = Effect.fn(function* (labels: unknown) {
   return labels as Readonly<Record<string, string>>;
 });
 
+/** Check the mounts: stable keys, paths, volume names and contents. */
+const checkMounts = Effect.fn(function* (mounts: ApplicationProps["mounts"]) {
+  if (mounts === undefined) return undefined;
+  if (!isObject(mounts)) return yield* invalid("mounts", "must be an object of mounts by key");
+  const checked: Array<DeclaredMount> = [];
+  for (const [key, mount] of Object.entries(mounts)) {
+    const field = `mounts.${key}`;
+    if (!MOUNT_KEY.test(key)) {
+      return yield* invalid(
+        field,
+        "must have a key of 1 to 32 lowercase letters, digits and inner dashes",
+      );
+    }
+    if (!isObject(mount)) return yield* invalid(field, "must be a volume or file mount");
+    const problem = mountPathProblem(mount.mountPath);
+    if (problem !== undefined) return yield* invalid(`${field}.mountPath`, problem);
+    const mountPath = mount.mountPath as string;
+    if (checked.some((other) => other.mountPath === mountPath)) {
+      return yield* invalid(`${field}.mountPath`, `is mounted twice: ${mountPath}`);
+    }
+    if (mount.type === "volume") {
+      yield* knownFields(field, mount, ["type", "mountPath", "volumeName"]);
+      const volumeName = mount.volumeName;
+      if (
+        volumeName !== undefined &&
+        (typeof volumeName !== "string" || !VOLUME_NAME.test(volumeName))
+      ) {
+        return yield* invalid(`${field}.volumeName`, "must be a Docker volume name");
+      }
+      if (
+        volumeName !== undefined &&
+        checked.some((other) => other.type === "volume" && other.volumeName === volumeName)
+      ) {
+        return yield* invalid(`${field}.volumeName`, `is mounted twice: ${volumeName}`);
+      }
+      checked.push({ key, type: "volume", mountPath, volumeName });
+    } else if (mount.type === "file") {
+      yield* knownFields(field, mount, ["type", "mountPath", "content"]);
+      const content = mount.content;
+      if (
+        typeof content !== "string" &&
+        !(Redacted.isRedacted(content) && typeof Redacted.value(content) === "string")
+      ) {
+        return yield* invalid(`${field}.content`, "must be a string or a Redacted string");
+      }
+      checked.push({
+        key,
+        type: "file",
+        mountPath,
+        content: Redacted.isRedacted(content) ? content : Redacted.make(content),
+      });
+    } else {
+      return yield* invalid(
+        `${field}.type`,
+        "must be volume or file: bind mounts are not supported",
+      );
+    }
+  }
+  return checked;
+});
+
 /**
  * Check the props without any request, and put them in the form Dokploy
  * stores. Fails with {@link ApplicationInvalidProps} naming the field.
@@ -1518,6 +1695,7 @@ export const checkProps = Effect.fn(function* (props: ApplicationProps) {
     image,
     credentials,
     git,
+    mounts: yield* checkMounts(props.mounts),
     envFile: props.envFile,
     command: props.command === undefined ? null : props.command.join(" "),
     args: props.args === undefined ? null : [...props.args],
@@ -1559,6 +1737,7 @@ export const fingerprintOf = (
   ports: ReadonlyArray<string>,
   source?: GitRollout,
   swarm?: Readonly<Record<string, string>>,
+  mounts?: ReadonlyArray<string>,
 ): RolloutFingerprint => ({
   image: desired.image,
   command: desired.command,
@@ -1567,6 +1746,7 @@ export const fingerprintOf = (
   resources: desired.resources,
   env,
   ports,
+  ...(mounts === undefined || mounts.length === 0 ? {} : { mounts }),
   ...(source === undefined ? {} : { source }),
   ...(swarm === undefined ? {} : { swarm }),
 });
@@ -1611,6 +1791,7 @@ export const sameFingerprint = (a: RolloutFingerprint, b: RolloutFingerprint) =>
   sameJson(a.resources, b.resources) &&
   a.env === b.env &&
   sameJson(a.ports, b.ports) &&
+  sameJson(a.mounts ?? [], b.mounts ?? []) &&
   sameJson(a.source, b.source) &&
   sameJson(a.swarm, b.swarm);
 
@@ -1763,6 +1944,8 @@ type Bookkeeping = Pick<
   | "neverDeployed"
   | "portsPending"
   | "portsUnsettled"
+  | "mounts"
+  | "mountsUnsettled"
   | "labelKeys"
   | "labelsPending"
   | "labelsUnsettled"
@@ -1785,6 +1968,8 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   neverDeployed: attributes.neverDeployed,
   portsPending: attributes.portsPending,
   portsUnsettled: attributes.portsUnsettled,
+  mounts: attributes.mounts,
+  mountsUnsettled: attributes.mountsUnsettled,
   labelKeys: attributes.labelKeys,
   labelsPending: attributes.labelsPending,
   labelsUnsettled: attributes.labelsUnsettled,
@@ -2356,6 +2541,18 @@ const claim = Effect.fn(function* (input: Converge) {
   // fail the next deploy. Refuse it now, before the label.
   const ports = planPorts(live.applicationId, input.desired.ports, [], live.ports);
   if (ports instanceof PortConflict) return yield* ports;
+  // Nor mounts: a live mount on a declared path, volume or file is refused too.
+  if (input.desired.mounts !== undefined) {
+    const mounts = planMounts(
+      live.applicationId,
+      resolveMounts(live.appName, input.desired.mounts),
+      [],
+      yield* MountApi.ofApplication(live.applicationId),
+    );
+    if (mounts instanceof ApplicationMountConflict || mounts instanceof ApplicationMountChanged) {
+      return yield* mounts;
+    }
+  }
   // Adoption records no labels either.
   yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], live.labelsSwarm);
   // The service must be the application's own, or shown absent, and a Git
@@ -2518,6 +2715,22 @@ const converge = Effect.fn(function* (input: Converge) {
   const unsettled = current.portsUnsettled ?? [];
   const portPlan = planPorts(applicationId, desired.ports, current.ports, live.ports, unsettled);
   if (portPlan instanceof PortConflict) return yield* portPlan;
+  // Mounts are owned per key, like ports, and read only when the props
+  // manage them or an interrupted reconcile left paths to settle.
+  const declaredMounts = desired.mounts && resolveMounts(live.appName, desired.mounts);
+  const recordedMounts = current.mounts ?? [];
+  const mountsUnsettled = current.mountsUnsettled ?? [];
+  const liveMounts =
+    declaredMounts !== undefined || mountsUnsettled.length > 0
+      ? yield* MountApi.ofApplication(applicationId)
+      : undefined;
+  const planned =
+    liveMounts &&
+    planMounts(applicationId, declaredMounts, recordedMounts, liveMounts, mountsUnsettled);
+  if (planned instanceof ApplicationMountConflict || planned instanceof ApplicationMountChanged) {
+    return yield* planned;
+  }
+  const mountPlan = planned && (yield* checkFilesOnDisk(planned, declaredMounts ?? []));
   // Labels are owned per key, like ports.
   const labelKeys = current.labelKeys ?? [];
   const labelsUnsettled = current.labelsUnsettled ?? [];
@@ -2598,6 +2811,37 @@ const converge = Effect.fn(function* (input: Converge) {
   const kept = new Set([...(desired.ports ?? []).map(portKey), ...portPlan.siblings, ...left]);
   const dropped = desired.ports === undefined ? [] : current.ports.map(portKey);
   const removedPorts = [...new Set([...dropped, ...unsettled])].filter((key) => !kept.has(key));
+  // Likewise a path a managed mount left, unless a mount this resource
+  // does not manage is on it now.
+  const recordedMountIds = new Set(recordedMounts.map((mount) => mount.mountId));
+  const keptPaths = new Set(
+    declaredMounts === undefined
+      ? (liveMounts ?? []).map((row) => row.mountPath)
+      : [
+          ...declaredMounts.map((mount) => mount.mountPath),
+          ...(liveMounts ?? [])
+            .filter((row) => !recordedMountIds.has(row.mountId))
+            .map((row) => row.mountPath),
+        ],
+  );
+  const leftPaths =
+    declaredMounts === undefined ? [] : recordedMounts.map((mount) => mount.mountPath);
+  const removedMounts = [...new Set([...leftPaths, ...mountsUnsettled])].filter(
+    (path) => !keptPaths.has(path),
+  );
+  const wroteMounts =
+    mountPlan !== undefined &&
+    mountPlan.create.length + mountPlan.update.length + mountPlan.remove.length > 0;
+  // A file's new content reaches the running container with no deploy;
+  // any other mount write takes effect only at the next one.
+  const movedMounts =
+    mountPlan !== undefined &&
+    (mountPlan.create.length + mountPlan.remove.length > 0 ||
+      mountPlan.update.some((change) => change.mountPath !== undefined));
+  const mountCount =
+    liveMounts === undefined || mountPlan === undefined
+      ? live.mountCount
+      : liveMounts.length - mountPlan.remove.length + mountPlan.create.length;
   const envRevision = yield* nextEnvRevision(env, input.olds, current);
   const fingerprint = fingerprintOf(
     desired,
@@ -2605,9 +2849,10 @@ const converge = Effect.fn(function* (input: Converge) {
     desired.ports === undefined ? (current.rollout?.ports ?? []) : portsComponent(desired.ports),
     desired.git && gitRollout(desired.git, envFile, desired.git.revision),
     swarmComponent(desired.swarm, desired.labels, current.rollout?.swarm),
+    declaredMounts === undefined ? current.rollout?.mounts : mountsComponent(declaredMounts),
   );
-  const wroteInputs = Object.keys(inputs).length > 0 || wroteLabels;
-  const writes = relabel || Object.keys(config).length > 0 || wrotePorts;
+  const wroteInputs = Object.keys(inputs).length > 0 || wroteLabels || movedMounts;
+  const writes = relabel || Object.keys(config).length > 0 || wrotePorts || wroteMounts;
   const rollouts = (serviceExists: boolean) =>
     rolloutCount({
       desired: fingerprint,
@@ -2636,6 +2881,17 @@ const converge = Effect.fn(function* (input: Converge) {
       : undefined;
   const deploying = rollouts(service !== undefined);
   yield* checkMountedPlacement(live, desired.swarm.placement, service);
+  // A server's placement already holds one node, the one checked for it.
+  if (
+    (declaredMounts?.length ?? 0) > 0 &&
+    (writes || deploying > 0) &&
+    placement._tag === "Local"
+  ) {
+    const nodes = yield* DockerApi.nodes(placement);
+    if (nodes?.length !== 1) {
+      return yield* new ApplicationMountsNeedSingleNode({ applicationId, nodes: nodes?.length });
+    }
+  }
   // What the source names must be usable before it is written or built.
   const pushed =
     writes || deploying > 0
@@ -2669,11 +2925,18 @@ const converge = Effect.fn(function* (input: Converge) {
     // then too.
     if (deploying > 0) {
       const settling = [...new Set([...removedPorts, ...portPlan.create.map(portKey)])];
+      const settlingMounts = [
+        ...new Set([
+          ...removedMounts,
+          ...(mountPlan?.create ?? []).map((mount) => mount.mountPath),
+        ]),
+      ];
       book = {
         ...book,
         rolloutPending: true,
         portsPending: deploying === 2 || undefined,
         portsUnsettled: settling.length > 0 ? settling : undefined,
+        mountsUnsettled: nonEmpty(settlingMounts),
       };
     }
     // Until this reconcile returns, the refs it writes count as its own
@@ -2754,6 +3017,73 @@ const converge = Effect.fn(function* (input: Converge) {
     );
   }
 
+  let mounts: ReadonlyArray<ManagedMount> = recordedMounts;
+  if (mountPlan !== undefined && declaredMounts !== undefined) {
+    // Removing a row keeps its volume; a file goes with its row.
+    for (const mount of mountPlan.remove) {
+      yield* guard;
+      yield* MountApi.remove(mount.mountId).pipe(
+        Effect.catchTag("Dokploy.MountNotFound", () => Effect.void),
+      );
+    }
+    for (const change of mountPlan.update) {
+      yield* guard;
+      yield* MountApi.update({
+        mountId: change.mount.mountId,
+        ...(change.mountPath === undefined ? {} : { mountPath: change.mountPath }),
+        ...(change.content === undefined ? {} : { content: change.content }),
+      });
+      if (change.content !== undefined) {
+        yield* checkFileContent(applicationId, change.mount, change.content);
+      }
+    }
+    mounts = [...mountPlan.keep, ...mountPlan.update.map((change) => change.mount)];
+    for (const mount of mountPlan.create) {
+      yield* guard;
+      const row = yield* MountApi.create(
+        mount.type === "volume"
+          ? {
+              applicationId,
+              type: "volume",
+              mountPath: mount.mountPath,
+              volumeName: mount.volumeName,
+            }
+          : {
+              applicationId,
+              type: "file",
+              mountPath: mount.mountPath,
+              filePath: mount.filePath,
+              content: mount.content,
+            },
+      );
+      const managed: ManagedMount =
+        mount.type === "volume"
+          ? { ...mount, mountId: row.mountId }
+          : {
+              key: mount.key,
+              mountId: row.mountId,
+              type: "file",
+              mountPath: mount.mountPath,
+              filePath: mount.filePath,
+            };
+      mounts = [...mounts, managed];
+      book = {
+        ...book,
+        mounts,
+        mountsUnsettled: nonEmpty(
+          (book.mountsUnsettled ?? []).filter((path) => path !== mount.mountPath),
+        ),
+      };
+      yield* checkpointAttempt(input.fqn, TYPE, input.instanceId, attributes(live, book));
+      if (mount.type === "file") yield* checkFileContent(applicationId, managed, mount.content);
+    }
+  }
+  if (declaredMounts !== undefined && (mountPlan?.siblings.length ?? 0) > 0) {
+    yield* session.note(
+      `Application ${live.name} also mounts ${mountPlan!.siblings.join(", ")}, which it does not manage.`,
+    );
+  }
+
   let deployed: RolloutSucceeded | undefined;
   if (deploying > 0) {
     // Swarm's ingress serves moved ports only after a second update of an
@@ -2793,8 +3123,17 @@ const converge = Effect.fn(function* (input: Converge) {
           env: env === undefined ? undefined : swarmEnv(env.text),
           ports: desired.ports,
           removedPorts,
-          swarm: { settings: desired.swarm, mountCount: live.mountCount },
+          swarm: { settings: desired.swarm, mountCount },
           labels: { present: desired.labels ?? {}, absent: removedLabels },
+          ...(declaredMounts === undefined && removedMounts.length === 0
+            ? {}
+            : {
+                mounts: {
+                  appName: live.appName,
+                  present: declaredMounts ?? [],
+                  absent: removedMounts,
+                },
+              }),
         },
         timeout: desired.timeout,
         settle: desired.settle,
@@ -2832,6 +3171,8 @@ const converge = Effect.fn(function* (input: Converge) {
     rolloutPending: undefined,
     portsPending: undefined,
     portsUnsettled: undefined,
+    mounts: declaredMounts === undefined ? current.mounts : mounts,
+    mountsUnsettled: undefined,
     labelKeys: nonEmpty(
       desired.labels === undefined
         ? labelKeys.filter((key) => !removedLabels.includes(key))
@@ -2841,6 +3182,60 @@ const converge = Effect.fn(function* (input: Converge) {
     labelsUnsettled: undefined,
     sourceRefs: writes || deploying > 0 ? [ownRefs] : current.sourceRefs,
   });
+});
+
+/**
+ * `plan` with the content of each file mount it would not write, kept or
+ * only moved, written again when the file on the server does not hold the
+ * declared content or cannot be read. Dokploy's row can match while the
+ * file does not.
+ */
+const checkFilesOnDisk = Effect.fn(function* (
+  plan: MountPlan,
+  declared: ReadonlyArray<DesiredMount>,
+) {
+  /** The declared content when the file on the server does not hold it, or `undefined`. */
+  const stale = Effect.fn(function* (mount: ManagedMount) {
+    const wanted = declared.find((other) => other.key === mount.key);
+    if (mount.type !== "file" || wanted?.type !== "file") return undefined;
+    const seen = yield* MountApi.readFileContent(mount.mountId).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    return seen !== undefined && Redacted.value(seen) === Redacted.value(wanted.content)
+      ? undefined
+      : wanted.content;
+  });
+  const keep: Array<ManagedMount> = [];
+  const update: Array<MountUpdate> = [];
+  for (const change of plan.update) {
+    const content = change.content ?? (yield* stale(change.mount));
+    update.push(content === undefined ? change : { ...change, content });
+  }
+  for (const mount of plan.keep) {
+    const content = yield* stale(mount);
+    if (content === undefined) keep.push(mount);
+    else update.push({ mount, content });
+  }
+  return { ...plan, keep, update } satisfies MountPlan;
+});
+
+/**
+ * Fail with {@link ApplicationMountContentUnverified} unless the file of
+ * `mount` on the server holds `content`. The content is only compared.
+ */
+const checkFileContent = Effect.fn(function* (
+  applicationId: string,
+  mount: ManagedMount,
+  content: Redacted.Redacted<string>,
+) {
+  const seen = yield* MountApi.readFileContent(mount.mountId);
+  if (Redacted.value(seen) !== Redacted.value(content)) {
+    return yield* new ApplicationMountContentUnverified({
+      applicationId,
+      key: mount.key,
+      mountId: mount.mountId,
+    });
+  }
 });
 
 /**
@@ -2861,6 +3256,14 @@ const checkGitTarget = Effect.fn(function* (
   }
   yield* checkGitHost(applicationId, placement);
 });
+
+/** The content the props `olds` gave file mount `key`, or `undefined`. */
+const previousContent = (olds: unknown, key: string) => {
+  const mount = (olds as { readonly mounts?: Record<string, unknown> } | undefined)?.mounts?.[key];
+  if (!isObject(mount) || mount.type !== "file") return undefined;
+  const content = mount.content;
+  return Redacted.isRedacted(content) ? Redacted.value(content) : content;
+};
 
 /** Whether the source props `olds` held give the same credentials as `desired`. */
 const sameCredentials = (olds: unknown, desired: DesiredCredentials) => {
@@ -3400,6 +3803,20 @@ export const ApplicationProvider = () =>
           portsComponent(desired.ports),
           portsComponent(output.ports.map(({ portId: _, ...port }) => port)),
         );
+      // A file's content never reaches state, so a change shows against
+      // the last props.
+      const mountsChanged =
+        desired.mounts !== undefined &&
+        (!sameJson(
+          mountsComponent(resolveMounts(output.appName, desired.mounts)),
+          mountsComponent(output.mounts ?? []),
+        ) ||
+          (output.mountsUnsettled ?? []).length > 0 ||
+          desired.mounts.some(
+            (mount) =>
+              mount.type === "file" &&
+              previousContent(olds, mount.key) !== Redacted.value(mount.content),
+          ));
       const envFile = desired.envFile ?? (output.adopted ? output.envFile : false);
       // A managed Swarm setting changed when the row holds another value,
       // or the last rollout deployed another one.
@@ -3439,6 +3856,7 @@ export const ApplicationProvider = () =>
         !sameJson(desired.resources, output.resources) ||
         envChanged ||
         portsChanged ||
+        mountsChanged ||
         swarmChanged ||
         labelsChanged;
       return changed ? { action: "update" as const } : undefined;

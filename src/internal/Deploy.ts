@@ -43,6 +43,7 @@ import {
   type SendPolicy,
   type Step,
 } from "./DeployQueue.ts";
+import { runsMounts, type MountCheck } from "./Mounts.ts";
 import { portKey } from "./Ports.ts";
 import { runsLabels, runsSettings, type LabelCheck, type SwarmSettings } from "./Swarm.ts";
 
@@ -355,6 +356,8 @@ export interface RuntimeConfig {
     | undefined;
   /** Managed container labels, or `undefined` when none are managed. */
   readonly labels: LabelCheck | undefined;
+  /** Managed mounts, or `undefined` when none are checked. */
+  readonly mounts?: MountCheck;
 }
 
 /** What one rollout must reach. */
@@ -558,7 +561,8 @@ export const isFailedTask = (task: Task) =>
 
 /**
  * Whether the service runs `config`: the ports it must publish, and none
- * of the removed ones. Dokploy leaves an empty command or argument list out
+ * of the removed ones, and the mounts it must have, and none on a removed
+ * path. Dokploy leaves an empty command or argument list out
  * of the spec. The arguments and env are compared without being read out
  * anywhere else.
  */
@@ -572,7 +576,8 @@ const runsConfig = (service: Service, config: RuntimeConfig) =>
   !service.ports.some((port) => config.removedPorts.includes(portKey(port))) &&
   (config.swarm === undefined ||
     runsSettings(config.swarm.settings, service.settings, config.swarm.mountCount)) &&
-  (config.labels === undefined || runsLabels(config.labels, service.labels));
+  (config.labels === undefined || runsLabels(config.labels, service.labels)) &&
+  (config.mounts === undefined || runsMounts(config.mounts, service.mounts));
 
 /**
  * One step of the waiter: judge a poll's reads against what earlier polls

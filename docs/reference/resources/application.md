@@ -1,6 +1,6 @@
 # `Dokploy.Application`
 
-An application that runs a Docker image or an image Dokploy builds from a Git repository. The resource manages published ports for the Swarm service on the Dokploy server or a remote server registered with [`Dokploy.Server`](server.md).
+An application that runs a Docker image or an image Dokploy builds from a Git repository. The resource manages published ports, named volumes, and managed files for the Swarm service on the Dokploy server or a remote server registered with [`Dokploy.Server`](server.md).
 
 ```ts
 const web = yield* Dokploy.Application("Web", {
@@ -14,6 +14,10 @@ const web = yield* Dokploy.Application("Web", {
   replicas: 2,
   resources: { memoryLimitBytes: 268435456, cpuLimit: 0.5 },
   ports: [{ published: 8080, target: 80 }],
+  mounts: {
+    data: { type: "volume", mountPath: "/data" },
+    config: { type: "file", mountPath: "/app/config.json", content: '{"debug":false}' },
+  },
   healthCheck: { test: ["CMD", "/whoami", "-h"], interval: "5 seconds", retries: 3 },
   updateConfig: { parallelism: 1, order: "start-first", failureAction: "rollback" },
   labels: { team: "web" },
@@ -57,13 +61,14 @@ The provider always manages `command`, `args`, `replicas`, and `resources`.
 
 ## Attributes
 
-The attributes are `applicationId`, `appName`, `name`, `description`, `environmentId`, `projectId`, `serverId`, `nodeId`, `image`, `source`, `envFile`, `command`, `args`, `replicas`, `resources`, `envRevision`, `ports`, `swarm`, `labels`, `labelKeys`, `labelsPending`, `labelsUnsettled`, `rollout`, `deploymentId`, `commit`, `serviceId`, `rolloutPending`, `portsPending`, `portsUnsettled`, `neverDeployed`, `markerValue`, `target`, `adopted`, and `claimed`.
+The attributes are `applicationId`, `appName`, `name`, `description`, `environmentId`, `projectId`, `serverId`, `nodeId`, `image`, `source`, `envFile`, `command`, `args`, `replicas`, `resources`, `envRevision`, `ports`, `mounts`, `mountsUnsettled`, `swarm`, `labels`, `labelKeys`, `labelsPending`, `labelsUnsettled`, `rollout`, `deploymentId`, `commit`, `serviceId`, `rolloutPending`, `portsPending`, `portsUnsettled`, `neverDeployed`, `markerValue`, `target`, `adopted`, and `claimed`.
 
 Identity and source:
 
 - `appName` is the Swarm service name.
 - On a remote server, `serverId` identifies the server. `nodeId` records the Swarm node that the provider verified for the application.
 - Each entry of `ports` carries its `portId`.
+- Each entry of `mounts` carries its `key`, `mountId`, `type`, and `mountPath`, with `volumeName` for a volume and `filePath` for a file. A file's content never reaches state, not even as a digest.
 - `envRevision` is a random value that changes whenever the env value changes. It is not derived from the values.
 - `source` is the source that the row holds. A Git URL that the provider does not accept reads as `null`, so its text never reaches state.
 - `commit` is the full hash of the commit that a Git build checked out. It is present when Dokploy has recorded the commit on the deployment by the time the rollout succeeds. It says what was cloned, not what the image holds. Switching to a Docker image clears it.
@@ -83,6 +88,7 @@ Bookkeeping:
 - `rolloutPending`, `portsPending`, and `portsUnsettled` are the provider's own bookkeeping, not settings.
 - State carries them while a deploy that rolls out is part way through. The next deploy then rolls out again. It rolls out twice when the interrupted deploy moved ports.
 - `portsUnsettled` lists the port keys that the interrupted deploy was creating or removing.
+- `mountsUnsettled` lists the mount paths that the interrupted deploy was creating, removing, or moving away from.
 - An interrupted deploy that changed only the name, description, or label leaves these fields unset.
 - `neverDeployed` marks an application that this resource created and has not yet sent a deploy for.
 
@@ -241,7 +247,7 @@ The provider records what the last successful rollout deployed, per input. The i
 
 - The image, or the Git source with its build settings, env-file setting, and `revision`.
 - The command, args, replicas, and limits.
-- The env and the ports.
+- The env, the ports, and the mounts: each key's type, volume or file, and path.
 - Each managed Swarm setting and the managed labels.
 
 A deploy rolls out only in these cases:
@@ -250,7 +256,7 @@ A deploy rolls out only in these cases:
 - The deploy had to rewrite an input that someone changed in the dashboard.
 - The last deploy did not finish.
 
-Leaving out `env`, `ports`, a Swarm setting, or `labels` keeps the last value, so it restarts nothing. A failed rollout records nothing, so the next deploy deploys again.
+Leaving out `env`, `ports`, `mounts`, a Swarm setting, or `labels` keeps the last value, so it restarts nothing. A file's content is not an input: Dokploy writes the file on the server at once, and the running container sees it. A failed rollout records nothing, so the next deploy deploys again.
 
 ## Ports
 
@@ -280,6 +286,45 @@ A deploy that changes the published ports deploys twice, because Swarm's ingress
 
 - A deploy puts back a port row that someone moved in the dashboard.
 - A port move stopped before both deploys succeeded. The next deploy deploys twice even when the rows already match the props.
+
+## Mounts
+
+`mounts` maps a stable key to a named volume or a managed file. A key is 1 to 32 lowercase letters, digits, and inner dashes.
+
+- `{ type: "volume", mountPath, volumeName? }` mounts a named Docker volume whole. `volumeName` defaults to `<appName>-<key>`.
+- `{ type: "file", mountPath, content }` makes Dokploy write `content` to `files/alchemy-<key>` in the application's folder on the server, and bind that file on `mountPath`. `content` is a string or a `Redacted` string.
+- `mountPath` is an absolute, normalized path in the container: not `/`, with no empty, `.`, or `..` segment, no trailing slash, and no whitespace, control character, comma, or colon. Each path and each `volumeName` appears once.
+- Bind mounts of host paths are not supported, and fail with `ApplicationInvalidProps`.
+- When you omit `mounts`, the provider leaves the live mounts unchanged, reads none, and they stay recorded.
+- When you set `mounts`, it lists every mount that this resource manages.
+
+For the mounts that this resource made, the provider does the following:
+
+- It moves a mount in place when its `mountPath` changes, and deploys. The volume stays the same.
+- It writes a file's new content in place and deploys nothing. It then reads the file back from the server, and fails with `ApplicationMountContentUnverified` unless it holds the content. Every deploy that sets `mounts` also reads each file back, and writes the content again when the file on the server differs.
+- It makes a mount again when its row is gone, on the same volume or file, and deploys.
+- It deletes a mount when the map drops its key, and deploys. Dokploy deletes a file with its row. A volume stays, with its data.
+- After a deploy, the service must mount each volume whole on its path and each file from the application's `files` folder on its path, and mount nothing on a path that a managed mount left. Otherwise the rollout fails with `config-changed`.
+
+The provider never switches a key to another volume, which could mount an empty one in place of the data:
+
+- A key whose `type` or `volumeName` changes fails with `ApplicationMountChanged` before any write. Declare the new mount under a new key.
+- A managed mount whose row now has another type, volume, or file than this resource wrote fails with `ApplicationMountChanged` before any write. Put it back in the dashboard, or remove it there and drop its key.
+- Because the default volume name holds the `appName`, a replaced application gets new, empty volumes. Set `volumeName` when the data must follow a replacement.
+
+The provider never changes or takes over a mount that this resource did not make:
+
+- Such a mount on a path that the props list, or one that uses a volume or file that the props list, fails the deploy with `ApplicationMountConflict`, before any write. The deploy fails even when the mount matches the props exactly. This includes the mounts of an adopted application.
+- A mount made outside the stack on another path stays unchanged, and a note names its path.
+- After an interrupted deploy, a mount on a path in `mountsUnsettled` fails the next deploy with `ApplicationMountConflict`, even when the props no longer list it, because nothing proves who made it. Delete the row in the dashboard and deploy again.
+
+Volumes and files stay on the node that holds them. A deploy that sets `mounts` and writes or deploys therefore needs a Swarm of exactly one node. On the Dokploy server, other Swarms fail with `ApplicationMountsNeedSingleNode` before any write. A remote server is always one node.
+
+Limits:
+
+- Dokploy shows a file's content in plain text in the dashboard and in its API. `Redacted` keeps it out of the plan and state only.
+- A file's content never reaches state, so a plan finds a content change only against the last props. A file changed in the dashboard or on the server is put back at the next deploy that sets `mounts`.
+- The provider does not back up or copy volumes. Use [`Dokploy.VolumeBackup`](volume-backup.md) separately.
 
 ## Swarm settings
 
@@ -312,7 +357,7 @@ Invalid settings fail with `ApplicationInvalidProps` before anything is written.
 
 ## Placement and mounts
 
-Without `placement`, Dokploy pins an application with mounts to a manager node, where its volumes and bind mounts are.
+Without `placement`, Dokploy pins an application with mounts to a manager node, where its volumes and bind mounts are. A deploy that adds the first mount or removes the last one changes that default, and the rollout check expects the default for the mounts that the deploy leaves.
 
 - On an application with mounts, a deploy must not run the tasks under another placement than the Swarm service runs. Such a deploy fails with `ApplicationUnsupported` (`placement`) before anything is written.
 - The placement that counts is the declared `placement`. When you omit `placement`, it is the placement saved in Dokploy, which the next deploy applies even if it was never deployed.
@@ -387,12 +432,12 @@ Destroy runs these checks first:
 - Destroy fails with `ServiceUnverifiable` when the provider can neither find the service nor show it absent.
 - After either service error, nothing is deleted and state is kept.
 
-After the delete, the provider confirms that the application is gone. On the Dokploy server, it waits up to 30 seconds for the tasks to stop. Named Docker volumes and pulled images stay.
+After the delete, the provider confirms that the application is gone. On the Dokploy server, it waits up to 30 seconds for the tasks to stop. Named Docker volumes, the managed ones included, and pulled images stay. Remove a volume with `docker volume rm` once you no longer need its data.
 
 Special cases:
 
 - **An interrupted create.** Destroy deletes an application whose create was interrupted before its label only when its `appName` is exactly this resource's generated `appName`. Otherwise destroy fails with `ApplicationOwnershipChanged`. Delete the application by hand in the dashboard and drop the resource from state.
-- **An adopted application.** Destroy keeps the application and removes only the label.
+- **An adopted application.** Destroy keeps the application and removes only the label. Its ports and mounts stay too.
 - **A candidate.** Destroy keeps a candidate whose adoption never completed. It removes the candidate's label only when the label is exactly the adopted marker that this resource would have written for that application. That case follows an adoption interrupted right after the label write. Otherwise destroy changes nothing.
 - **A refused destroy.** After a destroy that was refused part way, the next deploy resumes the application. If that deploy stops part way, state keeps its unfinished rollout too. The deploy after it then writes and deploys again, and does not count the old rollout as done.
 
