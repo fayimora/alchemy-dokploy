@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { Data, Redacted } from "effect";
 import type { ServiceMount } from "../api/docker.ts";
 import type { LiveMount } from "../api/mount.ts";
@@ -94,6 +95,13 @@ export const filePathOf = (key: string) => `alchemy-${key}`;
 export const fileSource = (appName: string, filePath: string) =>
   `/etc/dokploy/applications/${appName}/files/${filePath}`;
 
+/**
+ * The file a row's `filePath` names under the application's `files`
+ * folder. Dokploy joins the two with `path.join`, so `./alchemy-k`,
+ * `alchemy-k/` and `alchemy-k` all name the same file.
+ */
+const backingFile = (filePath: string) => posix.join("files", filePath).replace(/\/+$/, "");
+
 /** The declared mounts with their volume names and file paths, for `appName`. */
 export const resolveMounts = (
   appName: string,
@@ -111,9 +119,9 @@ const sourceOf = (mount: DesiredMount | ManagedMount) =>
 /**
  * The mounts as one sorted list of `key=type:source:mountPath`, for
  * comparing rollouts. Content is not part of it, so neither state nor a
- * log ever holds it or a digest of it: a reconcile that writes a file's
- * content deploys because it wrote, and records the rollout pending until
- * the deploy succeeds.
+ * log ever holds it or a digest of it: a reconcile deploys when it writes
+ * a file's content or the props change it, and records the rollout
+ * pending until the deploy succeeds.
  */
 export const mountsComponent = (
   mounts: ReadonlyArray<DesiredMount | ManagedMount>,
@@ -122,11 +130,16 @@ export const mountsComponent = (
     .map((mount) => `${mount.key}=${mount.type}:${sourceOf(mount)}:${mount.mountPath}`)
     .toSorted();
 
+/** The volume names a {@link mountsComponent} mounts. */
+export const mountedVolumes = (component: ReadonlyArray<string>): ReadonlySet<string> =>
+  new Set(component.flatMap((entry) => /^[^=]+=volume:([^:]+):/.exec(entry)?.[1] ?? []));
+
 /**
- * A live mount that state does not record holds a path, a file or a volume
- * the props declare, or a path an interrupted deploy of this resource was
- * writing. Nothing proves who made the row, so it is never changed or taken
- * over, even when it matches the props. Nothing was written.
+ * A live mount that state does not record holds a path or a volume the
+ * props declare, a file this resource would write or delete, or a path an
+ * interrupted deploy of this resource was writing. Nothing proves who made
+ * the row, so it is never changed or taken over, even when it matches the
+ * props. Nothing was written.
  */
 export class ApplicationMountConflict extends Data.TaggedError("Dokploy.ApplicationMountConflict")<{
   readonly applicationId: string;
@@ -134,7 +147,7 @@ export class ApplicationMountConflict extends Data.TaggedError("Dokploy.Applicat
   readonly mountPath: string;
 }> {
   override get message() {
-    return `Dokploy application ${this.applicationId} already has a mount on ${this.mountPath} (row ${this.mountId}), or one that uses a volume or file the props declare, which this resource does not manage, so no mount was changed. Remove that mount in the dashboard and deploy again, or declare the mount on another path. If no deploy of this resource was interrupted while writing ${this.mountPath}, leaving it out of the props also works.`;
+    return `Dokploy application ${this.applicationId} already has a mount on ${this.mountPath} (row ${this.mountId}), which this resource does not manage. It is on a declared path, uses a declared volume, or shares the file of a mount this resource would write or remove, so no mount was changed. Remove that mount in the dashboard and deploy again, or declare the mount on another path. If no deploy of this resource was interrupted while writing ${this.mountPath}, leaving it out of the props also works.`;
   }
 }
 
@@ -208,8 +221,10 @@ const holds = (live: LiveMount, mount: ManagedMount) =>
  * - A recorded row that now has another type, volume or file, and a key
  *   the props give another type or volume, is an {@link ApplicationMountChanged}.
  * - A live row that state does not record is never changed. One on a path
- *   the props declare or an `unsettled` path, or one that uses a declared
- *   volume or file, is an {@link ApplicationMountConflict}.
+ *   the props declare or an `unsettled` path, one that uses a declared
+ *   volume, or one whose file is, once normalized, a declared or recorded
+ *   file, which a write or delete of the managed row would change, is an
+ *   {@link ApplicationMountConflict}.
  *
  * `desired` undefined means the props leave mounts alone: nothing is
  * written and the recorded rows stay recorded. A recorded row that now
@@ -231,14 +246,18 @@ export const planMounts = (
   const volumes = new Set(
     (desired ?? []).flatMap((mount) => (mount.type === "volume" ? [mount.volumeName] : [])),
   );
+  // Dokploy deletes a file with its row and writes it on create or update,
+  // so a file the props declare or a managed row holds is never shared.
   const files = new Set(
-    (desired ?? []).flatMap((mount) => (mount.type === "file" ? [mount.filePath] : [])),
+    (desired === undefined ? [] : [...desired, ...recorded]).flatMap((mount) =>
+      mount.type === "file" ? [backingFile(mount.filePath)] : [],
+    ),
   );
   const held = unrecorded.find(
     (row) =>
       paths.has(row.mountPath) ||
       (row.volumeName !== null && volumes.has(row.volumeName)) ||
-      (row.filePath !== null && files.has(row.filePath)),
+      (row.filePath !== null && files.has(backingFile(row.filePath))),
   );
   if (held !== undefined) {
     return new ApplicationMountConflict({

@@ -54,6 +54,7 @@ import {
   MOUNT_KEY,
   mountPathProblem,
   mountsComponent,
+  mountedVolumes,
   planMounts,
   resolveMounts,
   VOLUME_NAME,
@@ -1134,6 +1135,24 @@ export class ApplicationMountsNeedSingleNode extends Data.TaggedError(
         ? "The Swarm node list could not be read"
         : `Swarm lists ${this.nodes} nodes`;
     return `Dokploy application ${this.applicationId} declares mounts, whose volumes and files stay on the node that holds them, so it deploys only to a Swarm of exactly one node. ${found}, so nothing was written.`;
+  }
+}
+
+/**
+ * The application's Swarm service is gone, and Docker on its placement
+ * does not show a named volume that its last rollout mounted and the next
+ * deploy would mount again, or the volume listing could not be read.
+ * Docker would make a missing volume again, empty, so nothing was written.
+ */
+export class ApplicationMountVolumeMissing extends Data.TaggedError(
+  "Dokploy.ApplicationMountVolumeMissing",
+)<{
+  readonly applicationId: string;
+  readonly key: string;
+  readonly volumeName: string;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} has no Swarm service, and Docker on its node does not show volume ${this.volumeName} of mount ${this.key}, which its last deploy mounted, or the volume list could not be read. A deploy would mount a new, empty volume in its place, so nothing was written. Restore the volume, or declare the mount under a new key, and deploy again.`;
   }
 }
 
@@ -2844,6 +2863,13 @@ const converge = Effect.fn(function* (input: Converge) {
   );
   const leftPaths =
     declaredMounts === undefined ? [] : recordedMounts.map((mount) => mount.mountPath);
+  // An unfinished change of this resource made the only mounts, after a
+  // rollout that deployed none: the service may still run Dokploy's
+  // placement for no mounts until the pending deploy pins it.
+  const firstMount =
+    current.rolloutPending === true &&
+    (current.rollout?.mounts ?? []).length === 0 &&
+    (liveMounts ?? []).every((row) => recordedMountIds.has(row.mountId));
   const removedMounts = [...new Set([...leftPaths, ...mountsUnsettled])].filter(
     (path) => !keptPaths.has(path),
   );
@@ -2872,7 +2898,15 @@ const converge = Effect.fn(function* (input: Converge) {
     swarmComponent(desired.swarm, desired.labels, current.rollout?.swarm),
     declaredMounts === undefined ? current.rollout?.mounts : mountsComponent(declaredMounts),
   );
-  const wroteInputs = Object.keys(inputs).length > 0 || wroteLabels || wroteMounts;
+  // A file whose content the props change deploys even when Dokploy
+  // already holds it, as after an edit in the dashboard: the running
+  // process may have read the old one. The content is only compared.
+  const filesChanged = (declaredMounts ?? []).some(
+    (mount) =>
+      mount.type === "file" &&
+      previousContent(input.olds, mount.key) !== Redacted.value(mount.content),
+  );
+  const wroteInputs = Object.keys(inputs).length > 0 || wroteLabels || wroteMounts || filesChanged;
   const writes = relabel || Object.keys(config).length > 0 || wrotePorts || wroteMounts;
   const rollouts = (serviceExists: boolean) =>
     rolloutCount({
@@ -2901,10 +2935,31 @@ const converge = Effect.fn(function* (input: Converge) {
         )
       : undefined;
   const deploying = rollouts(service !== undefined);
-  yield* checkMountedPlacement(live, desired.swarm.placement, service);
+  const unpinned = yield* checkMountedPlacement(live, desired.swarm.placement, service, firstMount);
+  // A service gone since a rollout mounted a volume would be made again on
+  // an empty one: Docker creates a missing named volume. Each volume the
+  // last rollout mounted and this deploy mounts again must be listed on
+  // the placement; a listing that fails or is empty proves nothing.
+  if (service === undefined && deploying > 0 && current.neverDeployed !== true) {
+    const deployedVolumes = mountedVolumes(current.rollout?.mounts ?? []);
+    for (const mount of keptMounts) {
+      if (mount.type !== "volume" || !deployedVolumes.has(mount.volumeName)) continue;
+      if (!(yield* DockerApi.volumeListed(mount.volumeName, placement))) {
+        return yield* new ApplicationMountVolumeMissing({
+          applicationId,
+          key: mount.key,
+          volumeName: mount.volumeName,
+        });
+      }
+    }
+  }
   // A server's placement already holds one node, the one checked for it,
   // and the node state recorded. Mounts the props omit still deploy.
-  if (keptMounts.length > 0 && (writes || deploying > 0) && placement._tag === "Local") {
+  if (
+    (keptMounts.length > 0 || unpinned) &&
+    (writes || deploying > 0) &&
+    placement._tag === "Local"
+  ) {
     const nodes = yield* DockerApi.nodes(placement);
     if (nodes?.length !== 1) {
       return yield* new ApplicationMountsNeedSingleNode({ applicationId, nodes: nodes?.length });
@@ -3588,20 +3643,34 @@ const checkGitHost = Effect.fn(function* (applicationId: string, placement: Dock
  * the declared placement, or else the row's, which may never have been
  * deployed, so fail unless it is the one `service` runs, or with no
  * service, the row's.
+ *
+ * With `firstMount`, the mounts come from an unfinished change of this
+ * resource after a rollout that deployed none, so a service that mounts
+ * nothing and runs Dokploy's default for no mounts passes too, when the
+ * next deploy applies Dokploy's default. Then the answer is `true`, and
+ * the deploy must still check that the Swarm has one node.
  */
 const checkMountedPlacement = (
   live: ApplicationApi.ApplicationDetail,
   declared: SwarmSettings["placement"],
   service: DockerApi.Service | undefined,
-) => {
-  if (live.mountCount === 0) return Effect.void;
+  firstMount = false,
+): Effect.Effect<boolean, ApplicationUnsupported> => {
+  if (live.mountCount === 0) return Effect.succeed(false);
   const next = declared === undefined ? live.placementSwarm : declared;
   const stays =
     service === undefined
       ? samePlacement(next, live.placementSwarm, live.mountCount)
       : SWARM.placement.runs(next, service.settings.placement, live.mountCount);
-  return stays
-    ? Effect.void
+  if (stays) return Effect.succeed(false);
+  const unpinned =
+    firstMount &&
+    next === null &&
+    service !== undefined &&
+    service.mounts.length === 0 &&
+    SWARM.placement.runs(null, service.settings.placement, 0);
+  return unpinned
+    ? Effect.succeed(true)
     : Effect.fail(
         new ApplicationUnsupported({ applicationId: live.applicationId, field: "placement" }),
       );

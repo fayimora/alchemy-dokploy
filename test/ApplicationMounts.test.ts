@@ -170,17 +170,22 @@ const dockerMounts = (rows: ReadonlyArray<Row>) =>
 /**
  * A fake Dokploy whose mounts start as `initial`, with a Swarm of one node,
  * where every deploy succeeds and makes the service mount what the rows
- * hold then. `disk` overrides what a file reads back as.
+ * hold then. `disk` overrides what a file reads back as. The service
+ * first mounts `running`, by default `initial`, or with `gone` does not
+ * exist until the first deploy.
  */
 const fakeApp = (
   initial: ReadonlyArray<Row>,
   extra: Record<string, Route> = {},
   disk?: (row: Row) => string | null,
+  service: { readonly running?: ReadonlyArray<Row>; readonly gone?: boolean } = {},
 ) => {
   let rows = initial.map((row) => ({ ...row }));
-  let deployed = initial.map((row) => ({ ...row }));
+  let deployed = (service.running ?? initial).map((row) => ({ ...row }));
   let deploys = 0;
   let next = 0;
+  // A service the first deploy makes starts at ForceUpdate 0.
+  const forced = () => (service.gone ? deploys - 1 : deploys);
   const time = "2026-11-30T02:46:27.570Z";
   const later = "2026-11-30T02:46:28.570Z";
   const fake = instance({
@@ -257,17 +262,19 @@ const fakeApp = (
         return ok({
           ServiceID: SERVICE_ID,
           CreatedAt: later,
-          Spec: { ForceUpdate: deploys, ContainerSpec: { Image: "traefik/whoami:v1.10" } },
+          Spec: { ForceUpdate: forced(), ContainerSpec: { Image: "traefik/whoami:v1.10" } },
         });
       }
-      if (asked !== SERVICE_ID && asked !== APP) return ok({});
+      if ((asked !== SERVICE_ID && asked !== APP) || (service.gone && deploys === 0)) {
+        return ok({});
+      }
       return ok({
         ID: SERVICE_ID,
         Spec: {
           Name: APP,
           Mode: { Replicated: { Replicas: 1 } },
           TaskTemplate: {
-            ForceUpdate: deploys,
+            ForceUpdate: forced(),
             ContainerSpec: {
               Image: "traefik/whoami:v1.10",
               Labels: { "dokploy.application.id": "a1" },
@@ -505,6 +512,46 @@ describe("planMounts", () => {
     }),
   );
 
+  it.effect.each([
+    ["the same name", "alchemy-config"],
+    ["a ./ alias", "./alchemy-config"],
+    ["a trailing slash", "alchemy-config/"],
+    ["a .. alias", "x/../alchemy-config"],
+  ] as const)("refuses an unrecorded row whose file is a managed one under %s", ([, filePath]) =>
+    Effect.gen(function* () {
+      const sibling = liveRow(fileRow({ mountId: "x", mountPath: "/elsewhere", filePath }));
+      const live = [volumeRow(), fileRow()].map(liveRow);
+      // Rewriting the file and deleting it with a dropped key would both change theirs.
+      const kept = yield* desiredOf(props.mounts);
+      const dropped = yield* desiredOf({ data: props.mounts!.data! });
+      for (const desired of [kept, dropped]) {
+        expect(planMounts("a1", desired, managed, [...live, sibling])).toMatchObject({
+          _tag: "Dokploy.ApplicationMountConflict",
+          mountId: "x",
+        });
+      }
+      // Props that omit mounts write and delete nothing.
+      expect(planMounts("a1", undefined, managed, [...live, sibling])).toMatchObject({
+        remove: [],
+        siblings: ["/elsewhere"],
+      });
+    }),
+  );
+
+  it.effect("keeps an unrecorded file mount that shares no managed file", () =>
+    Effect.gen(function* () {
+      const desired = yield* desiredOf({ data: props.mounts!.data! });
+      const sibling = fileRow({ mountId: "x", mountPath: "/elsewhere", filePath: "theirs" });
+      const plan = planMounts(
+        "a1",
+        desired,
+        managed,
+        [volumeRow(), fileRow(), sibling].map(liveRow),
+      );
+      expect(plan).toMatchObject({ remove: [managed[1]], siblings: ["/elsewhere"] });
+    }),
+  );
+
   it("refuses an unrecorded row on an unsettled path even when the props leave mounts alone", () => {
     const plan = planMounts("a1", undefined, [], [liveRow(volumeRow())], ["/data"]);
     expect(plan).toMatchObject({ _tag: "Dokploy.ApplicationMountConflict", mountPath: "/data" });
@@ -704,6 +751,47 @@ describe("Application mounts reconcile", () => {
       }),
   );
 
+  it.live(
+    "deploys new content the dashboard already wrote, and keeps it pending until it succeeds",
+    () =>
+      Effect.gen(function* () {
+        const news = {
+          ...withContent('{"v":2}'),
+          rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+        } satisfies ApplicationProps;
+        const already = [volumeRow(), fileRow({ content: '{"v":2}' })];
+        // The fake never lists the deploy, so the rollout fails.
+        const { fake } = fakeApp(already, { "deployment.all": ok([]) });
+        const { attr, error } = yield* Effect.gen(function* () {
+          const error = yield* Effect.flip(reconcile(output, news));
+          const state = yield* yield* State.State;
+          const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+          return { attr: (row as unknown as { readonly attr: ApplicationAttributes }).attr, error };
+        }).pipe(provide(fake, { Res: engineRow(output) }));
+        expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+        expect(attr.rolloutPending).toBe(true);
+        expect(JSON.stringify([attr, error.message])).not.toContain('{"v":2}');
+
+        const again = fakeApp(already);
+        const retry = { ...news, rollout: quick };
+        const result = yield* reconcile(attr, retry, retry).pipe(provide(again.fake));
+        expect(written(again.fake.calls)).toEqual({ "application.deploy": 1 });
+        expect(result.rolloutPending).toBe(undefined);
+        expect(JSON.stringify(result)).not.toContain('{"v":2}');
+      }),
+  );
+
+  it.live("deploys new content the dashboard already wrote, though nothing is written", () =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp([volumeRow(), fileRow({ content: '{"v":2}' })]);
+      const news = { ...withContent('{"v":2}'), rollout: quick };
+      const result = yield* reconcile(output, news).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+      expect(result.deploymentId).not.toBe(output.deploymentId);
+      expect(JSON.stringify(result)).not.toContain('{"v":2}');
+    }),
+  );
+
   it.effect("writes the content again when the file on the server differs from the row", () =>
     Effect.gen(function* () {
       const { fake } = fakeApp([volumeRow(), fileRow()], {}, () => "tampered");
@@ -858,6 +946,115 @@ describe("Application mounts reconcile", () => {
         });
         expect(written(left.fake.calls)).toEqual({});
       }),
+  );
+});
+
+describe("Application mounts after an interrupted first mount", () => {
+  // A run made the first mounts and stopped before its deploy: the service
+  // still mounts nothing and runs Dokploy's placement for no mounts.
+  const pending: ApplicationAttributes = {
+    ...output,
+    rollout: { ...output.rollout!, mounts: undefined },
+    rolloutPending: true,
+  };
+  const twoNodes = {
+    "swarm.getNodes": ok([
+      { ID: "n1", Status: "Ready", Availability: "Active" },
+      { ID: "n2", Status: "Ready", Availability: "Active" },
+    ]),
+  };
+
+  it.live("deploys the pending mounts, which pins the service to the manager", () =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp([volumeRow(), fileRow()], {}, undefined, { running: [] });
+      const result = yield* reconcile(pending, { ...props, rollout: quick }).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+      expect(result.rolloutPending).toBe(undefined);
+      expect(result.rollout?.mounts).toEqual(mountsComponent(managed));
+    }),
+  );
+
+  it.live("deploys a retry that drops the pending mounts", () =>
+    Effect.gen(function* () {
+      const { fake, rows } = fakeApp([volumeRow(), fileRow()], {}, undefined, { running: [] });
+      const result = yield* reconcile(pending, { ...props, mounts: {}, rollout: quick }).pipe(
+        provide(fake),
+      );
+      expect(written(fake.calls)).toEqual({ "mounts.remove": 2, "application.deploy": 1 });
+      expect(rows()).toEqual([]);
+      expect(result.mounts).toEqual([]);
+    }),
+  );
+
+  const theirs = fileRow({ mountId: "theirs", mountPath: "/x", filePath: "x" });
+  it.effect.each([
+    ["no rollout is pending", { ...pending, rolloutPending: undefined }, [], props],
+    ["the last rollout deployed mounts", { ...pending, rollout: output.rollout }, [], props],
+    ["a mount state does not record is live", pending, [theirs], props],
+  ] as const)("refuses the placement when %s", ([, current, extra, news]) =>
+    Effect.gen(function* () {
+      const live = [volumeRow(), fileRow(), ...extra];
+      const { fake } = fakeApp(live, {}, undefined, { running: [] });
+      const error = yield* Effect.flip(
+        reconcile(current, { ...news, replicas: 2 }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field: "placement" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses a retry that drops the pending mounts on a Swarm of two nodes", () =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp([volumeRow(), fileRow()], twoNodes, undefined, { running: [] });
+      const error = yield* Effect.flip(
+        reconcile(pending, { ...props, mounts: {} }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationMountsNeedSingleNode", nodes: 2 });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+});
+
+describe("Application mounts when the service is gone", () => {
+  const DATA = APP + "-data";
+  // A deploy is due, as after one that stopped part way.
+  const pending: ApplicationAttributes = { ...output, rolloutPending: true };
+  const volumes = (...names: ReadonlyArray<string>) => ({
+    "dockerVolume.getVolumes": ok(names.map((Name) => ({ Name }))),
+  });
+  const { mounts: _, ...omitted } = props;
+  const withCache: ApplicationProps = {
+    ...props,
+    mounts: { ...props.mounts, cache: { type: "volume", mountPath: "/cache" } },
+  };
+
+  it.effect.each([
+    ["the volume listing is empty", props, volumes()],
+    ["the props omit mounts", omitted, volumes(APP + "-other")],
+  ] as const)("refuses to deploy on a new volume when %s", ([, news, extra]) =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp([volumeRow(), fileRow()], extra, undefined, { gone: true });
+      const error = yield* Effect.flip(reconcile(pending, news).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationMountVolumeMissing",
+        key: "data",
+        volumeName: DATA,
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.live.each([
+    ["the deployed volume is listed", props],
+    ["a new volume is not listed yet", withCache],
+  ] as const)("deploys when %s", ([, news]) =>
+    Effect.gen(function* () {
+      const { fake } = fakeApp([volumeRow(), fileRow()], volumes(DATA), undefined, { gone: true });
+      const result = yield* reconcile(pending, { ...news, rollout: quick }).pipe(provide(fake));
+      expect(fake.calls["application.deploy"]).toBe(1);
+      expect(fake.calls["dockerVolume.getVolumes"]).toBe(1);
+      expect(result.rolloutPending).toBe(undefined);
+    }),
   );
 });
 
