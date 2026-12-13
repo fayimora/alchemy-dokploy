@@ -9,11 +9,12 @@ import * as DockerApi from "../api/docker.ts";
 import { RequestFailed } from "../api/errors.ts";
 import * as LibSQLApi from "../api/libsql.ts";
 import {
-  LIBSQL_ARGS,
   LIBSQL_COMMAND,
   LIBSQL_DATA_PATH,
   LIBSQL_HTTP_PORT,
   LIBSQL_IMAGE,
+  libsqlArgs,
+  libsqlEnv,
   type LibSQLDetail,
 } from "../api/libsql.ts";
 import * as VolumeBackupApi from "../api/volumeBackup.ts";
@@ -52,6 +53,7 @@ import {
   type ExpectedSpec,
 } from "./DatabaseDeploy.ts";
 import { outcomeUnknown } from "./DeployQueue.ts";
+import { swarmEnv } from "./Env.ts";
 import {
   checkDeclared,
   checkProps,
@@ -61,6 +63,7 @@ import {
   LibSQLAbsenceUnconfirmed,
   LibSQLChangeUnsupported,
   LibSQLCreateUnconfirmed,
+  LibSQLRowLost,
   type DesiredLibSQL,
   type LibSQLProps,
 } from "./LibSQLChecks.ts";
@@ -95,9 +98,12 @@ import {
 //   the row is given that image and the deploy is verified against it.
 // - Every update sends the image and `enableNamespaces`, which Dokploy
 //   resets when they are left out.
-// - The env Dokploy builds is not known, so a deploy is verified by image,
-//   entrypoint, arguments, data mount, ports, replica and owner label, not
-//   by env, and no password change is made.
+// - Dokploy builds the env from the row: `SQLD_NODE` and `SQLD_HTTP_AUTH`,
+//   the base64 basic auth of the user and password. The arguments gain
+//   `--enable-namespaces` when the row enables them. A deploy is verified
+//   against both. No password change is made.
+// - A row that is gone after a deploy is never made again: the new one
+//   would start on a new, empty volume (`LibSQLRowLost`).
 // - No adoption, remote server, published port, env, backup or Service
 //   binding: the props refuse them (`LibSQLChecks.ts`).
 
@@ -207,16 +213,16 @@ const currentOwner = Effect.fn(function* (logicalId: string) {
 const mayHoldData = (book: Pick<LibSQLAttributes, "neverDeployed">) => book.neverDeployed !== true;
 
 /**
- * What the database's service must run after a deploy: Dokploy's fixed
- * image, entrypoint and arguments, no published port, the data volume on
- * {@link LIBSQL_DATA_PATH}, and the owner label. The env is not compared.
+ * What the database's service must run after a deploy of `live`:
+ * Dokploy's fixed image and entrypoint, the arguments and env it builds
+ * from the row, no published port, the data volume on
+ * {@link LIBSQL_DATA_PATH}, and the owner label.
  */
 const expectedSpec = (live: LibSQLDetail, marker: string): ExpectedSpec => ({
   image: LIBSQL_IMAGE,
-  env: Redacted.make([]),
-  envUnknown: true,
+  env: swarmEnv(libsqlEnv(live.databaseUser, live.databasePassword)),
   command: LIBSQL_COMMAND,
-  args: Redacted.make(LIBSQL_ARGS),
+  args: Redacted.make(libsqlArgs(live.enableNamespaces)),
   ports: [],
   mount: { source: `${live.appName}-data`, target: LIBSQL_DATA_PATH },
   marker,
@@ -872,6 +878,14 @@ export const libsqlProvider = () => {
         ),
       );
       if (!exists) {
+        // A database that may hold data is never made again on a new volume.
+        if (mayHoldData(output)) {
+          return yield* new LibSQLRowLost({
+            databaseId,
+            appName: output.appName,
+            dataVolume: output.dataVolume,
+          });
+        }
         yield* oldServiceGone(databaseId, output);
         return { action: "replace" as const };
       }
@@ -1021,12 +1035,20 @@ export const libsqlProvider = () => {
           typeof recorded.appName === "string" &&
           !(yield* inFlight(fqn, LIBSQL_TYPE, instanceId))
         ) {
+          const dataVolume = recorded.dataVolume ?? `${recorded.appName}-data`;
+          if (mayHoldData(recorded)) {
+            return yield* new LibSQLRowLost({
+              databaseId: recorded.libsqlId,
+              appName: recorded.appName,
+              dataVolume,
+            });
+          }
           return yield* new DatabaseRepairNeedsDeploy({
             engine: KIND,
             action: "create",
             databaseId: recorded.libsqlId,
             appName: recorded.appName,
-            dataVolume: recorded.dataVolume ?? `${recorded.appName}-data`,
+            dataVolume,
           });
         }
         yield* checkSingleNode(undefined);

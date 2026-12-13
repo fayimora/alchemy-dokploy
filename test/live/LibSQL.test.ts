@@ -5,15 +5,25 @@ import { Effect, Layer, Redacted } from "effect";
 import * as DockerApi from "../../src/api/docker.ts";
 import * as LibSQLApi from "../../src/api/libsql.ts";
 import { LIBSQL_DATA_PATH, LIBSQL_IMAGE } from "../../src/api/libsql.ts";
+
+const SQLD =
+  "sqld --db-path iku.db --http-listen-addr 0.0.0.0:8080 --grpc-listen-addr 0.0.0.0:5001 --admin-listen-addr 0.0.0.0:5000";
 import { LibSQL, LibSQLProvider, type LibSQLProps } from "../../src/LibSQL.ts";
 import { Project } from "../../src/Project.ts";
 import { Providers, providers } from "../../src/Providers.ts";
 import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 
-// `Dokploy.LibSQL` against the test instance: create, deploy, the image
-// and volume the service runs, drift repair of what a dashboard update
-// resets, and destroy keeping the volume. LibSQL is not registered in
-// `providers()` yet, so this file adds it.
+// `Dokploy.LibSQL` against the test instance: create, deploy, the image,
+// arguments, env and volume the service runs, drift repair of what a
+// dashboard update resets, and destroy keeping the volume. LibSQL is not
+// registered in `providers()` yet, so this file adds it.
+//
+// Only the stack's guarded destroy removes the database: no fixture ledger
+// records a LibSQL database yet, so nothing here can prove a row is still
+// the test's to remove. When destroy fails, the row and its service are
+// left for a manual check, and the cleanup around the file treats the test
+// project by its own rules. The data volume `<appName>-data` is kept
+// either way, as destroy keeps it; remove it by hand.
 
 /** The Dokploy providers with LibSQL added. */
 const withLibSQL = Layer.effect(
@@ -52,10 +62,10 @@ test.provider(
     Effect.gen(function* () {
       yield* guardResolvedCredentials;
       const secret = Redacted.make(password());
-      let created: { readonly libsqlId: string } | undefined;
+      // Compared, never shown: an assertion reports only true or false.
+      const auth = `SQLD_HTTP_AUTH=basic:${Buffer.from(`alchemy_test:${Redacted.value(secret)}`).toString("base64")}`;
       yield* Effect.gen(function* () {
         const database = yield* stack.deploy(db({ password: secret, enableNamespaces: true }));
-        created = database;
         expect(database).toMatchObject({
           claimed: true,
           adopted: false,
@@ -73,6 +83,13 @@ test.provider(
           expect(resolved.service.mounts).toMatchObject([
             { type: "volume", source: database.dataVolume, target: LIBSQL_DATA_PATH },
           ]);
+          expect(Redacted.value(resolved.service.args)).toEqual([
+            "-c",
+            `${SQLD} --enable-namespaces`,
+          ]);
+          const env = Redacted.value(resolved.service.env);
+          expect(env.includes("SQLD_NODE=primary")).toBe(true);
+          expect(env.includes(auth)).toBe(true);
         }
 
         // A dashboard update that leaves both out resets them.
@@ -94,14 +111,9 @@ test.provider(
         });
         expect(Array.isArray(files) && files.length > 0).toBe(true);
       }).pipe(
-        Effect.ensuring(
-          Effect.gen(function* () {
-            yield* stack.destroy().pipe(Effect.ignore);
-            if (created !== undefined) {
-              yield* LibSQLApi.remove(created.libsqlId).pipe(Effect.ignore);
-            }
-          }),
-        ),
+        // No unguarded remove: a destroy that refused may have found the
+        // row someone else's, or still deploying.
+        Effect.ensuring(stack.destroy().pipe(Effect.ignore)),
       );
     }),
   { timeout: 600_000 },

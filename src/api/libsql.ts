@@ -41,11 +41,34 @@ export const LIBSQL_HTTP_PORT = 8080;
 /** The entrypoint Dokploy gives the container (`docker.getConfig.libsql.json`). */
 export const LIBSQL_COMMAND = "/bin/sh";
 
-/** The arguments Dokploy gives the container (`docker.getConfig.libsql.json`). */
-export const LIBSQL_ARGS: ReadonlyArray<string> = [
+const SQLD =
+  "sqld --db-path iku.db --http-listen-addr 0.0.0.0:8080 --grpc-listen-addr 0.0.0.0:5001 --admin-listen-addr 0.0.0.0:5000";
+
+/**
+ * The arguments Dokploy gives the container (`docker.getConfig.libsql.json`):
+ * the `sqld` command line, with ` --enable-namespaces` appended when the
+ * row enables them (`utils/databases/libsql.ts`, `buildLibsql`, v0.31.4).
+ */
+export const libsqlArgs = (enableNamespaces: boolean): ReadonlyArray<string> => [
   "-c",
-  "sqld --db-path iku.db --http-listen-addr 0.0.0.0:8080 --grpc-listen-addr 0.0.0.0:5001 --admin-listen-addr 0.0.0.0:5000",
+  enableNamespaces ? `${SQLD} --enable-namespaces` : SQLD,
 ];
+
+/**
+ * The env Dokploy builds for a primary with no env of its own, as stored
+ * env text: the node kind and the HTTP basic auth of the user and
+ * password, base64-encoded (`buildLibsql`, v0.31.4). Redacted, since it
+ * carries the password.
+ */
+export const libsqlEnv = (
+  databaseUser: string,
+  password: Redacted.Redacted<string>,
+): Redacted.Redacted<string> => {
+  const auth = Buffer.from(`${databaseUser}:${Redacted.value(password)}`, "utf-8").toString(
+    "base64",
+  );
+  return Redacted.make(`SQLD_NODE="primary"\nSQLD_HTTP_AUTH="basic:${auth}"`);
+};
 
 const Mount = Schema.Struct({
   mountId: Schema.String,

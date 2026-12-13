@@ -2,7 +2,8 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import type * as DockerApi from "../src/api/docker.ts";
 import * as LibSQLApi from "../src/api/libsql.ts";
-import { LIBSQL_ARGS, LIBSQL_IMAGE } from "../src/api/libsql.ts";
+import { LIBSQL_IMAGE } from "../src/api/libsql.ts";
+import { swarmEnv } from "../src/internal/Env.ts";
 import {
   checkDeclared,
   checkProps,
@@ -22,6 +23,11 @@ const CANARY = "alchemyLibsqlCanary7f3a";
 const ENV_CANARY = "alchemy-libsql-env-canary-0b9d";
 
 const fixture = (name: string) => fixtureReply(`databases/${name}`);
+
+// The `sqld` line Dokploy v0.31.4 runs (`docker.getConfig.libsql.json`),
+// written out here rather than taken from the provider.
+const SQLD =
+  "sqld --db-path iku.db --http-listen-addr 0.0.0.0:8080 --grpc-listen-addr 0.0.0.0:5001 --admin-listen-addr 0.0.0.0:5000";
 
 /** `libsql.one` as Dokploy answers it, with every column and a secret in every place. */
 const detail = (change: (body: any) => void = () => {}): Reply => {
@@ -70,7 +76,7 @@ const service = (change: Partial<DockerApi.Service> = {}): DockerApi.Service => 
   replicas: 1,
   updateState: undefined,
   command: "/bin/sh",
-  args: Redacted.make(LIBSQL_ARGS),
+  args: Redacted.make(["-c", SQLD]),
   resources: {} as DockerApi.Service["resources"],
   env: Redacted.make([]),
   ports: [],
@@ -193,6 +199,19 @@ describe("LibSQL API", () => {
       expect(removed.appName).toBe("alchemy-test-db-libsql-qkztug");
     }),
   );
+
+  it("builds the arguments and env Dokploy gives the container", () => {
+    expect(LibSQLApi.libsqlArgs(false)).toEqual(["-c", SQLD]);
+    expect(LibSQLApi.libsqlArgs(true)).toEqual(["-c", `${SQLD} --enable-namespaces`]);
+    const env = LibSQLApi.libsqlEnv("alchemy_test", Redacted.make(CANARY));
+    // base64 of `alchemy_test:alchemyLibsqlCanary7f3a`.
+    expect(Redacted.value(swarmEnv(env))).toEqual([
+      "SQLD_HTTP_AUTH=basic:YWxjaGVteV90ZXN0OmFsY2hlbXlMaWJzcWxDYW5hcnk3ZjNh",
+      "SQLD_NODE=primary",
+    ]);
+    expect(String(env)).not.toContain(CANARY);
+    expect(JSON.stringify(env)).not.toContain("YWxjaGVteV90ZXN0");
+  });
 
   it.effect("finds the created row in its environment", () =>
     Effect.gen(function* () {
@@ -352,9 +371,13 @@ describe("LibSQL rows and services", () => {
     }),
   );
 
-  it.effect("accepts the service Dokploy deploys", () =>
+  it.effect("accepts the service Dokploy deploys, with or without namespaces", () =>
     Effect.gen(function* () {
       yield* checkService(yield* read(detail()), service());
+      yield* checkService(
+        yield* read(detail()),
+        service({ args: Redacted.make(["-c", `${SQLD} --enable-namespaces`]) }),
+      );
     }),
   );
 
@@ -365,6 +388,11 @@ describe("LibSQL rows and services", () => {
     ],
     ["Dokploy.DatabaseDataOutsideVolume", { workingDir: "/tmp" }],
     ["Dokploy.DatabaseDataOutsideVolume", { args: Redacted.make(["-c", "sqld --db-path /tmp/x"]) }],
+    [
+      "Dokploy.DatabaseDataOutsideVolume",
+      { args: Redacted.make(["-c", `${SQLD} --enable-namespaces --extra`]) },
+    ],
+    ["Dokploy.DatabaseDataOutsideVolume", { args: Redacted.make([`${SQLD}`]) }],
     ["Dokploy.DatabaseServiceUnsupported", { replicas: 0 }],
     [
       "Dokploy.DatabaseUnsupported",

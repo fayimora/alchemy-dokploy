@@ -34,7 +34,7 @@ These fail with `DatabaseInvalidProps` naming the field, before any request:
 - `image` or `dockerImage`: Dokploy runs one fixed image for every LibSQL database (see below).
 - `serverId`: the database runs on the Dokploy server only.
 - `externalPort`, `externalGRPCPort`, `externalAdminPort`: no port is published.
-- `env`: the env Dokploy builds for LibSQL cannot be verified.
+- `env`: only the env Dokploy builds for a primary is verified (see below).
 - `libsqlId`: no adoption.
 - `sqldNode`, `sqldPrimaryUrl`: primaries only, no replicas.
 
@@ -44,7 +44,7 @@ There is also no Service binding, no backup integration, and no start, stop, or 
 
 Dokploy v0.31.4 runs `ghcr.io/tursodatabase/libsql-server:v0.24.32` for every LibSQL database, whatever image the row names. The row's `dockerImage` decides only what the deploy pulls. The provider writes that image to the row, so Dokploy pulls the image it runs, and verifies after each deploy that the service runs it.
 
-Dokploy's `libsql.update` resets `dockerImage` and `enableNamespaces` to its defaults when an update leaves them out, as a dashboard edit may. Every update the provider sends carries both. When a run finds either changed, it writes both back and deploys.
+Dokploy's `libsql.update` resets `dockerImage` and `enableNamespaces` to its defaults when an update leaves them out, as a dashboard edit may. Every update the provider sends carries both. When a run finds either changed, it writes both back and deploys. A service that a dashboard deploy then started without namespaces is deployed again with them.
 
 ## Create
 
@@ -52,11 +52,22 @@ Dokploy's `libsql.create` answers `true`, with no id and no app name. The provid
 
 ## Deploy and verification
 
-A deploy is verified by the image, entrypoint, arguments, data mount, published ports, replica count, and owner label of the service. The env is not compared, since the env Dokploy builds for LibSQL is not known.
+Dokploy v0.31.4 builds the service from the row:
+
+- The entrypoint `/bin/sh -c` with `sqld --db-path iku.db --http-listen-addr 0.0.0.0:8080 --grpc-listen-addr 0.0.0.0:5001 --admin-listen-addr 0.0.0.0:5000`, and ` --enable-namespaces` appended when the row enables them.
+- The env `SQLD_NODE=primary` and `SQLD_HTTP_AUTH=basic:<base64 of user:password>`.
+
+A deploy is verified by the image, entrypoint, arguments, env, data mount, published ports, replica count, and owner label of the service. A service whose env lacks the auth, or carries another one, is deployed again. The env is compared redacted: neither the password nor the encoded auth reaches attributes, errors, or logs.
 
 The provider refuses, before any write, a row or service it would not deploy over: a remote server, published ports, env, a stored command, replicas, Swarm overrides, a mount other than the data volume, a working directory other than the image's or the data directory, or another password than the declared one.
 
+An existing service may run either `sqld` command line, with or without namespaces; one that runs any other fails with `DatabaseDataOutsideVolume` before any write.
+
 As for the other databases, a service that is gone is made again only while Docker lists the data volume; otherwise the run fails with `DatabaseVolumeMissing`.
+
+## A lost row
+
+When the row of a database that was deployed is gone, a deploy and drift repair fail with `LibSQLRowLost` and create nothing: a new database would start on a new, empty volume. The old data volume is kept. Check the volume and any service of the old name by hand, then remove the declaration, or declare a database under another logical id and move the data into it. A database whose first deploy was never sent is made again, once its old service is shown gone.
 
 ## Attributes
 

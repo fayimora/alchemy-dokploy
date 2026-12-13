@@ -207,11 +207,6 @@ export interface ExpectedSpec {
   readonly image: string;
   /** The container env Dokploy builds, one `KEY=value` each. */
   readonly env: Redacted.Redacted<ReadonlyArray<string>>;
-  /**
-   * Set when this provider does not know the env Dokploy builds, as for
-   * LibSQL: `env` is then not compared.
-   */
-  readonly envUnknown?: true;
   /** The entrypoint's words joined by spaces, or `null` for the image's. */
   readonly command: string | null;
   /** The arguments, empty for the image's. Redis holds its password here. */
@@ -362,8 +357,7 @@ export const runsConfig = (service: Service, expected: Omit<ExpectedSpec, "marke
   service.replicas === 1 &&
   service.command === expected.command &&
   sameJson(Redacted.value(service.args), Redacted.value(expected.args)) &&
-  (expected.envUnknown === true ||
-    sameJson(Redacted.value(service.env), Redacted.value(expected.env).toSorted())) &&
+  sameJson(Redacted.value(service.env), Redacted.value(expected.env).toSorted()) &&
   service.ports.length === expected.ports.length &&
   expected.ports.every((port) => service.ports.some((other) => samePort(port, other))) &&
   service.mounts.some(

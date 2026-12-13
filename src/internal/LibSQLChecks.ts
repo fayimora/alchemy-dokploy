@@ -2,10 +2,10 @@ import { Data, Duration, Effect, Redacted } from "effect";
 import type { DatabaseNotFound } from "../api/database.ts";
 import type * as DockerApi from "../api/docker.ts";
 import {
-  LIBSQL_ARGS,
   LIBSQL_COMMAND,
   LIBSQL_DATA_PATH,
   LIBSQL_IMAGE,
+  libsqlArgs,
   type LibSQLDetail,
 } from "../api/libsql.ts";
 import {
@@ -72,7 +72,7 @@ const UNSUPPORTED: Readonly<Record<string, string>> = {
   externalPort: "is not supported yet: a LibSQL database publishes no port",
   externalGRPCPort: "is not supported yet: a LibSQL database publishes no port",
   externalAdminPort: "is not supported yet: a LibSQL database publishes no port",
-  env: "is not supported yet: the env Dokploy builds for LibSQL cannot be verified",
+  env: "is not supported yet: only the env Dokploy builds for a primary is verified",
   libsqlId: "is not supported yet: a LibSQL database cannot be adopted",
   sqldNode: "is not supported yet: a LibSQL database runs as a primary only",
   sqldPrimaryUrl: "is not supported yet: a LibSQL database runs as a primary only",
@@ -129,6 +129,21 @@ export class LibSQLCreateUnconfirmed extends Data.TaggedError("Dokploy.LibSQLCre
 }> {
   override get message() {
     return `Dokploy answered the create of libsql database ${this.databaseName}, but environment ${this.environmentId} lists no database of this resource. Nothing more was sent. Check the environment in the dashboard, then run again: the next run looks for it before it creates another.`;
+  }
+}
+
+/**
+ * The row of a LibSQL database that was deployed is gone. Its data volume
+ * may hold data, and a database made in its place would start on a new,
+ * empty volume, so none is made. Nothing was changed.
+ */
+export class LibSQLRowLost extends Data.TaggedError("Dokploy.LibSQLRowLost")<{
+  readonly databaseId: string;
+  readonly appName: string;
+  readonly dataVolume: string;
+}> {
+  override get message() {
+    return `Dokploy no longer has libsql database ${this.databaseId}, which was deployed, so its data volume ${this.dataVolume} may hold its data. A database made in its place would start on a new, empty volume, so none was made, and nothing was changed. Check the volume and any Swarm service ${this.appName} by hand. Then remove the declaration, or declare a database under another logical id and move the data into it.`;
   }
 }
 
@@ -321,7 +336,10 @@ export const checkRow = (
 /**
  * Fail unless the existing service is one this provider deploys over: one
  * replica updating stop-first, running {@link LIBSQL_IMAGE} with Dokploy's
- * entrypoint and arguments, in the image's working directory or the data
+ * entrypoint and arguments, with or without `--enable-namespaces` (a
+ * dashboard update resets the row's namespaces, and a deploy from the
+ * dashboard then runs without them; the next run deploys the declared
+ * ones), in the image's working directory or the data
  * directory, with only the whole data volume mounted on
  * {@link LIBSQL_DATA_PATH}, no published port, and the placement the row
  * will apply. `sqld` keeps its data under the directory it starts in
@@ -361,7 +379,11 @@ export const checkService = (
       ? "subpath"
       : service.command !== LIBSQL_COMMAND
         ? "command"
-        : JSON.stringify(Redacted.value(service.args)) !== JSON.stringify(LIBSQL_ARGS)
+        : ![false, true].some(
+              (namespaces) =>
+                JSON.stringify(Redacted.value(service.args)) ===
+                JSON.stringify(libsqlArgs(namespaces)),
+            )
           ? "args"
           : service.workingDir !== undefined &&
               service.workingDir !== "" &&
