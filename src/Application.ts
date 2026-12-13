@@ -2991,17 +2991,20 @@ const converge = Effect.fn(function* (input: Converge) {
       ...(current.volumesDetached ?? []),
     ]);
   // Of those, all when the service `seen` is gone, or else the ones of a
-  // managed key it no longer mounts, such as one a rollout that omitted
-  // mounts left off after its row was deleted.
+  // key `state` manages that it no longer mounts, such as one a rollout
+  // that omitted mounts left off after its row was deleted, or one this
+  // reconcile made that the service lost after an earlier round.
   const unmounted = (
     seen: { readonly mounts: ReadonlyArray<DockerApi.ServiceMount> } | undefined,
-    state: Pick<Bookkeeping, "neverDeployed" | "volumesVerified">,
+    state: Pick<Bookkeeping, "neverDeployed" | "volumesVerified" | "mounts">,
   ) =>
     new Set(
       [...lastVolumes(state)].filter(
         (name) =>
           seen === undefined ||
-          (recordedMounts.some((mount) => mount.type === "volume" && mount.volumeName === name) &&
+          ((state.mounts ?? []).some(
+            (mount) => mount.type === "volume" && mount.volumeName === name,
+          ) &&
             !seen.mounts.some((mount) => mount.type === "volume" && mount.source === name)),
       ),
     );

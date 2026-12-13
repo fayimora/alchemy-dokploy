@@ -172,7 +172,8 @@ const dockerMounts = (rows: ReadonlyArray<Row>) =>
  * where every deploy succeeds and makes the service mount what the rows
  * hold then. `disk` overrides what a file reads back as. The service
  * first mounts `running`, by default `initial`, or with `gone` does not
- * exist until the first deploy. `lose` removes it until the next deploy.
+ * exist until the first deploy. `lose` removes it until the next deploy,
+ * and `detach` takes a path off it, keeping its ID.
  */
 const fakeApp = (
   initial: ReadonlyArray<Row>,
@@ -297,7 +298,10 @@ const fakeApp = (
     lost = true;
     made = deploys + 1;
   };
-  return { fake, rows: () => rows, deploys: () => deploys, lose };
+  const detach = (mountPath: string) => {
+    deployed = deployed.filter((row) => row.mountPath !== mountPath);
+  };
+  return { fake, rows: () => rows, deploys: () => deploys, lose, detach };
 };
 
 const writes = [
@@ -1160,6 +1164,43 @@ describe("Application mounts when the service is gone", () => {
           ),
         );
         expect(lostAfterFirst).toBe(true);
+        expect(app.fake.calls["application.deploy"]).toBe(sent);
+        if (missing !== undefined) {
+          expect(result).toMatchObject({
+            _tag: "Failure",
+            cause: {
+              reasons: [{ error: { _tag: "Dokploy.ApplicationMountVolumeMissing", key: missing } }],
+            },
+          });
+        } else expect(result._tag).toBe("Success");
+      }),
+  );
+
+  it.live.each([
+    ["refuses the second deploy when the new volume is missing", volumes(DATA), 1, "cache"],
+    ["deploys twice when the new volume is listed", volumes(DATA, APP + "-cache"), 2, undefined],
+  ] as const)(
+    "checks a new volume the first port round verified when the same service drops it: %s",
+    ([, extra, sent, missing]) =>
+      Effect.gen(function* () {
+        let detachedAfterFirst = false;
+        const app = fakeApp([volumeRow(), fileRow()], {
+          ...extra,
+          // As a rollback after the first round's success, on the same service.
+          "application.one": () => {
+            if (app.deploys() === 1 && !detachedAfterFirst) {
+              detachedAfterFirst = true;
+              app.detach("/cache");
+            }
+            return ok(detail(app.rows()));
+          },
+        });
+        const result = yield* Effect.exit(
+          reconcile({ ...pending, portsPending: true }, { ...withCache, rollout: quick }).pipe(
+            provide(app.fake),
+          ),
+        );
+        expect(detachedAfterFirst).toBe(true);
         expect(app.fake.calls["application.deploy"]).toBe(sent);
         if (missing !== undefined) {
           expect(result).toMatchObject({
