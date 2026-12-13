@@ -394,7 +394,7 @@ See [`coverage/README.md`](coverage/README.md).
 |---|---|
 | `alchemy` | 2.0.0-beta.87 |
 | `@distilled.cloud/dokploy` | 1.0.0-rc.20 |
-| `effect` | 4.1.7 |
-| `@effect/platform-node` | 4.1.7 |
+| `effect` | 4.2.1 |
+| `@effect/platform-node` | 4.2.1 |
 
 `alchemy` is a beta. Upgrade these packages together, and run the build after each upgrade.
