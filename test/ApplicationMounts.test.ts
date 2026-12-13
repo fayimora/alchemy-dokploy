@@ -1258,6 +1258,118 @@ describe("Application mounts when the service is gone", () => {
         }
       }),
   );
+
+  describe("a deployed volume whose row was deleted", () => {
+    const files: ApplicationProps["mounts"] = { config: props.mounts!.config! };
+    const configOnly = mountsComponent([managed[1]!]);
+    // An unrelated rollout that omits mounts, after the volume's row was
+    // deleted in the dashboard, leaves the volume off the service.
+    const detach = Effect.gen(function* () {
+      const app = fakeApp([fileRow()], {}, undefined, { running: [volumeRow(), fileRow()] });
+      const result = yield* reconcile(
+        { ...output, rolloutPending: true },
+        { ...omitted, rollout: quick },
+        omitted,
+      ).pipe(provide(app.fake));
+      expect(written(app.fake.calls)).toEqual({ "application.deploy": 1 });
+      return result;
+    });
+
+    it.live("keeps the volume known through omitted, no-op and metadata reconciles", () =>
+      Effect.gen(function* () {
+        const detached = yield* detach;
+        expect(detached.rollout?.mounts).toEqual(configOnly);
+        expect(detached.mounts).toEqual(managed);
+        expect(detached.volumesDetached).toEqual([DATA]);
+
+        // Omitting the mounts again deploys nothing and forgets nothing.
+        const same = fakeApp([fileRow()], {}, undefined, { running: [fileRow()] });
+        const again = yield* reconcile(detached, omitted, omitted).pipe(provide(same.fake));
+        expect(written(same.fake.calls)).toEqual({});
+        expect(again.volumesDetached).toEqual([DATA]);
+
+        const renamed = fakeApp([fileRow()], {}, undefined, { running: [fileRow()] });
+        const metadata = yield* reconcile(again, { ...omitted, name: "web2" }, omitted).pipe(
+          provide(renamed.fake),
+        );
+        expect(written(renamed.fake.calls)).toEqual({ "application.update": 1 });
+        expect(metadata.volumesDetached).toEqual([DATA]);
+        expect(metadata.rollout).toEqual(detached.rollout);
+      }),
+    );
+
+    it.live.each([
+      ["the service is gone too", { gone: true }],
+      ["the service no longer mounts it", { running: [fileRow()] }],
+    ] as const)("refuses to mount the volume again when it is missing and %s", ([, service]) =>
+      Effect.gen(function* () {
+        const detached = yield* detach;
+        const lost = fakeApp([fileRow()], volumes(), undefined, service);
+        const error = yield* Effect.flip(
+          reconcile(detached, { ...props, rollout: quick }, omitted).pipe(provide(lost.fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationMountVolumeMissing",
+          key: "data",
+          volumeName: DATA,
+        });
+        expect(written(lost.fake.calls)).toEqual({});
+      }),
+    );
+
+    it.live("refuses after an interrupted omitted rollout left the volume off the service", () =>
+      Effect.gen(function* () {
+        // The deploy succeeded but the reconcile stopped before recording it.
+        const lost = fakeApp([fileRow()], volumes(), undefined, { running: [fileRow()] });
+        const error = yield* Effect.flip(
+          reconcile(
+            { ...output, rolloutPending: true },
+            { ...props, rollout: quick },
+            omitted,
+          ).pipe(provide(lost.fake)),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.ApplicationMountVolumeMissing", key: "data" });
+        expect(written(lost.fake.calls)).toEqual({});
+      }),
+    );
+
+    it.live("mounts the volume again once it is listed", () =>
+      Effect.gen(function* () {
+        const detached = yield* detach;
+        const back = fakeApp([fileRow()], volumes(DATA), undefined, { running: [fileRow()] });
+        const result = yield* reconcile(detached, { ...props, rollout: quick }, omitted).pipe(
+          provide(back.fake),
+        );
+        expect(written(back.fake.calls)).toEqual({ "mounts.create": 1, "application.deploy": 1 });
+        // Once before any write, and again on the rollout's baseline.
+        expect(back.fake.calls["dockerVolume.getVolumes"]).toBe(2);
+        expect(result.rollout?.mounts?.some((entry) => entry.includes(DATA))).toBe(true);
+        expect(result.volumesDetached).toBe(undefined);
+      }),
+    );
+
+    it.live("forgets the volume once the props drop its key", () =>
+      Effect.gen(function* () {
+        const detached = yield* detach;
+        const drop = fakeApp([fileRow()], {}, undefined, { running: [fileRow()] });
+        const released = yield* reconcile(detached, { ...props, mounts: files }, props).pipe(
+          provide(drop.fake),
+        );
+        expect(written(drop.fake.calls)).toEqual({});
+        expect(released.mounts).toEqual([managed[1]]);
+        expect(released.volumesDetached).toBe(undefined);
+
+        // Declared again, it is a new mount, which no rollout mounted.
+        const fresh = fakeApp([fileRow()], volumes(), undefined, { running: [fileRow()] });
+        const result = yield* reconcile(released, { ...props, rollout: quick }).pipe(
+          provide(fresh.fake),
+        );
+        expect(written(fresh.fake.calls)).toEqual({ "mounts.create": 1, "application.deploy": 1 });
+        expect(fresh.fake.calls["dockerVolume.getVolumes"]).toBe(undefined);
+        expect(result.rollout?.mounts?.some((entry) => entry.includes(DATA))).toBe(true);
+      }),
+    );
+  });
 });
 
 describe("Application mounts diff", () => {

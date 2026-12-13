@@ -640,6 +640,14 @@ export interface ApplicationAttributes {
    * mounts again to be listed, as it does those of `rollout`.
    */
   volumesVerified?: ReadonlyArray<string>;
+  /**
+   * Named volumes of managed mounts that an earlier rollout mounted and the
+   * last one did not, as when a rollout that omits mounts finds a managed
+   * row gone. Until the props drop the key, a deploy that mounts one again
+   * on a service that does not mount it, or that is gone, requires it to be
+   * listed.
+   */
+  volumesDetached?: ReadonlyArray<string>;
   /** What the last successful rollout deployed. */
   rollout?: RolloutFingerprint;
   /** The deployment row of the last successful rollout. */
@@ -1989,6 +1997,7 @@ type Bookkeeping = Pick<
   | "mounts"
   | "mountsUnsettled"
   | "volumesVerified"
+  | "volumesDetached"
   | "labelKeys"
   | "labelsPending"
   | "labelsUnsettled"
@@ -2014,6 +2023,7 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   mounts: attributes.mounts,
   mountsUnsettled: attributes.mountsUnsettled,
   volumesVerified: attributes.volumesVerified,
+  volumesDetached: attributes.volumesDetached,
   labelKeys: attributes.labelKeys,
   labelsPending: attributes.labelsPending,
   labelsUnsettled: attributes.labelsUnsettled,
@@ -2953,10 +2963,11 @@ const converge = Effect.fn(function* (input: Converge) {
       : undefined;
   const deploying = rollouts(service !== undefined);
   const unpinned = yield* checkMountedPlacement(live, desired.swarm.placement, service, firstMount);
-  // A service gone since a rollout mounted a volume would be made again on
-  // an empty one: Docker creates a missing named volume. Each volume of
-  // `deployedVolumes` this deploy mounts again must be listed on the
-  // placement; a listing that fails or is empty proves nothing.
+  // A service gone since a rollout mounted a volume, or one that no longer
+  // mounts it, would mount an empty one: Docker creates a missing named
+  // volume. Each volume of `deployedVolumes` this deploy mounts again must
+  // be listed on the placement; a listing that fails or is empty proves
+  // nothing.
   const requireVolumes = (deployedVolumes: ReadonlySet<string>) =>
     Effect.gen(function* () {
       for (const mount of keptMounts) {
@@ -2970,15 +2981,32 @@ const converge = Effect.fn(function* (input: Converge) {
         }
       }
     });
-  // The volumes the last successful rollout mounted, and those a rollout
-  // of an unfinished reconcile verified, this one's rounds included.
+  // The volumes the last successful rollout mounted, those a rollout of an
+  // unfinished reconcile verified, this one's rounds included, and those
+  // an earlier rollout mounted for a key still managed.
   const lastVolumes = (state: Pick<Bookkeeping, "neverDeployed" | "volumesVerified">) =>
     new Set([
       ...(state.neverDeployed === true ? [] : mountedVolumes(current.rollout?.mounts ?? [])),
       ...(state.volumesVerified ?? []),
+      ...(current.volumesDetached ?? []),
     ]);
+  // Of those, all when the service `seen` is gone, or else the ones of a
+  // managed key it no longer mounts, such as one a rollout that omitted
+  // mounts left off after its row was deleted.
+  const unmounted = (
+    seen: { readonly mounts: ReadonlyArray<DockerApi.ServiceMount> } | undefined,
+    state: Pick<Bookkeeping, "neverDeployed" | "volumesVerified">,
+  ) =>
+    new Set(
+      [...lastVolumes(state)].filter(
+        (name) =>
+          seen === undefined ||
+          (recordedMounts.some((mount) => mount.type === "volume" && mount.volumeName === name) &&
+            !seen.mounts.some((mount) => mount.type === "volume" && mount.source === name)),
+      ),
+    );
   // Checked before any write, and again on each round's own baseline below.
-  if (service === undefined && deploying > 0) yield* requireVolumes(lastVolumes(current));
+  if (deploying > 0) yield* requireVolumes(unmounted(service, current));
   // A server's placement already holds one node, the one checked for it,
   // and the node state recorded. Mounts the props omit still deploy.
   if (
@@ -3248,8 +3276,7 @@ const converge = Effect.fn(function* (input: Converge) {
         timeout: desired.timeout,
         settle: desired.settle,
         // The service may be gone since admission or the round before.
-        checkBaseline: ({ service: seen }) =>
-          requireVolumes(seen !== undefined ? new Set() : lastVolumes(book)),
+        checkBaseline: ({ service: seen }) => requireVolumes(unmounted(seen, book)),
         afterBaseline,
       }).pipe(
         Effect.catchTag("Dokploy.DeploymentFailed", (failed) =>
@@ -3272,6 +3299,16 @@ const converge = Effect.fn(function* (input: Converge) {
         onServer(row, news.serverId ?? null),
       )
     : live;
+  // A volume a rollout mounted stays known while its key stays managed,
+  // even when this rollout left it off; the props dropping the key forget it.
+  const mountedNow = mountedVolumes(
+    (deployed === undefined ? current.rollout?.mounts : keptComponent) ?? [],
+  );
+  const volumesDetached = [...lastVolumes(current)].filter(
+    (name) =>
+      !mountedNow.has(name) &&
+      mounts.some((mount) => mount.type === "volume" && mount.volumeName === name),
+  );
   return attributes(after, {
     ...book,
     envRevision,
@@ -3291,6 +3328,7 @@ const converge = Effect.fn(function* (input: Converge) {
     mounts: declaredMounts === undefined ? current.mounts : mounts,
     mountsUnsettled: undefined,
     volumesVerified: undefined,
+    volumesDetached: nonEmpty(volumesDetached),
     labelKeys: nonEmpty(
       desired.labels === undefined
         ? labelKeys.filter((key) => !removedLabels.includes(key))

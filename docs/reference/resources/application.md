@@ -61,7 +61,7 @@ The provider always manages `command`, `args`, `replicas`, and `resources`.
 
 ## Attributes
 
-The attributes are `applicationId`, `appName`, `name`, `description`, `environmentId`, `projectId`, `serverId`, `nodeId`, `image`, `source`, `envFile`, `command`, `args`, `replicas`, `resources`, `envRevision`, `ports`, `mounts`, `mountsUnsettled`, `volumesVerified`, `swarm`, `labels`, `labelKeys`, `labelsPending`, `labelsUnsettled`, `rollout`, `deploymentId`, `commit`, `serviceId`, `rolloutPending`, `portsPending`, `portsUnsettled`, `neverDeployed`, `markerValue`, `target`, `adopted`, and `claimed`.
+The attributes are `applicationId`, `appName`, `name`, `description`, `environmentId`, `projectId`, `serverId`, `nodeId`, `image`, `source`, `envFile`, `command`, `args`, `replicas`, `resources`, `envRevision`, `ports`, `mounts`, `mountsUnsettled`, `volumesVerified`, `volumesDetached`, `swarm`, `labels`, `labelKeys`, `labelsPending`, `labelsUnsettled`, `rollout`, `deploymentId`, `commit`, `serviceId`, `rolloutPending`, `portsPending`, `portsUnsettled`, `neverDeployed`, `markerValue`, `target`, `adopted`, and `claimed`.
 
 Identity and source:
 
@@ -90,6 +90,7 @@ Bookkeeping:
 - `portsUnsettled` lists the port keys that the interrupted deploy was creating or removing.
 - `mountsUnsettled` lists the mount paths that the interrupted deploy was creating, removing, or moving away from.
 - `volumesVerified` lists the named volumes that a deploy of the interrupted reconcile verified it mounted. The provider records them as soon as that deploy succeeds, before anything else can fail.
+- `volumesDetached` lists the named volumes of managed mounts that an earlier rollout mounted and the last one did not. This happens when a mount row is deleted in the dashboard and a rollout with `mounts` omitted then succeeds. It survives later reconciles, and clears for a volume once a rollout mounts it again or the props drop its key.
 - An interrupted deploy that changed only the name, description, or label leaves these fields unset.
 - `neverDeployed` marks an application that this resource created and has not yet sent a deploy for.
 
@@ -328,6 +329,7 @@ When the Swarm service is gone, but a rollout deployed the application before, D
 - When a port move deploys twice, the second deploy also checks each volume that the first one mounted.
 - When a reconcile stops after a deploy succeeded, the next one also checks each volume in `volumesVerified`, even when the props omit `mounts`.
 - A successful rollout records every mount that it mounted, including the recorded mounts that props without `mounts` deploy. Leaving `mounts` out again does not deploy.
+- A volume of a managed key that a rollout mounted before is checked too when the service exists but no longer mounts it. Examples are a volume in `volumesDetached`, or one that an interrupted rollout with `mounts` omitted left off after its row was deleted. Once the props drop the key, declaring it again counts as a new mount and is not checked.
 
 Volumes and files stay on the node that holds them. A deploy that writes or deploys therefore needs a Swarm of exactly one node while the props set mounts, or while state records mounts that the props omit. On the Dokploy server, other Swarms fail with `ApplicationMountsNeedSingleNode` before any write. A remote server is always one node, and a deploy fails before any write when the server reports another node than state recorded.
 
