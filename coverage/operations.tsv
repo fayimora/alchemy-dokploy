@@ -42,14 +42,14 @@ application.deploy	POST	deployApplication	action	yes	Fetch/build and roll out. `
 application.cleanQueues	POST	cleanApplicationQueues	action	yes	Drop waiting work. `apps/dokploy/server/api/routers/application.ts:924`	missing
 application.clearDeployments	POST	clearApplicationDeployments	internal	yes	Historical log housekeeping. `apps/dokploy/server/api/routers/application.ts:932`	missing
 application.killBuild	POST	killApplicationBuild	action	yes	Signal active build process. `apps/dokploy/server/api/routers/application.ts:948`	missing
-application.readTraefikConfig	GET	readApplicationTraefikConfig	resource-lifecycle	yes	Read app config file. `apps/dokploy/server/api/routers/application.ts:963`	implemented
+application.readTraefikConfig	GET	readApplicationTraefikConfig	resource-lifecycle	yes	Read app config file. `apps/dokploy/server/api/routers/application.ts:963`	tested
 application.dropDeployment	POST	dropApplicationDeployment	action	yes	Upload source and deploy, also sets sourceType. On a remote server Dokploy copies the archive there over SFTP and builds there; a Service checks the server and its node right before the upload. `apps/dokploy/server/api/routers/application.ts:982`	tested
 application.updateTraefikConfig	POST	updateApplicationTraefikConfig	resource-lifecycle	yes	Write app config file. `apps/dokploy/server/api/routers/application.ts:1041`	missing
 application.readAppMonitoring	GET	readApplicationAppMonitoring	internal	yes	Dashboard metrics. `apps/dokploy/server/api/routers/application.ts:1065`	missing
 application.move	POST	moveApplication	resource-lifecycle	yes	Reparent to environment. `apps/dokploy/server/api/routers/application.ts:1079`	missing
 application.cancelDeployment	POST	cancelApplicationDeployment	action	yes	Cloud-only cancellation. `apps/dokploy/server/api/routers/application.ts:1116`	missing
 application.search	GET	searchApplication	resource-lifecycle	yes	Paginated service summaries. `apps/dokploy/server/api/routers/application.ts:1166`	missing
-application.readLogs	GET	readApplicationLogs	binding	yes	Read live container logs. `apps/dokploy/server/api/routers/application.ts:1298`	implemented
+application.readLogs	GET	readApplicationLogs	binding	yes	Read live container logs. `apps/dokploy/server/api/routers/application.ts:1298`	tested
 compose.create	POST	createCompose	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/compose.ts:95`	tested
 compose.one	GET	getCompose	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/compose.ts:149`	tested
 compose.update	POST	updateCompose	resource-lifecycle	yes	Patch desired-state fields. `apps/dokploy/server/api/routers/compose.ts:205`	tested
@@ -80,7 +80,7 @@ compose.previewTemplate	POST	previewComposeTemplate	internal	yes	Template editor
 compose.import	POST	importCompose	action	yes	Bulk template configuration into existing Compose. `apps/dokploy/server/api/routers/compose.ts:971`	missing
 compose.cancelDeployment	POST	cancelComposeDeployment	action	yes	Cloud-only cancellation. `apps/dokploy/server/api/routers/compose.ts:1116`	missing
 compose.search	GET	searchCompose	resource-lifecycle	yes	Paginated service summaries. `apps/dokploy/server/api/routers/compose.ts:1169`	missing
-compose.readLogs	GET	readComposeLogs	binding	yes	Read live container logs. `apps/dokploy/server/api/routers/compose.ts:1277`	implemented
+compose.readLogs	GET	readComposeLogs	binding	yes	Read live container logs. `apps/dokploy/server/api/routers/compose.ts:1277`	tested
 domain.create	POST	createDomain	resource-lifecycle	yes	Create route. `apps/dokploy/server/api/routers/domain.ts:41`	tested
 domain.byApplicationId	GET	listDomainsByApplicationId	resource-lifecycle	yes	List application routes. `apps/dokploy/server/api/routers/domain.ts:96`	tested
 domain.byComposeId	GET	listDomainsByComposeId	resource-lifecycle	yes	List Compose routes. `apps/dokploy/server/api/routers/domain.ts:104`	tested
@@ -96,21 +96,21 @@ port.create	POST	createPort	resource-lifecycle	yes	Create published port. `apps/
 port.one	GET	getPort	resource-lifecycle	yes	Read port. `apps/dokploy/server/api/routers/port.ts:41`	missing
 port.delete	POST	deletePort	resource-lifecycle	yes	Delete desired port. `apps/dokploy/server/api/routers/port.ts:60`	tested
 port.update	POST	updatePort	resource-lifecycle	yes	Set port tuple. `apps/dokploy/server/api/routers/port.ts:87`	implemented
-mounts.create	POST	createMount	resource-lifecycle	yes	Create mount or managed file. `apps/dokploy/server/api/routers/mount.ts:31`	implemented
+mounts.create	POST	createMount	resource-lifecycle	yes	Create mount or managed file. `apps/dokploy/server/api/routers/mount.ts:31`	tested
 mounts.remove	POST	deleteMount	resource-lifecycle	yes	Delete mount and managed file if applicable. `apps/dokploy/server/api/routers/mount.ts:53`	implemented
 mounts.one	GET	getMount	resource-lifecycle	yes	Read mount metadata/config. `apps/dokploy/server/api/routers/mount.ts:79`	missing
-mounts.readFileContent	GET	readMountFileContent	resource-lifecycle	yes	Observe live managed-file contents. `apps/dokploy/server/api/routers/mount.ts:99`	implemented
-mounts.update	POST	updateMount	resource-lifecycle	yes	Edit mount configuration. `apps/dokploy/server/api/routers/mount.ts:119`	implemented
+mounts.readFileContent	GET	readMountFileContent	resource-lifecycle	yes	Observe live managed-file contents. `apps/dokploy/server/api/routers/mount.ts:99`	tested
+mounts.update	POST	updateMount	resource-lifecycle	yes	Edit mount configuration. `apps/dokploy/server/api/routers/mount.ts:119`	tested
 mounts.allNamedByApplicationId	GET	listMountsNamedByApplicationId	resource-lifecycle	yes	List named mounts by application. `apps/dokploy/server/api/routers/mount.ts:169`	missing
 mounts.listByServiceId	GET	listMountsByServiceId	resource-lifecycle	yes	List by service type and ID. `apps/dokploy/server/api/routers/mount.ts:182`	missing
-redirects.create	POST	createRedirect	resource-lifecycle	yes	Create redirect; returns true. `apps/dokploy/server/api/routers/redirects.ts:17`	implemented
-redirects.one	GET	getRedirect	resource-lifecycle	yes	Read redirect. `apps/dokploy/server/api/routers/redirects.ts:33`	implemented
-redirects.delete	POST	deleteRedirect	resource-lifecycle	yes	Delete redirect/middleware. `apps/dokploy/server/api/routers/redirects.ts:43`	implemented
-redirects.update	POST	updateRedirect	resource-lifecycle	yes	Update redirect/middleware. `apps/dokploy/server/api/routers/redirects.ts:59`	implemented
-security.create	POST	createSecurity	resource-lifecycle	yes	Create basic auth entry; returns true. `apps/dokploy/server/api/routers/security.ts:17`	implemented
-security.one	GET	getSecurity	resource-lifecycle	yes	Read basic auth row. `apps/dokploy/server/api/routers/security.ts:33`	implemented
-security.delete	POST	deleteSecurity	resource-lifecycle	yes	Delete entry/middleware. `apps/dokploy/server/api/routers/security.ts:43`	implemented
-security.update	POST	updateSecurity	resource-lifecycle	yes	Replace credentials/middleware. `apps/dokploy/server/api/routers/security.ts:59`	implemented
+redirects.create	POST	createRedirect	resource-lifecycle	yes	Create redirect; returns true. `apps/dokploy/server/api/routers/redirects.ts:17`	tested
+redirects.one	GET	getRedirect	resource-lifecycle	yes	Read redirect. `apps/dokploy/server/api/routers/redirects.ts:33`	tested
+redirects.delete	POST	deleteRedirect	resource-lifecycle	yes	Delete redirect/middleware. `apps/dokploy/server/api/routers/redirects.ts:43`	tested
+redirects.update	POST	updateRedirect	resource-lifecycle	yes	Update redirect/middleware. `apps/dokploy/server/api/routers/redirects.ts:59`	tested
+security.create	POST	createSecurity	resource-lifecycle	yes	Create basic auth entry; returns true. `apps/dokploy/server/api/routers/security.ts:17`	tested
+security.one	GET	getSecurity	resource-lifecycle	yes	Read basic auth row. `apps/dokploy/server/api/routers/security.ts:33`	tested
+security.delete	POST	deleteSecurity	resource-lifecycle	yes	Delete entry/middleware. `apps/dokploy/server/api/routers/security.ts:43`	tested
+security.update	POST	updateSecurity	resource-lifecycle	yes	Replace credentials/middleware. `apps/dokploy/server/api/routers/security.ts:59`	tested
 deployment.all	GET	listDeployments	action	yes	Observe application rollout history. `apps/dokploy/server/api/routers/deployment.ts:46`	tested
 deployment.allByCompose	GET	listDeploymentsByCompose	action	yes	Observe Compose rollout history. `apps/dokploy/server/api/routers/deployment.ts:55`	tested
 deployment.allByServer	GET	listDeploymentsByServer	internal	yes	Server maintenance history, not service deploy waiter. `apps/dokploy/server/api/routers/deployment.ts:63`	implemented
@@ -264,17 +264,17 @@ redis.move	POST	moveRedis	resource-lifecycle	yes	Set target Environment FK only.
 redis.rebuild	POST	rebuildRedis	action	yes	Explicit destructive volume reset and deploy.	missing
 redis.search	GET	searchRedis	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
 redis.readLogs	GET	readRedisLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
-libsql.create	POST	createLibsql	resource-lifecycle	yes	Insert row and mount; returns true, rediscover ID; separate deploy.	implemented
-libsql.one	GET	getLibsql	resource-lifecycle	yes	Read hydrated row by ID.	implemented
+libsql.create	POST	createLibsql	resource-lifecycle	yes	Insert row and mount; returns true, rediscover ID; separate deploy.	tested
+libsql.one	GET	getLibsql	resource-lifecycle	yes	Read hydrated row by ID.	tested
 libsql.start	POST	startLibsql	action	yes	Scale to 1; returns previous row.	missing
 libsql.stop	POST	stopLibsql	action	yes	Scale to 0; returns previous row.	missing
 libsql.saveExternalPorts	POST	saveLibsqlExternalPorts	resource-lifecycle	yes	Manage HTTP, gRPC and admin publications; redeploy.	missing
-libsql.deploy	POST	deployLibsql	action	yes	Await image pull and Swarm convergence.	implemented
+libsql.deploy	POST	deployLibsql	action	yes	Await image pull and Swarm convergence.	tested
 libsql.changeStatus	POST	changeLibsqlStatus	internal	yes	Writes UI status only; does not control service.	missing
-libsql.remove	POST	deleteLibsql	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	implemented
+libsql.remove	POST	deleteLibsql	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	tested
 libsql.saveEnvironment	POST	saveLibsqlEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
 libsql.reload	POST	reloadLibsql	action	yes	Scale down and up; not a config deploy.	missing
-libsql.update	POST	updateLibsql	resource-lifecycle	yes	Partial row patch; deploy separately.	implemented
+libsql.update	POST	updateLibsql	resource-lifecycle	yes	Partial row patch; deploy separately.	tested
 libsql.move	POST	moveLibsql	resource-lifecycle	yes	Set target Environment FK only.	missing
 libsql.rebuild	POST	rebuildLibsql	action	yes	Explicit destructive volume reset and deploy.	missing
 libsql.readLogs	GET	readLibsqlLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
@@ -306,7 +306,7 @@ volumeBackups.update	POST	updateVolumeBackup	resource-lifecycle	yes	Write schedu
 volumeBackups.runManually	POST	runVolumeBackupManually	action	yes	Tar and upload now; check deployment outcome.	implemented
 dockerVolume.getVolumes	GET	getDockerVolumes	resource-lifecycle	yes	Inventory for lookup/adoption only; empty can be error. A database whose service is gone is deployed again only while the listing names its data volume, on a server between two reads of its node. The live binding cleanup lists the data volumes of its fixture databases.	tested
 dockerVolume.getVolumesSize	GET	getDockerVolumesSize	internal	yes	Volume size telemetry only.	missing
-dockerVolume.listVolumeFiles	GET	listDockerVolumeFiles	binding	yes	Inspect directory entries inside a volume.	missing
+dockerVolume.listVolumeFiles	GET	listDockerVolumeFiles	binding	yes	Inspect directory entries inside a volume. The live LibSQL test lists the retained data volume after destroy.	tested
 dockerVolume.readVolumeFile	GET	readDockerVolumeFile	binding	yes	Read a data file, base64 output.	missing
 dockerVolume.writeVolumeFile	POST	writeDockerVolumeFile	binding	yes	Write file content, not volume config.	missing
 dockerVolume.deleteVolumeFile	POST	deleteDockerVolumeFile	binding	yes	Delete file/path contents, not the volume object.	missing
@@ -428,7 +428,7 @@ settings.readTraefikConfig	GET	readSettingsTraefikConfig	resource-lifecycle	yes	
 settings.updateTraefikConfig	POST	updateSettingsTraefikConfig	resource-lifecycle	yes	Write main proxy file (`apps/dokploy/server/api/routers/settings.ts:562`).	missing
 settings.readWebServerTraefikConfig	GET	readSettingsWebServerTraefikConfig	resource-lifecycle	yes	Read web proxy file (`apps/dokploy/server/api/routers/settings.ts:577`).	missing
 settings.updateWebServerTraefikConfig	POST	updateSettingsWebServerTraefikConfig	resource-lifecycle	yes	Write web proxy file (`apps/dokploy/server/api/routers/settings.ts:584`).	missing
-settings.readMiddlewareTraefikConfig	GET	readSettingsMiddlewareTraefikConfig	resource-lifecycle	yes	Read middleware file (`apps/dokploy/server/api/routers/settings.ts:599`).	implemented
+settings.readMiddlewareTraefikConfig	GET	readSettingsMiddlewareTraefikConfig	resource-lifecycle	yes	Read middleware file (`apps/dokploy/server/api/routers/settings.ts:599`).	tested
 settings.updateMiddlewareTraefikConfig	POST	updateSettingsMiddlewareTraefikConfig	resource-lifecycle	yes	Write middleware file (`apps/dokploy/server/api/routers/settings.ts:607`).	missing
 settings.getUpdateData	POST	getSettingsUpdateData	internal	yes	Release discovery; mutation in transport (`apps/dokploy/server/api/routers/settings.ts:621`).	missing
 settings.updateServer	POST	updateSettingsServer	action	yes	Upgrade Dokploy to latest asynchronously (`apps/dokploy/server/api/routers/settings.ts:628`).	missing
