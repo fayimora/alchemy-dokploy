@@ -57,26 +57,36 @@ const mounts = (content: string, mountPath = "/usr/share/nginx/html/data") =>
 
 /** What the run saw of {@link VOLUME}: the only grounds for removing it. */
 interface Ownership {
-  /** A listing before the first deploy read Docker and did not show it. */
+  /** A witnessed listing before the first deploy did not show it. */
   absentBefore: boolean;
   /** The application whose deploy recorded the volume as its `data` mount. */
   applicationId?: string;
   appName?: string;
 }
 
-/** Whether Docker on the Dokploy host lists {@link VOLUME}; a failed read fails. */
-const volumeListed = Dokploy.dockerVolume.getDockerVolumes({}).pipe(
+/**
+ * What Docker on the Dokploy host shows of {@link VOLUME}. Dokploy answers
+ * `[]` when `docker volume ls` fails (`services/docker-volume.ts:23-39`,
+ * v0.31.4), and the host keeps the panel's own volumes, so only a listing
+ * that names some volume was read from Docker and can show {@link VOLUME}
+ * `absent`. An empty one is `unwitnessed`; a failed read fails.
+ */
+const volumeInventory = Dokploy.dockerVolume.getDockerVolumes({}).pipe(
   query("dockerVolume.getVolumes", Schema.Array(Schema.Struct({ Name: Schema.String }))),
-  Effect.map((lines) => lines.some((line) => line.Name === VOLUME)),
+  Effect.map((lines): "listed" | "absent" | "unwitnessed" => {
+    if (lines.some((line) => line.Name === VOLUME)) return "listed";
+    return lines.length > 0 ? "absent" : "unwitnessed";
+  }),
 );
 
 /**
  * Remove {@link VOLUME} once, never retried, and only when every check
- * holds: the run saw it absent before its first deploy; the stack's
+ * holds: a witnessed listing showed it absent before the first deploy; the stack's
  * destroy succeeded; Dokploy answers that the application that recorded it
  * is gone; and a witnessed container listing shows no container of that
- * application. Otherwise, or when the remove fails or the volume is still
- * listed, it stays and the test fails with what to check by hand.
+ * application. Only a witnessed volume listing shows it gone, before the
+ * remove or after it. Otherwise, or when the remove fails, it stays and
+ * the test fails with what to check by hand.
  */
 const removeOwnVolume = (owned: Ownership, destroyed: boolean) =>
   Effect.gen(function* () {
@@ -86,9 +96,11 @@ const removeOwnVolume = (owned: Ownership, destroyed: boolean) =>
       );
     // A volume listed before the run is not this run's.
     if (!owned.absentBefore) return;
-    const listed = yield* Effect.option(volumeListed);
-    if (Option.isNone(listed)) return yield* keep("Docker's volume listing could not be read");
-    if (!listed.value) return;
+    const seen = Option.getOrElse(yield* Effect.option(volumeInventory), () => "unwitnessed");
+    if (seen === "unwitnessed") {
+      return yield* keep("Docker's volume listing could not be read, or listed no volume at all");
+    }
+    if (seen === "absent") return;
     if (!destroyed) return yield* keep("the stack's destroy did not succeed");
     const { applicationId, appName } = owned;
     if (applicationId === undefined || appName === undefined) {
@@ -116,9 +128,9 @@ const removeOwnVolume = (owned: Ownership, destroyed: boolean) =>
       Effect.as(true),
       Effect.orElseSucceed(() => false),
     );
-    const still = yield* Effect.option(volumeListed);
-    if (!removed || Option.getOrElse(still, () => true)) {
-      return yield* keep("its remove failed, or a listing does not show it gone");
+    const after = Option.getOrElse(yield* Effect.option(volumeInventory), () => "unwitnessed");
+    if (!removed || after !== "absent") {
+      return yield* keep("its remove failed, or no witnessed listing shows it gone");
     }
   });
 
@@ -127,7 +139,7 @@ test.provider(
   (stack) => {
     const owned: Ownership = { absentBefore: false };
     return Effect.gen(function* () {
-      owned.absentBefore = !(yield* volumeListed);
+      owned.absentBefore = (yield* volumeInventory) === "absent";
       expect(owned.absentBefore).toBe(true);
       const first = yield* stack.deploy(site(mounts(`${TEST_PREFIX}page-v1`)));
       expect(first.mounts?.map((mount) => mount.key).toSorted()).toEqual(["data", "page"]);

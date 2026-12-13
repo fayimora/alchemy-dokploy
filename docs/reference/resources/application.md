@@ -256,7 +256,7 @@ A deploy rolls out only in these cases:
 - The deploy had to rewrite an input that someone changed in the dashboard.
 - The last deploy did not finish.
 
-Leaving out `env`, `ports`, `mounts`, a Swarm setting, or `labels` keeps the last value, so it restarts nothing. A file's content is not part of the record, but writing it deploys too: state marks the rollout unfinished before the write, so a deploy interrupted after the write deploys again next time. A failed rollout records nothing, so the next deploy deploys again.
+Leaving out `env`, `ports`, `mounts`, a Swarm setting, or `labels` keeps the last value, so it restarts nothing. A file's content is not part of the record, but writing it deploys too, and so does content that differs from the last applied props even when Dokploy already holds it, for example after an edit in the dashboard. State marks the rollout unfinished before the write or the deploy, so a deploy interrupted after either deploys again next time. The content is only compared, and no digest of it is kept. A failed rollout records nothing, so the next deploy deploys again.
 
 ## Ports
 
@@ -301,7 +301,7 @@ A deploy that changes the published ports deploys twice, because Swarm's ingress
 For the mounts that this resource made, the provider does the following:
 
 - It moves a mount in place when its `mountPath` changes, and deploys. The volume stays the same.
-- It writes a file's new content in place, reads the file back from the server, and fails with `ApplicationMountContentUnverified` unless it holds the content. It then deploys, so a process that reads the file only at startup gets the new content.
+- It writes a file's new content in place, reads the file back from the server, and fails with `ApplicationMountContentUnverified` unless it holds the content. It then deploys, so a process that reads the file only at startup gets the new content. Content that differs from the last applied props deploys even when the row and the file already hold it.
 - Every plan that sets `mounts` reads the rows and each file back, even when the props did not change. A file that differs on the server, or a managed row that is gone or changed, plans an update, which writes the content again or refuses, and deploys.
 - It makes a mount again when its row is gone, on the same volume or file, and deploys.
 - It deletes a mount when the map drops its key, and deploys. Dokploy deletes a file with its row. A volume stays, with its data.
@@ -315,9 +315,12 @@ The provider never switches a key to another volume, which could mount an empty 
 
 The provider never changes or takes over a mount that this resource did not make:
 
-- Such a mount on a path that the props list, or one that uses a volume or file that the props list, fails the deploy with `ApplicationMountConflict`, before any write. The deploy fails even when the mount matches the props exactly. This includes the mounts of an adopted application.
+- Such a mount on a path that the props list, or one that uses a volume that the props list, fails the deploy with `ApplicationMountConflict`, before any write. The deploy fails even when the mount matches the props exactly. This includes the mounts of an adopted application.
+- Such a file mount whose file is the file of a mount that the props list or that this resource made also fails with `ApplicationMountConflict` before any write, even when the props drop that key: Dokploy rewrites the file on an update and deletes it with its row. Paths compare as Dokploy joins them, so `./alchemy-<key>` and `alchemy-<key>/` name the same file. Props that omit `mounts` write and delete no file, so they leave such a mount alone.
 - A mount made outside the stack on another path stays unchanged, and a note names its path.
 - After an interrupted deploy, a mount on a path in `mountsUnsettled` fails the next deploy with `ApplicationMountConflict`, even when the props no longer list it, because nothing proves who made it. Delete the row in the dashboard and deploy again.
+
+When the Swarm service is gone, but a rollout deployed the application before, Docker would make a missing named volume again, empty. Before any write, each volume that the last successful rollout mounted and the deploy mounts again, declared or recorded while the props omit `mounts`, must be listed by Docker where the application runs. Otherwise the deploy fails with `ApplicationMountVolumeMissing`. Dokploy answers an empty list when it cannot read Docker, so only a listing that names the volume counts. A volume that no rollout mounted yet is not checked.
 
 Volumes and files stay on the node that holds them. A deploy that writes or deploys therefore needs a Swarm of exactly one node while the props set mounts, or while state records mounts that the props omit. On the Dokploy server, other Swarms fail with `ApplicationMountsNeedSingleNode` before any write. A remote server is always one node, and a deploy fails before any write when the server reports another node than state recorded.
 
@@ -360,6 +363,7 @@ Invalid settings fail with `ApplicationInvalidProps` before anything is written.
 Without `placement`, Dokploy pins an application with mounts to a manager node, where its volumes and bind mounts are. A deploy that adds the first mount or removes the last one changes that default, and the rollout check expects the default for the mounts that the deploy leaves.
 
 - On an application with mounts, a deploy must not run the tasks under another placement than the Swarm service runs. Such a deploy fails with `ApplicationUnsupported` (`placement`) before anything is written.
+- One case is allowed: a deploy that made the first mounts stopped before Dokploy deployed them. Its rollout is still pending, its last successful rollout deployed no mount, state records every live mount, and the service mounts nothing and runs Dokploy's placement for no mounts. A deploy that applies Dokploy's default then goes ahead on a Swarm of exactly one node, and so does a retry that drops those mounts.
 - The placement that counts is the declared `placement`. When you omit `placement`, it is the placement saved in Dokploy, which the next deploy applies even if it was never deployed.
 - A `placement` with the same effect is allowed. Examples are `null` or `{ constraints: ["node.role==manager"] }` on a service that Dokploy pinned to a manager.
 - Constraints compare as a set, because a task needs all of them. Their order does not count.
