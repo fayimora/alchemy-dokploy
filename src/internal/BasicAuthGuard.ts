@@ -20,8 +20,9 @@ export interface Protection {
   readonly users: ReadonlyArray<string>;
   /**
    * Whether every router in the application's route file has
-   * `auth-<appName>`, or only redirects to HTTPS, as the HTTP router of a
-   * domain with `https: true` that Dokploy wrote after the entry.
+   * `auth-<appName>`, or is exactly the HTTP router Dokploy writes for a
+   * domain with `https: true` after the entry, which only redirects to
+   * HTTPS. True for a file with no router.
    */
   readonly routed: boolean;
 }
@@ -41,9 +42,6 @@ export const RESERVED_PREFIXES = ["alchemy-guard-", "alchemy-attempt-"] as const
  * sent. No `:`, so Traefik and Dokploy keep it whole.
  */
 export const newGuardUsername = () => `alchemy-guard-${randomBytes(16).toString("hex")}`;
-
-/** Dokploy's middleware on the HTTP router of a domain with `https: true`. */
-const REDIRECT_TO_HTTPS = "redirect-to-https";
 
 const refused = (error: { readonly _tag: string }): error is RequestFailed =>
   error._tag === "Dokploy.RequestFailed" &&
@@ -65,9 +63,7 @@ export const readProtection = (application: {
     const name = `auth-${application.appName}`;
     return {
       users,
-      routed: routers.every(
-        (middlewares) => middlewares.includes(name) || middlewares.includes(REDIRECT_TO_HTTPS),
-      ),
+      routed: routers.every((router) => router.httpRedirect || router.middlewares.includes(name)),
     } satisfies Protection;
   }).pipe(Effect.catchIf(refused, () => Effect.succeed("refused" as const)));
 

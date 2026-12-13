@@ -296,7 +296,10 @@ export interface ServiceSettings {
 export interface Service {
   /** The full service id. */
   readonly id: string;
-  /** `Spec.TaskTemplate.ForceUpdate`. Dokploy raises it by one on every deploy. */
+  /**
+   * `Spec.TaskTemplate.ForceUpdate`. Dokploy raises it by one on every
+   * deploy, except LibSQL's, which sends none, so Docker sets it to 0.
+   */
   readonly forceUpdate: number;
   readonly image: string;
   /** The replica count, or `undefined` when the service is not in replicated mode. */

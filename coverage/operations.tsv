@@ -428,7 +428,7 @@ settings.readTraefikConfig	GET	readSettingsTraefikConfig	resource-lifecycle	yes	
 settings.updateTraefikConfig	POST	updateSettingsTraefikConfig	resource-lifecycle	yes	Write main proxy file (`apps/dokploy/server/api/routers/settings.ts:562`).	missing
 settings.readWebServerTraefikConfig	GET	readSettingsWebServerTraefikConfig	resource-lifecycle	yes	Read web proxy file (`apps/dokploy/server/api/routers/settings.ts:577`).	missing
 settings.updateWebServerTraefikConfig	POST	updateSettingsWebServerTraefikConfig	resource-lifecycle	yes	Write web proxy file (`apps/dokploy/server/api/routers/settings.ts:584`).	missing
-settings.readMiddlewareTraefikConfig	GET	readSettingsMiddlewareTraefikConfig	resource-lifecycle	yes	Read middleware file (`apps/dokploy/server/api/routers/settings.ts:599`).	missing
+settings.readMiddlewareTraefikConfig	GET	readSettingsMiddlewareTraefikConfig	resource-lifecycle	yes	Read middleware file (`apps/dokploy/server/api/routers/settings.ts:599`).	implemented
 settings.updateMiddlewareTraefikConfig	POST	updateSettingsMiddlewareTraefikConfig	resource-lifecycle	yes	Write middleware file (`apps/dokploy/server/api/routers/settings.ts:607`).	missing
 settings.getUpdateData	POST	getSettingsUpdateData	internal	yes	Release discovery; mutation in transport (`apps/dokploy/server/api/routers/settings.ts:621`).	missing
 settings.updateServer	POST	updateSettingsServer	action	yes	Upgrade Dokploy to latest asynchronously (`apps/dokploy/server/api/routers/settings.ts:628`).	missing

@@ -105,7 +105,7 @@ An application on a remote server adds these errors. See [`Dokploy.Application`]
 
 An application's `mounts` add these errors. See [Mounts](resources/application.md#mounts).
 
-`ApplicationMountChanged`, `ApplicationMountConflict`, `ApplicationMountContentUnverified`, `ApplicationMountsNeedSingleNode`
+`ApplicationMountChanged`, `ApplicationMountConflict`, `ApplicationMountContentUnverified`, `ApplicationMountsNeedSingleNode`, `ApplicationMountVolumeMissing`
 
 The domains of an application on a remote server add these errors. See [`Dokploy.Domain`](resources/domain.md).
 
@@ -175,7 +175,8 @@ See [`Dokploy.LibSQL`](resources/libsql.md). LibSQL raises the shared database e
 See [`Dokploy.Redirect`](resources/redirect.md) and [`Dokploy.BasicAuth`](resources/basic-auth.md).
 
 - Redirect: `InvalidRedirectProps`, `RedirectConflict`, `RedirectGone`, `RedirectApplicationChanged`, `RedirectRenameUnsupported`, `RedirectTypeChanged`
-- BasicAuth: `InvalidBasicAuthProps`, `BasicAuthUsernameTaken`, `BasicAuthUsernameShared`, `BasicAuthGone`, `BasicAuthApplicationChanged`, `BasicAuthUpdateUnconfirmed`, `BasicAuthRenameUnsupported`, `BasicAuthTypeChanged`
+- BasicAuth: `InvalidBasicAuthProps`, `BasicAuthUsernameTaken`, `BasicAuthUsernameShared`, `BasicAuthGone`, `BasicAuthApplicationChanged`, `BasicAuthUpdateUnconfirmed`, `BasicAuthRenameUnsupported`, `BasicAuthTypeChanged`, `BasicAuthUsernameUnrecorded`
+- BasicAuth's checks of the Dokploy host's Traefik files: `BasicAuthUnverifiable`, `BasicAuthProtectionUnconfirmed`, `BasicAuthRevocationUnconfirmed`, `BasicAuthGuardConflict`. They need an admin API key. See [Traefik checks](resources/basic-auth.md#traefik-checks).
 
 Both share these errors about their rows and create attempts. The `object` field says `redirect` or `BasicAuth entry`.
 
@@ -185,9 +186,10 @@ Both share these errors about their rows and create attempts. The `object` field
 | `MiddlewareAbsenceNotConfirmed` | A read said a stored row is gone while its application still lists it. Nothing was planned. |
 | `MiddlewareCreateUnconfirmed` | A create was sent, and the application lists no new row with the attempt's marker. State keeps the attempt, and the next deploy or destroy looks for it again. |
 | `MiddlewareCreateAmbiguous` | Several new rows carry the attempt's marker, so none was claimed. |
-| `MiddlewareAttemptOpen` | A create on another application lost its answer and may still land, so nothing was sent to the declared application. |
+| `MiddlewareAttemptOpen` | State records a create of this resource that Dokploy did not refuse, and the application it was sent to, the declared one or another, shows no row with its marker yet. The row may still land, so the plan, deploy, and destroy fail and send nothing. If the application lists a row with the marker, run again to claim it. If none shows and the create cannot land any more, run `alchemy state delete` with the error's `statePath`, then run again; delete a marked row that lands later in the dashboard. |
 | `MiddlewareAttemptUnreadable` | State records a create attempt without the target, application, or marker it was sent with. Nothing was read, claimed, or sent. |
-| `MiddlewareRepairNeedsDeploy` | State could not record the attempt before the create, or the new row's id before the row is changed, as in drift repair. `step` says which. Run a deploy. |
+| `MiddlewareRepairNeedsDeploy` | State could not record a step before the write that needs it, as in drift repair. `step` says which: `create`, the attempt, so no create was sent; `proof`, the new row's id, so the row keeps its marker; `guard`, a BasicAuth guard user or its id, so the entry was not changed and any guard sent stays. Run a deploy. |
+| `MiddlewareRemoteUnsupported` | The application runs on a remote server, where no API read shows the middlewares file. Creates and changes of either object, and every BasicAuth write, fail before anything is sent. |
 
 A create attempt recorded on another Dokploy instance or organization than the credentials reach fails with `TargetMismatch` before any read.
 

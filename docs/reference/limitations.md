@@ -8,7 +8,7 @@ The engine stores props as they are, so these secrets sit in state. Use a state 
 
 - Application env values and pull passwords, and the content of an application's managed files.
 - Database passwords, LibSQL passwords included, and a Service's bound database passwords.
-- BasicAuth passwords.
+- BasicAuth passwords, as props. Their attributes, create attempts, and guard records hold none.
 - Compose files and env.
 - Given SSH private keys, and certificate private keys.
 - Notification and Git connection secrets.
@@ -137,11 +137,14 @@ Two more limits apply to builds:
 - Ownership of a redirect or BasicAuth entry is the id in state: nothing in Dokploy marks it, so nuke never lists them.
 - Writes on one instance take turns only in one process. Deploys in other processes are not locked out, and the duplicate checks are made just before each write.
 - A lost create whose row lands after the resource was destroyed is left with its marker. Delete it in the dashboard.
+- Neither writes to an application on a remote server: creates and changes fail with `MiddlewareRemoteUnsupported` before anything is sent. A BasicAuth destroy fails there too; a Redirect destroy still deletes.
+- BasicAuth checks every write in the Dokploy host's Traefik files, so it needs an admin API key, which reading the middlewares file takes. Where Dokploy refuses that read, or answers something that is not a file, as Dokploy Cloud does, BasicAuth fails with `BasicAuthUnverifiable` and sends nothing.
+- Those checks see user and middleware names, not hashes, so they cannot prove that Traefik holds the declared password's hash.
 
 ## LibSQL
 
 - LibSQL is a first release: one primary on the Dokploy server, no remote server, published port, adoption, replica, Service binding, or backup.
-- Its password, user, and namespaces cannot change after the create.
+- Its password, user, and namespaces cannot change after the create. The provider reads the row's user and password to compare them, and refuses a change or drift before any write.
 - Its data volume outlives it, as for the other databases.
 
 ## Runtime logs

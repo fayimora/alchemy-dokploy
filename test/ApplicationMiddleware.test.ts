@@ -91,11 +91,8 @@ interface Faults {
   cloud?: boolean;
   /** `settings.readMiddlewareTraefikConfig` is refused, as for a member's API key. */
   middlewaresRefused?: boolean;
-  /**
-   * The route file also has the HTTP router of a domain with `https: true`
-   * written after the entries, which only redirects to HTTPS.
-   */
-  httpsRedirectRouter?: boolean;
+  /** Another router in the route file, as {@link HTTP_REDIRECT}, which never gets `auth-app`. */
+  extraRouter?: Record<string, unknown>;
   /** Runs after a create inserted its rows, as another writer would. */
   afterCreate?: (rows: {
     readonly redirects: Array<RedirectRow>;
@@ -114,6 +111,17 @@ interface Traefik {
   missing: Array<string>;
   stripped: boolean;
 }
+
+/**
+ * The HTTP router of a domain with `https: true` that Dokploy writes after
+ * the entries: it only redirects to HTTPS.
+ */
+const HTTP_REDIRECT = {
+  rule: "Host(`app.example.com`)",
+  service: "app-service-1",
+  middlewares: ["redirect-to-https"],
+  entryPoints: ["web"],
+};
 
 const dropOne = (list: Array<string>, item: string) => {
   const index = list.indexOf(item);
@@ -162,15 +170,7 @@ const fakeApplication = (faults: Faults = {}) => {
             service: "app-service-1",
             middlewares: routed() ? ["auth-app"] : [],
           },
-          ...(faults.httpsRedirectRouter
-            ? {
-                "app-router-web": {
-                  rule: "Host(`app.example.com`)",
-                  service: "app-service-1",
-                  middlewares: ["redirect-to-https"],
-                },
-              }
-            : {}),
+          ...(faults.extraRouter ? { "app-router-web": faults.extraRouter } : {}),
         },
       },
     });
@@ -494,6 +494,35 @@ describe("redirect and security API", () => {
       expect(trail.text).not.toContain("$2b$");
     }),
   );
+
+  it("takes only Dokploy's exact HTTP redirect router for one that never serves the application", () => {
+    const routers = (value: unknown) =>
+      MiddlewareApi.routerMiddlewaresIn(stringify({ http: { routers: value } }));
+    const redirectOf = (router: Record<string, unknown>) => {
+      const read = routers({ r: router });
+      return read === "unreadable" ? read : read.map((one) => one.httpRedirect);
+    };
+    expect(redirectOf(HTTP_REDIRECT)).toEqual([true]);
+    for (const router of [
+      { ...HTTP_REDIRECT, entryPoints: ["websecure"] },
+      { ...HTTP_REDIRECT, entryPoints: ["web", "websecure"] },
+      { ...HTTP_REDIRECT, entryPoints: "web" },
+      { ...HTTP_REDIRECT, entryPoints: undefined },
+      { ...HTTP_REDIRECT, tls: { certResolver: "letsencrypt" } },
+      { ...HTTP_REDIRECT, tls: null },
+      { ...HTTP_REDIRECT, middlewares: ["redirect-to-https", "headers@file"] },
+      { ...HTTP_REDIRECT, middlewares: ["redirect-to-https", 1] },
+      { ...HTTP_REDIRECT, middlewares: "redirect-to-https" },
+      { ...HTTP_REDIRECT, middlewares: undefined },
+    ]) {
+      expect(redirectOf(router)).toEqual([false]);
+    }
+    expect(routers(["redirect-to-https"])).toEqual([]);
+    expect(routers({ r: "redirect-to-https" })).toEqual([{ middlewares: [], httpRedirect: false }]);
+    // No domain, no router: nothing is left unprotected.
+    expect(MiddlewareApi.routerMiddlewaresIn({})).toEqual([]);
+    expect(MiddlewareApi.routerMiddlewaresIn(stringify({ http: {} }))).toEqual([]);
+  });
 });
 
 describe("Redirect", () => {
@@ -1678,8 +1707,18 @@ describe("BasicAuth in Traefik", () => {
         });
       expect(yield* plan({}, true)).toEqual({ action: "update" });
       expect(yield* plan({}, false)).toBeUndefined();
-      expect(yield* plan({ httpsRedirectRouter: true }, false)).toBeUndefined();
-      expect(yield* plan({ httpsRedirectRouter: true }, true)).toEqual({ action: "update" });
+      expect(yield* plan({ extraRouter: HTTP_REDIRECT }, false)).toBeUndefined();
+      expect(yield* plan({ extraRouter: HTTP_REDIRECT }, true)).toEqual({ action: "update" });
+      // A redirect does nothing on HTTPS: a router serving it without
+      // `auth-app` is open, whatever its only middleware is.
+      for (const extraRouter of [
+        { ...HTTP_REDIRECT, entryPoints: ["websecure"] },
+        { ...HTTP_REDIRECT, entryPoints: ["web", "websecure"] },
+        { ...HTTP_REDIRECT, tls: { certResolver: "letsencrypt" } },
+        { ...HTTP_REDIRECT, entryPoints: undefined },
+      ]) {
+        expect(yield* plan({ extraRouter }, false)).toEqual({ action: "update" });
+      }
       const unreadable = yield* Effect.flip(plan({ cloud: true }, false));
       expect(unreadable).toMatchObject({
         _tag: "Dokploy.BasicAuthUnverifiable",

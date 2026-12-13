@@ -72,15 +72,42 @@ export const authUsersIn = (answer: unknown, name: string): Narrowed<ReadonlyArr
   return users.map((user) => user.split(":")[0]!);
 };
 
+/** What the guard reads of one router in a route file. */
+export interface RouterMiddlewares {
+  /** Its middlewares, `[]` for none or a malformed list. */
+  readonly middlewares: ReadonlyArray<string>;
+  /**
+   * Whether it is exactly the HTTP router Dokploy writes for a domain with
+   * `https: true`: entry point `web` alone, no `tls`, and
+   * `redirect-to-https` as its only middleware (`createRouterConfig` in
+   * `P/utils/traefik/domain.ts`). A request there never reaches the
+   * application. A router on `websecure`, with TLS, or with any other
+   * middleware or field shape is not one, since the redirect does nothing
+   * on HTTPS.
+   */
+  readonly httpRedirect: boolean;
+}
+
+const only = (value: unknown, item: string) =>
+  Array.isArray(value) && value.length === 1 && value[0] === item;
+
 /** The middlewares of each router in a route file, `[]` for none. */
 export const routerMiddlewaresIn = (
   answer: unknown,
-): Narrowed<ReadonlyArray<ReadonlyArray<string>>> => {
+): Narrowed<ReadonlyArray<RouterMiddlewares>> => {
   const http = httpSection(answer);
   if (http === undefined) return "unreadable";
-  return Object.values(record(http.routers) ?? {}).map((router) =>
-    strings(record(router)?.middlewares),
-  );
+  return Object.values(record(http.routers) ?? {}).map((value) => {
+    const router = record(value);
+    return {
+      middlewares: strings(router?.middlewares),
+      httpRedirect:
+        router !== undefined &&
+        !("tls" in router) &&
+        only(router.entryPoints, "web") &&
+        only(router.middlewares, "redirect-to-https"),
+    };
+  });
 };
 
 /**

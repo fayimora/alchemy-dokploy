@@ -25,7 +25,7 @@ This is a first release. It creates, deploys, reads, repairs drift, and removes 
 | `enableNamespaces` | Default `false`. It cannot change after the create. |
 | `timeout`, `settle` | As for [`Dokploy.Postgres`](postgres.md). |
 
-A change of `databaseUser`, `password`, or `enableNamespaces` fails with `LibSQLChangeUnsupported` before any request. So does a row whose user or password was changed in Dokploy, even when its service was deployed again from that row and so matches it: the user fails with `DatabaseIdentityMismatch`, the password with `LibSQLChangeUnsupported`. Either way nothing is sent, and the error shows neither value. The provider cannot verify a LibSQL password change, so it never makes one. The password is a prop, so it sits in state as one: in plain text unless the stack encrypts its state.
+A change of `databaseUser`, `password`, or `enableNamespaces` fails with `LibSQLChangeUnsupported` before any write. The provider reads the row, its user and password included, and refuses a row whose user or password was changed in Dokploy before any write too, even when its service was deployed again from that row and so matches it: the user fails with `DatabaseIdentityMismatch`, the password with `LibSQLChangeUnsupported`. Either way nothing is written, and the error shows neither value. The provider cannot verify a LibSQL password change, so it never makes one. The password is a prop, so it sits in state as one: in plain text unless the stack encrypts its state.
 
 ### Not supported yet
 
