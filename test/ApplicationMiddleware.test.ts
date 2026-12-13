@@ -1070,6 +1070,27 @@ describe("BasicAuth", () => {
     }),
   );
 
+  it.effect("never claims an entry with a refused attempt's marker", () =>
+    Effect.gen(function* () {
+      const token = `alchemy-attempt-${"0".repeat(32)}`;
+      const refused = { target: stamp, applicationId: APP, before: [], token, refused: true };
+      const fake = fakeApplication();
+      fake.security.push(entry("late", token, "unknown"));
+      const result = yield* Effect.gen(function* () {
+        const provider = yield* basicAuthProvider;
+        const read = yield* provider.read!({ ...hookArgs(STAGE), olds: STAGE });
+        const output = yield* provider.reconcile(hookArgs(STAGE));
+        return { read, output };
+      }).pipe(provide(fake, { Res: creating("Dokploy.BasicAuth", STAGE, refused) }));
+      expect(result.read).toBeUndefined();
+      expect(result.output.securityId).not.toBe("late");
+      expect(fake.security).toContainEqual(entry("late", token, "unknown"));
+      expect((fake.bodies["security.update"] as Array<any>).map((body) => body.securityId)).toEqual(
+        [result.output.securityId],
+      );
+    }),
+  );
+
   it.effect("keeps the marked entry when the username is taken before the rename", () =>
     Effect.gen(function* () {
       let race = true;
@@ -1610,6 +1631,44 @@ describe("BasicAuth in Traefik", () => {
     }),
   );
 
+  it.effect("never takes an entry named as a refused guard for it", () =>
+    Effect.gen(function* () {
+      const faults: Faults = { refuseCreate: true };
+      const fake = fakeApplication(faults);
+      fake.security.push(entry("s0", "stage"));
+      const result = yield* Effect.gen(function* () {
+        const provider = yield* basicAuthProvider;
+        yield* Effect.flip(provider.reconcile(hookArgs(ROTATED_STAGE, STAGE_OUTPUT)));
+        faults.refuseCreate = false;
+        const recorded = (yield* stateRow).attr;
+        // A later entry takes the refused guard's name.
+        fake.security.push(entry("theirs", recorded.guard.username, "their-password"));
+        const errors = yield* Effect.all([
+          Effect.flip(provider.diff!(diffArgs(ROTATED_STAGE, recorded))),
+          Effect.flip(provider.reconcile(hookArgs(ROTATED_STAGE, recorded))),
+          Effect.flip(provider.delete(deleteArgs(STAGE, recorded))),
+        ]);
+        return { recorded, errors, after: (yield* stateRow).attr };
+      }).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
+      expect(result.errors).toEqual(
+        Array(3).fill(
+          expect.objectContaining({
+            _tag: "Dokploy.BasicAuthGuardConflict",
+            username: result.recorded.guard.username,
+            ids: ["theirs"],
+          }),
+        ),
+      );
+      expect(result.after.guard).toEqual(result.recorded.guard);
+      expect(fake.security).toContainEqual(
+        entry("theirs", result.recorded.guard.username, "their-password"),
+      );
+      expect(fake.calls["security.create"]).toBe(1);
+      expect(fake.calls["security.update"]).toBeUndefined();
+      expect(fake.calls["security.delete"]).toBeUndefined();
+    }),
+  );
+
   it.effect("refuses a guard renamed in the dashboard by its id, before any write", () =>
     Effect.gen(function* () {
       const faults: Faults = { updateFailsAfterRemove: true };
@@ -1854,6 +1913,73 @@ describe("BasicAuth in Traefik", () => {
       expect(fake.users()).toContain(guard.username);
       expect(fake.calls["security.update"]).toBe(1);
       expect(fake.calls["security.delete"]).toBeUndefined();
+    }),
+  );
+
+  it.effect("an old generation's cleanup counts one line only as its proven successor's", () =>
+    Effect.gen(function* () {
+      const OLD = { ...STAGE_OUTPUT, securityId: "s-old" };
+      const cleanup = (input: {
+        successor: object;
+        security: Array<SecurityRow>;
+        extra: Array<string>;
+        old?: BasicAuthAttributes;
+      }) => {
+        const fake = fakeApplication();
+        fake.security.push(...input.security);
+        fake.traefik.extra.push(...input.extra);
+        const row = {
+          ...creating("Dokploy.BasicAuth", STAGE),
+          status: "created",
+          instanceId: "instance-new",
+          ...input.successor,
+          old: deleting("Dokploy.BasicAuth", STAGE, input.old ?? OLD),
+        };
+        return Effect.flatMap(basicAuthProvider, (provider) =>
+          provider.delete(deleteArgs(STAGE, input.old ?? OLD)),
+        ).pipe(provide(fake, { Res: row }));
+      };
+      const proven = { attr: { ...STAGE_OUTPUT, securityId: "s1" } };
+      yield* cleanup({ successor: proven, security: [entry("s1", "stage")], extra: [] });
+      const left = (username: string) =>
+        expect.objectContaining({ _tag: "Dokploy.BasicAuthRevocationUnconfirmed", username });
+      const failed = yield* Effect.all(
+        [
+          // A second line beside the successor's own.
+          cleanup({ successor: proven, security: [entry("s1", "stage")], extra: ["stage"] }),
+          // No live successor, or one with another username.
+          cleanup({ successor: proven, security: [], extra: ["stage"] }),
+          cleanup({ successor: proven, security: [entry("s1", "other")], extra: ["stage"] }),
+          // A refused attempt on the application proves no entry.
+          cleanup({
+            successor: {
+              createIntent: {
+                target: stamp,
+                applicationId: APP,
+                before: [],
+                token: "t",
+                refused: true,
+              },
+            },
+            security: [entry("s1", "stage")],
+            extra: ["stage"],
+          }),
+          // A rename's name is never the successor's.
+          cleanup({
+            successor: proven,
+            security: [entry("s1", "stage")],
+            extra: ["renamed"],
+            old: { ...OLD, renaming: "renamed" },
+          }),
+        ].map(Effect.flip),
+      );
+      expect(failed).toEqual([
+        left("stage"),
+        left("stage"),
+        left("stage"),
+        left("stage"),
+        left("renamed"),
+      ]);
     }),
   );
 

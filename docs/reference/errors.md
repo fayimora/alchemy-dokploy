@@ -151,6 +151,7 @@ Deploys and deletes add these errors. Each one names the engine and the database
   - `stopped` means that the service is stopped, and a deploy would start it.
   - `replicas` means that the service does not run exactly one replica in replicated mode.
   - `update-order` means that the update order is not stop-first, so an update would run two copies on one data volume.
+  - `tasks-unlisted` means that a found LibSQL service listed no tasks in three tries, so failed older tasks could not be told apart from the deploy's own. Nothing was sent. Run again once task listings work.
 - **`DatabaseDeployStepFailed`.** Dokploy answered a deploy with a failure at a step that the provider recognizes. The `step` field names the step:
   - `pull` means that Docker could not pull the image, so Dokploy did not update the Swarm service. The row may name an image that never ran.
   - `convergence` means that Dokploy updated the Swarm service, then stopped waiting for its task to run. The update may still finish.

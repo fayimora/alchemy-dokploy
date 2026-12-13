@@ -403,9 +403,10 @@ export interface Attempt<Row> {
  * resource at `fqn`, with its row: the row of the recorded id, read with
  * `find`, which must refuse a row of another application; or, before an
  * id is recorded, the one new row of the application that carries the
- * attempt's marker. `undefined` when state records no attempt. Binds to
- * the target the attempt was sent to before any read, and fails with
- * `TargetMismatch` when the credentials reach another. Reads only.
+ * attempt's marker, never claimed for an attempt Dokploy refused.
+ * `undefined` when state records no attempt. Binds to the target the
+ * attempt was sent to before any read, and fails with `TargetMismatch`
+ * when the credentials reach another. Reads only.
  *
  * An attempt Dokploy did not refuse whose row has not shown fails with
  * {@link MiddlewareAttemptOpen}. The plan's `read` and `diff` call this,
@@ -431,9 +432,11 @@ export const recoverAttempt = Effect.fn(function* <
     const row = yield* find(intent.id, intent.applicationId);
     return { intent, row } satisfies Attempt<Row>;
   }
+  // A refusal rolled the create back: a row with its marker is not its.
+  if (intent.refused === true) return { intent, row: undefined } satisfies Attempt<Row>;
   const rows = yield* rowsOfApplication(kind, intent.applicationId);
   const row = yield* markedRow(kind, intent, rows);
-  if (row === undefined && intent.refused !== true) {
+  if (row === undefined) {
     return yield* new MiddlewareAttemptOpen({
       object: kind.object,
       applicationId: intent.applicationId,
@@ -465,30 +468,6 @@ export const refuseOpenReplacement = Effect.fn(function* <
     replacementApplicationId: intent.applicationId,
     marker: intent.token,
   });
-});
-
-/**
- * The application of the generation that replaced the generation
- * `instanceId` at `fqn`, as state records it, or `undefined` when none
- * did or its application is not recorded.
- */
-export const successorApplication = Effect.fn(function* (
-  resourceType: string,
-  fqn: string,
-  instanceId: string,
-) {
-  type Generation = {
-    readonly instanceId?: string;
-    readonly attr?: { readonly applicationId?: string };
-    readonly createIntent?: { readonly applicationId?: string };
-    readonly old?: Generation;
-  };
-  let generation = (yield* stateRow(fqn, resourceType)) as Generation | undefined;
-  while (generation?.old !== undefined && generation.old.instanceId !== instanceId) {
-    generation = generation.old;
-  }
-  if (generation?.old === undefined) return undefined;
-  return generation.attr?.applicationId ?? generation.createIntent?.applicationId;
 });
 
 /**

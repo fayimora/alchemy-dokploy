@@ -138,6 +138,7 @@ Two more limits apply to builds:
 - Writes on one instance, domain writes included, take turns only in one process. Deploys in other processes are not locked out, and the duplicate checks are made just before each write.
 - A destroy that runs while a replacement's create has no recorded outcome fails with `MiddlewareReplacementOpen` and keeps the old row. Deploy the replacement first, then destroy.
 - A lost create whose row lands after the resource was destroyed is left with its marker. Delete it in the dashboard.
+- When a BasicAuth entry deleted outside the stack is replaced on the same application, the old entry's cleanup counts a line with its username as the new entry's only while the new entry has that username. If the new entry is gone or renamed first, the cleanup fails with `BasicAuthRevocationUnconfirmed` while such a line is left.
 - Neither writes to an application on a remote server: creates and changes fail with `MiddlewareRemoteUnsupported` before anything is sent. A BasicAuth destroy fails there too; a Redirect destroy still deletes.
 - BasicAuth checks every write in the Dokploy host's Traefik files, so it needs an admin API key, which reading the middlewares file takes. Where Dokploy refuses that read, or answers something that is not a file, as Dokploy Cloud does, BasicAuth fails with `BasicAuthUnverifiable` and sends nothing.
 - Those checks see user and middleware names, not hashes, so they cannot prove that Traefik holds the declared password's hash.

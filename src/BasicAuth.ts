@@ -17,7 +17,6 @@ import {
   recoverAttempt,
   refuseOpenReplacement,
   rowsOfApplication,
-  successorApplication,
   withMiddlewareLock,
   type MiddlewareKind,
 } from "./internal/ApplicationMiddleware.ts";
@@ -38,6 +37,7 @@ import {
   destroyUnfinishedAdvice,
   refuseTypeChange,
   resumedDestroy,
+  stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -395,7 +395,7 @@ export class BasicAuthGuardOpen extends Data.TaggedError("Dokploy.BasicAuthGuard
   readonly username: string;
 }> {
   override get message() {
-    return `A create of the guard user ${this.username} on application ${this.applicationId} was sent and not answered, and the application shows no entry with that name yet, so it may still land. Nothing was sent, changed or removed. Run again once an entry with that name shows: it is taken for the guard and removed. If none shows and the create cannot land any more, add a BasicAuth user with that name to the application in the dashboard, with any password; the next run takes it for the guard and removes it.`;
+    return `A create of the guard user ${this.username} on application ${this.applicationId} was sent and not answered, and the application shows no entry with that name yet, so it may still land. Nothing was sent, changed or removed. Run again once an entry with that name shows: it is taken for the guard and removed. If none shows, and only once Dokploy's logs rule out that the create is still in flight, add a BasicAuth user with that name to the application in the dashboard, with a strong random password used nowhere else; the next run takes it for the guard and removes it.`;
   }
 }
 
@@ -665,7 +665,9 @@ const removeEntry = (securityId: string) =>
 /**
  * The entry of the recorded `guard`, or `undefined` when it is gone or
  * Dokploy refused its create: the one with the recorded id, or before one
- * is recorded, the one new entry with its name. Fails before any write
+ * is recorded, the one new entry with its name. A refusal never makes an
+ * entry the guard: one with its name that shows later is another's, so it
+ * is never claimed, changed or removed. Fails before any write
  * with {@link BasicAuthGuardRenamed} when the entry of the recorded id has
  * another name; with {@link BasicAuthGuardConflict} when any other entry
  * of the application has the name, since removing the guard would remove
@@ -686,7 +688,7 @@ const guardEntry = Effect.fn(function* (applicationId: string, guard: BasicAuthG
   const named = yield* entriesNamed(applicationId, guard.username);
   const own = named.filter((row) =>
     guard.securityId === undefined
-      ? !guard.before.includes(row.securityId)
+      ? guard.refused !== true && !guard.before.includes(row.securityId)
       : row.securityId === guard.securityId,
   );
   if (named.length > 1 || own.length !== named.length) {
@@ -851,6 +853,28 @@ const applyCredentials = Effect.fn(function* (input: {
   }
   if (!guarded(protection, desired.username)) return yield* unconfirmed("update");
   return live;
+});
+
+/**
+ * The application and entry id the attributes of the generation that
+ * replaced the generation `instanceId` at `fqn` record, or `undefined`
+ * when none replaced it or it records none.
+ */
+const successorEntry = Effect.fn(function* (fqn: string, instanceId: string) {
+  type Generation = {
+    readonly instanceId?: string;
+    readonly attr?: Partial<Pick<BasicAuthAttributes, "applicationId" | "securityId">>;
+    readonly old?: Generation;
+  };
+  let generation = (yield* stateRow(fqn, TYPE)) as Generation | undefined;
+  while (generation?.old !== undefined && generation.old.instanceId !== instanceId) {
+    generation = generation.old;
+  }
+  if (generation?.old === undefined) return undefined;
+  const { applicationId, securityId } = generation.attr ?? {};
+  return applicationId === undefined || securityId === undefined
+    ? undefined
+    : { applicationId, securityId };
 });
 
 /**
@@ -1098,16 +1122,20 @@ export const BasicAuthProvider = () =>
           // Any line left with these names may still let someone in. An
           // entry gone with its replacement on the same application is the
           // exception: the plan replaced it only once no line had its
-          // names, and the replacement's user can have them now.
-          const replaced =
-            live === undefined &&
-            (yield* successorApplication(TYPE, fqn, instanceId)) === applicationId;
-          const names = replaced
-            ? [guard?.username]
-            : [recorded.username, recorded.renaming, guard?.username];
+          // names, so one line with the username the replacement's entry,
+          // proven by its id, has now is that entry's own.
+          const successor = live === undefined ? yield* successorEntry(fqn, instanceId) : undefined;
+          const successorRow =
+            successor?.applicationId === applicationId
+              ? yield* findEntry(successor.securityId, applicationId).pipe(
+                  Effect.catchTag("Dokploy.MiddlewareRowMismatch", () => Effect.undefined),
+                )
+              : undefined;
           const protection = yield* protectionOf(application, true);
-          for (const username of names) {
-            if (username !== undefined && linesOf(protection, username) > 0) {
+          for (const username of [recorded.username, recorded.renaming, guard?.username]) {
+            if (username === undefined) continue;
+            const own = username === successorRow?.username ? 1 : 0;
+            if (linesOf(protection, username) > own) {
               return yield* new BasicAuthRevocationUnconfirmed({ applicationId, username });
             }
           }
