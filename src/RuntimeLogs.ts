@@ -9,9 +9,10 @@ import {
   type ApplicationAttributes,
 } from "./Application.ts";
 import { ComposeNotOnServer, ComposeOwnershipChanged, type ComposeAttributes } from "./Compose.ts";
+import { isOwnContainer, type ComposeIdentity } from "./internal/ComposeDeploy.ts";
 import { serverPlacement } from "./internal/ServerPlacement.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
-import { markerLabel } from "./internal/WorkloadMarker.ts";
+import { MARKER_LABEL, markerLabel } from "./internal/WorkloadMarker.ts";
 
 // Read the recent logs of a workload a stack deployed, for a script or a
 // test. Deploy never reads them, and nothing here writes them to state, to
@@ -97,6 +98,10 @@ export type RuntimeLogsReason =
   | "several-containers"
   | "listing-unwitnessed"
   | "name-collision"
+  | "service-unshown"
+  | "service-foreign"
+  | "container-unverifiable"
+  | "container-foreign"
   | "node-unshown";
 
 const REASONS: Record<RuntimeLogsReason, string> = {
@@ -113,7 +118,15 @@ const REASONS: Record<RuntimeLogsReason, string> = {
   "listing-unwitnessed":
     "the container listing is not shown to come from its Docker, so another container whose name starts with its app name, which Dokploy could read instead, is not ruled out",
   "name-collision":
-    "another container's name starts with its app name, and Dokploy reads the first container whose name does, so it could read that one instead",
+    "a running container whose name starts with its app name is not shown to be a task container of its Swarm service, and Dokploy reads the first running container whose name does, so it could read that one instead",
+  "service-unshown":
+    "its Swarm service was neither found by the recorded service id or its app name nor shown absent, so what Dokploy would read is not shown",
+  "service-foreign":
+    "the Swarm service of its app name does not carry its owner id and ownership marker, so it is not shown to be its own",
+  "container-unverifiable":
+    "a container Dokploy could read instead could not be inspected, so it is not shown to be its own",
+  "container-foreign":
+    "a container labelled with its project and the service does not carry its owner id and ownership marker, so it is not shown to be its own",
   "node-unshown":
     "its server did not show the recorded Swarm node right before the read, so the machine at the server's address is not shown to be the one it runs on",
 };
@@ -229,19 +242,43 @@ const checkApplication = Effect.fn(function* (
 const taskContainerName = (appName: string) =>
   new RegExp(`^${appName}\\.[a-z0-9]+\\.[a-z0-9]{25}$`);
 
+/** The states `docker ps -a` gives a container that `docker ps`, which Dokploy reads, leaves out. */
+const NOT_LISTED_BY_PS = new Set(["created", "exited", "dead"]);
+
+/**
+ * Whether an inspected container is a task container of `service`, the
+ * application's own: Docker's service labels name it, and Dokploy's owner
+ * label names the application.
+ */
+const isTaskOf = (
+  container: DockerApi.ServiceContainer,
+  service: DockerApi.Service,
+  app: ApplicationAttributes,
+) =>
+  container.serviceId === service.id &&
+  container.serviceName === app.appName &&
+  container.applicationId === app.applicationId;
+
 /**
  * The last `tail` lines an application a stack deployed printed, through
  * `application.readLogs`.
  *
  * Dokploy (v0.31.4) reads the first running container whose name starts
  * with the app name, and with none, the Swarm service of that name. So
- * before it asks, this reads every container on the application's Docker
- * and refuses with {@link RuntimeLogsUnavailable} when one whose name
- * starts with the app name is not a task container of its service, or
- * when the listing is not shown to come from that Docker: the panel's
- * own container on the Dokploy host, the server's Traefik on a server,
- * listed between two reads of the recorded node. A container started
- * after that listing is not ruled out.
+ * before it asks, this finds the application's Swarm service by the
+ * recorded service id or its app name (`DockerApi.resolveService`), which
+ * must carry the application id in Dokploy's owner label and the recorded
+ * ownership marker, and reads every container on the application's
+ * Docker. It refuses with {@link RuntimeLogsUnavailable} when the service
+ * is not found or not shown to be the application's, when a running
+ * container whose name starts with the app name is not a task container
+ * of that service by its name and by its inspection (service id, service
+ * name and owner label), or cannot be inspected, or when the listing is
+ * not shown to come from that Docker: the panel's own container on the
+ * Dokploy host, the server's Traefik on a server. On a server the service,
+ * the listing and the inspections are read between two reads of the
+ * recorded node. With no running container, Dokploy reads the service
+ * found. A container started after the listing is not ruled out.
  *
  * The application must hold the marker label, app name, organization,
  * environment and server its attributes record, read once before the
@@ -270,15 +307,48 @@ export const readApplicationLogs = Effect.fn("Dokploy.readApplicationLogs")(func
   if (!PLAIN_NAME.test(appName)) return yield* unavailable("app-name");
   yield* checkApplication(app, stamp, unavailable);
   const placement = yield* placementOf(app.serverId ?? null, app.nodeId, unavailable);
-  const listing =
-    placement._tag === "Server"
-      ? yield* DockerApi.bracketed(placement, DockerApi.serverContainers(placement))
-      : yield* DockerApi.serverContainers(placement);
-  if (listing === undefined || !DockerApi.listingWitnessed(placement, listing)) {
+  const reads = Effect.gen(function* () {
+    const resolved = yield* DockerApi.resolveService(
+      {
+        applicationId,
+        appName,
+        ...(app.serviceId === undefined ? {} : { serviceId: app.serviceId }),
+        neverDeployed: false,
+      },
+      placement,
+    ).pipe(
+      Effect.catchTag("Dokploy.ServiceOwnershipUnclear", () => Effect.succeed("foreign" as const)),
+    );
+    const listing = yield* DockerApi.serverContainers(placement);
+    // Every container Dokploy's `docker ps --filter name=^<appName>` could pick.
+    const candidates = listing.filter(
+      ({ name, state }) => name.startsWith(appName) && !NOT_LISTED_BY_PS.has(state),
+    );
+    const inspected = yield* Effect.forEach(candidates, ({ containerId }) =>
+      DockerApi.inspectServiceContainer(containerId, placement),
+    );
+    return { resolved, listing, candidates, inspected };
+  });
+  const read =
+    placement._tag === "Server" ? yield* DockerApi.bracketed(placement, reads) : yield* reads;
+  if (read === undefined || !DockerApi.listingWitnessed(placement, read.listing)) {
     return yield* unavailable("listing-unwitnessed");
   }
+  const { resolved, candidates, inspected } = read;
+  if (resolved === "foreign") return yield* unavailable("service-foreign");
+  if (resolved._tag !== "Found") return yield* unavailable("service-unshown");
+  const { service } = resolved;
+  if (service.labels[MARKER_LABEL] !== app.markerValue) {
+    return yield* unavailable("service-foreign");
+  }
   const task = taskContainerName(appName);
-  if (listing.some(({ name }) => name.startsWith(appName) && !task.test(name))) {
+  if (candidates.some(({ name }) => !task.test(name))) return yield* unavailable("name-collision");
+  if (inspected.some((container) => container === undefined)) {
+    return yield* unavailable("container-unverifiable");
+  }
+  if (
+    !inspected.every((container) => container !== undefined && isTaskOf(container, service, app))
+  ) {
     return yield* unavailable("name-collision");
   }
   yield* checkApplication(app, stamp, unavailable);
@@ -325,10 +395,15 @@ const checkCompose = Effect.fn(function* (
  * The service is `options.service`, or the only one the last deploy
  * recorded. Its container is found on the Compose's Docker: a container
  * labelled with the Compose's project and that service, not a one-off
- * run, whose inspection shows the full id it reads. When the service has
- * several, `options.containerId` names one; otherwise this fails with
- * {@link RuntimeLogsUnavailable}. Dokploy reads that full id, after it
- * checks the container's project label itself.
+ * run, whose inspection shows the full id it reads. That container must
+ * also carry Dokploy's owner label with the Compose's id and the recorded
+ * ownership marker (`isOwnContainer`). When the service has several,
+ * `options.containerId` names one; otherwise this fails with
+ * {@link RuntimeLogsUnavailable}. It fails too when a listed container
+ * that could be the one cannot be inspected, or when a container labelled
+ * with the project and the service is not shown to be the Compose's.
+ * Dokploy reads that full id, after it checks the container's project
+ * label itself.
  *
  * The Compose must hold the marker, project name, organization,
  * environment, server and type its attributes record, read once before
@@ -365,10 +440,22 @@ export const readComposeLogs = Effect.fn("Dokploy.readComposeLogs")(function* (
   }
   yield* checkCompose(compose, stamp, unavailable);
   const placement = yield* placementOf(compose.serverId ?? null, compose.nodeId, unavailable);
+  const identity: ComposeIdentity = { composeId, appName, marker: compose.markerValue };
   const listed = yield* DockerApi.projectContainers(appName, placement);
-  const inspected = yield* Effect.forEach(listed, (container) =>
+  // A listed short id that the asked id does not extend, or the other way
+  // round, cannot be the container asked for.
+  const potential = listed.filter(
+    (line) =>
+      containerId === undefined ||
+      containerId.startsWith(line.containerId) ||
+      line.containerId.startsWith(containerId),
+  );
+  const inspected = yield* Effect.forEach(potential, (container) =>
     DockerApi.projectContainer(container.containerId, appName, placement),
   );
+  if (inspected.some((container) => container === undefined)) {
+    return yield* unavailable("container-unverifiable");
+  }
   const matching = inspected.filter(
     (container): container is DockerApi.Container =>
       container !== undefined &&
@@ -377,6 +464,9 @@ export const readComposeLogs = Effect.fn("Dokploy.readComposeLogs")(function* (
       container.labels["com.docker.compose.oneoff"] !== "True" &&
       (containerId === undefined || container.id.startsWith(containerId)),
   );
+  if (matching.some((container) => !isOwnContainer(identity, container))) {
+    return yield* unavailable("container-foreign");
+  }
   const [chosen] = matching;
   if (chosen === undefined) return yield* unavailable("no-container");
   if (matching.length > 1) return yield* unavailable("several-containers");

@@ -9,6 +9,7 @@ import {
   readApplicationLogs,
   readComposeLogs,
 } from "../src/RuntimeLogs.ts";
+import { serviceBody } from "./fakeDocker.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { ok, recordingDokploy, stamp, type Route } from "./recordingDokploy.ts";
 
@@ -50,6 +51,54 @@ const appRow = (change: Record<string, unknown> = {}) => ({
   ...change,
 });
 
+const SERVICE_ID = "s".repeat(25);
+
+/** The application's Swarm service as `docker inspect` shows it. */
+const service = (change: { owner?: string; marker?: string | undefined } = {}) => {
+  const body = serviceBody(SERVICE_ID, APP_NAME, change.owner ?? "app1");
+  const labels = body.Spec.TaskTemplate.ContainerSpec.Labels;
+  const marker = "marker" in change ? change.marker : MARKER;
+  if (marker !== undefined) labels["run.alchemy.owner"] = marker;
+  return body;
+};
+
+/** A task container's Docker labels, by default those of the application's service. */
+interface TaskLabels {
+  readonly serviceId?: string;
+  readonly serviceName?: string;
+  readonly owner?: string;
+}
+
+const taskContainer = (short: string, labels: TaskLabels = {}) => ({
+  Id: short.padEnd(64, "0"),
+  Image: `sha256:${"1".repeat(64)}`,
+  RestartCount: 0,
+  State: { Status: "running", StartedAt: "2026-12-13T00:00:00.000Z" },
+  Config: {
+    Labels: {
+      "com.docker.swarm.service.id": labels.serviceId ?? SERVICE_ID,
+      "com.docker.swarm.service.name": labels.serviceName ?? APP_NAME,
+      "com.docker.swarm.task.id": "t".repeat(25),
+      "dokploy.application.id": labels.owner ?? "app1",
+      SECRET_LABEL: CANARY,
+    },
+    Env: [`SECRET=${CANARY}`],
+  },
+});
+
+/**
+ * `docker inspect` on the application's Docker: the service by its id or
+ * name, and each listed container by its short id, `{}` for anything
+ * else, as Dokploy answers an id Docker does not know.
+ */
+const inspections =
+  (containers: Record<string, unknown> = {}, serviceReply: unknown = service()): Route =>
+  (_body, url) => {
+    const asked = url.searchParams.get("containerId") ?? "";
+    if (asked === APP_NAME || asked === SERVICE_ID) return ok(serviceReply);
+    return ok(containers[asked] ?? {});
+  };
+
 const listing = (...names: Array<string>) =>
   ok([
     PANEL,
@@ -73,6 +122,7 @@ const failureOf = <A, E>(exit: Exit.Exit<A, E>) => {
 const appRoutes = (change: Record<string, Route> = {}): Record<string, Route> => ({
   "application.one": ok(appRow()),
   "docker.getContainersByAppNameMatch": listing(TASK(1), "other-app-xyz789.1.".padEnd(44, "x")),
+  "docker.getConfig": inspections({ "000000000000": taskContainer("000000000000") }),
   "application.readLogs": ok(LOGS),
   ...change,
 });
@@ -220,6 +270,132 @@ describe("readApplicationLogs", () => {
         reason: "name-collision",
       });
       expect(fake.count("application.readLogs")).toBe(0);
+    }),
+  );
+
+  const foreignTasks: ReadonlyArray<readonly [string, TaskLabels]> = [
+    ["another service's id", { serviceId: "o".repeat(25) }],
+    ["another service's name", { serviceName: "web-abc123x" }],
+    ["another owner", { owner: "app2" }],
+  ];
+  for (const [what, labels] of foreignTasks) {
+    it.effect(`refuses a task-named container whose labels show ${what}`, () =>
+      Effect.gen(function* () {
+        const { exit, fake } = yield* run(
+          appRoutes({
+            "docker.getContainersByAppNameMatch": listing(TASK(1), TASK(2)),
+            "docker.getConfig": inspections({
+              "000000000000": taskContainer("000000000000"),
+              "111111111111": taskContainer("111111111111", labels),
+            }),
+          }),
+          readApplicationLogs(app(), { tail: 10 }),
+        );
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "Dokploy.RuntimeLogsUnavailable",
+          reason: "name-collision",
+        });
+        expect(fake.count("application.readLogs")).toBe(0);
+      }),
+    );
+  }
+
+  it.effect("refuses a running container of the app name that cannot be inspected", () =>
+    Effect.gen(function* () {
+      const { exit, fake } = yield* run(
+        appRoutes({ "docker.getConfig": inspections({}) }),
+        readApplicationLogs(app(), { tail: 10 }),
+      );
+      expect(failureOf(exit)).toMatchObject({ reason: "container-unverifiable" });
+      expect(fake.count("application.readLogs")).toBe(0);
+    }),
+  );
+
+  const foreignServices: ReadonlyArray<readonly [string, unknown]> = [
+    ["another owner label", service({ owner: "app2" })],
+    ["no ownership marker", service({ marker: undefined })],
+    ["another ownership marker", service({ marker: "alchemy-owner/v1/created/x/y/Web/app1" })],
+  ];
+  for (const [what, reply] of foreignServices) {
+    it.effect(`refuses a service of the app name with ${what}`, () =>
+      Effect.gen(function* () {
+        const { exit, fake } = yield* run(
+          appRoutes({
+            "docker.getConfig": inspections(
+              { "000000000000": taskContainer("000000000000") },
+              reply,
+            ),
+          }),
+          readApplicationLogs(app(), { tail: 10 }),
+        );
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "Dokploy.RuntimeLogsUnavailable",
+          reason: "service-foreign",
+        });
+        expect(fake.count("application.readLogs")).toBe(0);
+      }),
+    );
+  }
+
+  it.effect("refuses when the service is shown absent or cannot be found", () =>
+    Effect.gen(function* () {
+      const listings = [
+        // The service listing holds the panel's own service: it worked, so
+        // the service is absent.
+        ok([{ ID: "d".repeat(12), Name: "dokploy" }]),
+        // An empty listing proves nothing.
+        ok([]),
+      ];
+      for (const services of listings) {
+        const { exit, fake } = yield* run(
+          appRoutes({
+            "docker.getContainersByAppNameMatch": listing(),
+            "docker.getConfig": inspections({}, {}),
+            "docker.getServiceContainersByAppName": ok([]),
+            "swarm.getNodeApps": services,
+          }),
+          readApplicationLogs(app(), { tail: 10 }),
+        );
+        expect(failureOf(exit)).toMatchObject({ reason: "service-unshown" });
+        expect(fake.count("application.readLogs")).toBe(0);
+      }
+    }),
+  );
+
+  it.effect("reads the owned service when no container of it runs", () =>
+    Effect.gen(function* () {
+      const { exit, fake } = yield* run(
+        appRoutes({
+          // An exited container of the name, which `docker ps` leaves out,
+          // and which Dokploy therefore never reads.
+          "docker.getContainersByAppNameMatch": ok([
+            PANEL,
+            { containerId: "e".repeat(12), name: `${APP_NAME}-old`, state: "exited" },
+          ]),
+          "docker.getConfig": inspections({}),
+        }),
+        readApplicationLogs(app(), { tail: 10 }),
+      );
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(fake.count("application.readLogs")).toBe(1);
+    }),
+  );
+
+  it.effect("finds the service by the recorded service id first", () =>
+    Effect.gen(function* () {
+      const asked: Array<string> = [];
+      const inspect = inspections({ "000000000000": taskContainer("000000000000") });
+      const { exit } = yield* run(
+        appRoutes({
+          "docker.getConfig": (body, url) => {
+            asked.push(url.searchParams.get("containerId") ?? "");
+            return (inspect as (body: unknown, url: URL) => Reply)(body, url);
+          },
+        }),
+        readApplicationLogs(app({ serviceId: SERVICE_ID }), { tail: 10 }),
+      );
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(asked).toEqual([SERVICE_ID, "000000000000"]);
     }),
   );
 
@@ -382,6 +558,12 @@ interface FakeContainer {
   readonly service: string;
   readonly project?: string;
   readonly oneoff?: boolean;
+  /** Dokploy's owner label; the Compose's id unless set. */
+  readonly owner?: string;
+  /** The ownership marker label; the recorded one unless set. */
+  readonly marker?: string;
+  /** Listed, but its inspection answers nothing. */
+  readonly uninspectable?: boolean;
 }
 
 const containerRoutes = (containers: ReadonlyArray<FakeContainer>): Record<string, Route> => ({
@@ -395,7 +577,7 @@ const containerRoutes = (containers: ReadonlyArray<FakeContainer>): Record<strin
   "docker.getConfig": (_body, url) => {
     const asked = url.searchParams.get("containerId") ?? "";
     const container = containers.find((c) => c.short === asked);
-    if (container === undefined) return ok({});
+    if (container === undefined || container.uninspectable === true) return ok({});
     return ok({
       Id: fullId(container.short),
       Created: "2026-12-13T00:00:00.000Z",
@@ -407,6 +589,8 @@ const containerRoutes = (containers: ReadonlyArray<FakeContainer>): Record<strin
           "com.docker.compose.project": container.project ?? PROJECT,
           "com.docker.compose.service": container.service,
           "com.docker.compose.oneoff": container.oneoff === true ? "True" : "False",
+          "dokploy.application.id": container.owner ?? "cmp1",
+          "run.alchemy.owner": container.marker ?? COMPOSE_MARKER,
           SECRET_LABEL: CANARY,
         },
         Env: [`SECRET=${CANARY}`],
@@ -577,6 +761,56 @@ describe("readComposeLogs", () => {
     );
   }
 
+  const foreignContainers: ReadonlyArray<readonly [string, Partial<FakeContainer>]> = [
+    ["another owner id", { owner: "cmp2" }],
+    ["another ownership marker", { marker: "alchemy-owner/v1/created/x/y/Stack/cmp1" }],
+  ];
+  for (const [what, change] of foreignContainers) {
+    it.effect(`refuses a container of the project and service with ${what}`, () =>
+      Effect.gen(function* () {
+        const containers = [...STANDARD, { short: "eeeeeeeeeeee", service: "web", ...change }];
+        const unnamed = yield* run(
+          composeRoutes(containers),
+          readComposeLogs(compose(), { tail: 10, service: "web" }),
+        );
+        expect(failureOf(unnamed.exit)).toMatchObject({
+          _tag: "Dokploy.RuntimeLogsUnavailable",
+          reason: "container-foreign",
+        });
+        expect(unnamed.fake.count("compose.readLogs")).toBe(0);
+        // Named by id, alone, it is still refused.
+        const named = yield* run(
+          composeRoutes(containers),
+          readComposeLogs(compose(), { tail: 10, service: "web", containerId: "eeeeeeeeeeee" }),
+        );
+        expect(failureOf(named.exit)).toMatchObject({ reason: "container-foreign" });
+        expect(named.fake.count("compose.readLogs")).toBe(0);
+      }),
+    );
+  }
+
+  it.effect("refuses when a listed container that could be the one cannot be inspected", () =>
+    Effect.gen(function* () {
+      const containers = [
+        ...STANDARD,
+        { short: "eeeeeeeeeeee", service: "web", uninspectable: true },
+      ];
+      const { exit, fake } = yield* run(
+        composeRoutes(containers),
+        readComposeLogs(compose(), { tail: 10, service: "web" }),
+      );
+      expect(failureOf(exit)).toMatchObject({ reason: "container-unverifiable" });
+      expect(fake.count("compose.readLogs")).toBe(0);
+      // A container id that rules it out reads the one asked for.
+      const picked = yield* run(
+        composeRoutes(containers),
+        readComposeLogs(compose(), { tail: 10, service: "web", containerId: "aaaaaaaaaaaa" }),
+      );
+      if (!Exit.isSuccess(picked.exit)) throw new Error("expected success");
+      expect(picked.exit.value.containerId).toBe(fullId("aaaaaaaaaaaa"));
+    }),
+  );
+
   it.effect("drops Dokploy's text from a refusal of the read", () =>
     Effect.gen(function* () {
       const { exit } = yield* run(
@@ -622,11 +856,12 @@ describe("readApplicationLogs on a server", () => {
         { containerId: "f".repeat(12), name: "dokploy-traefik", state: "running" },
         { containerId: "a".repeat(12), name: TASK(1), state: "running" },
       ]),
+      "docker.getConfig": inspections({ aaaaaaaaaaaa: taskContainer("aaaaaaaaaaaa") }),
     });
   const onServer = app({ serverId: "srv1", nodeId: NODE });
 
   it.effect(
-    "lists the server's containers between two node reads, and reads its node again before the read",
+    "reads the service, containers and inspections between two node reads, and the node again before the read",
     () =>
       Effect.gen(function* () {
         const { exit, fake } = yield* run(
@@ -641,7 +876,9 @@ describe("readApplicationLogs on a server", () => {
           "application.one",
           "cluster.getNodes",
           "cluster.getNodes",
+          "docker.getConfig",
           "docker.getContainersByAppNameMatch",
+          "docker.getConfig",
           "cluster.getNodes",
           "application.one",
           "cluster.getNodes",
@@ -671,6 +908,83 @@ describe("readApplicationLogs on a server", () => {
       );
       expect(failureOf(exit)).toMatchObject({ reason: "listing-unwitnessed" });
       expect(fake.count("application.readLogs")).toBe(0);
+    }),
+  );
+
+  it.effect("refuses a task-named container on the server that belongs to another service", () =>
+    Effect.gen(function* () {
+      const { exit, fake } = yield* run(
+        {
+          ...serverRoutes(ok([node])),
+          "docker.getConfig": inspections({
+            aaaaaaaaaaaa: taskContainer("aaaaaaaaaaaa", {
+              serviceId: "o".repeat(25),
+              owner: "app2",
+            }),
+          }),
+        },
+        readApplicationLogs(onServer, { tail: 10 }),
+      );
+      expect(failureOf(exit)).toMatchObject({ reason: "name-collision" });
+      expect(fake.count("application.readLogs")).toBe(0);
+    }),
+  );
+
+  it.effect("reads the owned service on the server when no container of it runs", () =>
+    Effect.gen(function* () {
+      const { exit, fake } = yield* run(
+        {
+          ...serverRoutes(ok([node])),
+          "docker.getContainersByAppNameMatch": ok([
+            { containerId: "f".repeat(12), name: "dokploy-traefik", state: "running" },
+          ]),
+        },
+        readApplicationLogs(onServer, { tail: 10 }),
+      );
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(fake.count("application.readLogs")).toBe(1);
+    }),
+  );
+
+  it.effect("refuses a foreign service on the server", () =>
+    Effect.gen(function* () {
+      const { exit, fake } = yield* run(
+        {
+          ...serverRoutes(ok([node])),
+          "docker.getConfig": inspections(
+            { aaaaaaaaaaaa: taskContainer("aaaaaaaaaaaa") },
+            service({ owner: "app2" }),
+          ),
+        },
+        readApplicationLogs(onServer, { tail: 10 }),
+      );
+      expect(failureOf(exit)).toMatchObject({ reason: "service-foreign" });
+      expect(fake.count("application.readLogs")).toBe(0);
+    }),
+  );
+
+  it.effect("refuses a Compose container on the server that is not the Compose's", () =>
+    Effect.gen(function* () {
+      const server = serverRoutes(ok([node]));
+      const onServerCompose = compose({ serverId: "srv1", nodeId: NODE });
+      const routes = (containers: ReadonlyArray<FakeContainer>) =>
+        composeRoutes(containers, {
+          "compose.one": ok(composeRow({ serverId: "srv1" })),
+          "server.one": server["server.one"]!,
+          "cluster.getNodes": server["cluster.getNodes"]!,
+        });
+      const own = yield* run(
+        routes(STANDARD),
+        readComposeLogs(onServerCompose, { tail: 10, service: "web" }),
+      );
+      if (!Exit.isSuccess(own.exit)) throw new Error("expected success");
+      expect(own.exit.value.containerId).toBe(fullId("aaaaaaaaaaaa"));
+      const foreign = yield* run(
+        routes([{ short: "aaaaaaaaaaaa", service: "web", owner: "cmp2" }]),
+        readComposeLogs(onServerCompose, { tail: 10, service: "web" }),
+      );
+      expect(failureOf(foreign.exit)).toMatchObject({ reason: "container-foreign" });
+      expect(foreign.fake.count("compose.readLogs")).toBe(0);
     }),
   );
 

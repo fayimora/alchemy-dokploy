@@ -41,11 +41,16 @@ Both actions run only on the instance and organization the attributes record. Th
 
 Dokploy reads the first running container whose name starts with the application's app name. If none is running, it reads the Swarm service of that name.
 
-Before the read, the action lists every container on the application's Docker. It refuses when a container whose name starts with the app name is not a task container of the application's service. Another application whose name starts with the same text could otherwise be read. The listing must hold the Dokploy panel's container on the Dokploy host, or the `dokploy-traefik` container on a server, and on a server it is read between two reads of the server's node. A container that starts after the listing is not ruled out.
+Before the read, the action checks both:
+
+- **The service.** It finds the application's Swarm service by the recorded service id or the app name. The service must carry Dokploy's owner label with the application id and the recorded ownership marker. A service that is missing, cannot be found, or carries other labels is refused. When no container runs, Dokploy reads this service.
+- **The containers.** It lists every container on the application's Docker and inspects each running one whose name starts with the app name. Each must have a task container name, and its Docker labels must name the service found, the app name, and the application id. A name alone is not enough: a container with the right name but another service's or owner's labels is refused, and so is one that cannot be inspected.
+
+The listing must hold the Dokploy panel's container on the Dokploy host, or the `dokploy-traefik` container on a server. On a server, the service, the listing, and the inspections are read between two reads of the server's node. A container that starts after the listing is not ruled out.
 
 ### Compose
 
-The action looks up the service's containers on the Compose's Docker. It keeps the containers that carry the Compose's project label and the service's label and are not one-off runs. It sends the full id of the one container left, and Dokploy checks its project label again.
+The action looks up the service's containers on the Compose's Docker and inspects each one that could be the container to read. It keeps the containers that carry the Compose's project label and the service's label and are not one-off runs. Each of those must also carry Dokploy's owner label with the Compose id and the recorded ownership marker. Otherwise the action refuses, even when `containerId` names it. It also refuses when a container that could be the one cannot be inspected. It sends the full id of the one container left, and Dokploy checks its project label again.
 
 ## Errors
 
@@ -70,7 +75,11 @@ The action looks up the service's containers on the Compose's Docker. It keeps t
 | `no-container` | No container of the service was found. |
 | `several-containers` | The service has several containers, and `containerId` does not pick one. |
 | `listing-unwitnessed` | The container listing is not shown to come from the workload's Docker. |
-| `name-collision` | Another container's name starts with the application's app name. |
+| `name-collision` | A running container whose name starts with the application's app name is not a task container of its service, by name or by its Docker labels. |
+| `service-unshown` | The application's Swarm service was not found by its recorded id or app name, or was not shown absent. |
+| `service-foreign` | The Swarm service of the app name does not carry the application's owner label and ownership marker. |
+| `container-unverifiable` | A container Dokploy could read instead could not be inspected. |
+| `container-foreign` | A container with the Compose's project and service labels does not carry its owner label and ownership marker. |
 | `node-unshown` | The server did not show the recorded node right before the read. |
 
 Errors never carry Dokploy's text or any log content. The read is sent once and never retried. Calling the action again repeats every check.
