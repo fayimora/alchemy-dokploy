@@ -1,0 +1,66 @@
+# `Dokploy.Redirect`
+
+Redirects requests to an application with a regular expression. Dokploy writes the redirect as a Traefik `redirectRegex` middleware and applies it as soon as the redirect is saved, with no deploy.
+
+```ts
+yield* Dokploy.Redirect("WWW", {
+  applicationId: app.applicationId,
+  regex: "^https?://www\\.example\\.com/(.*)",
+  replacement: "https://example.com/$1",
+  permanent: true, // 301; defaults to false, a 302
+});
+```
+
+## Props
+
+- `regex` is matched against the full request URL, scheme included. Traefik uses Go's regexp syntax.
+- `replacement` is the target URL. `$1` and so on name the groups of `regex`.
+- `regex` and `replacement` must not be empty. Bad props fail with `InvalidRedirectProps` before any request.
+- Changing `regex`, `replacement`, or `permanent` updates the redirect in place.
+- Changing `applicationId` replaces the redirect. The deploy makes the new redirect on the other application first, then deletes the old one.
+
+## State
+
+The attributes hold `redirectId`, `applicationId`, `regex`, `replacement`, `permanent`, and the Dokploy target. A create in flight also records the ids of the application's redirects before the create, with the declared `regex`, `replacement`, and `permanent`.
+
+## Ownership
+
+A redirect has no place for an ownership marker, so ownership is the id in state.
+
+- `redirects.create` answers `true` with no id. The provider lists the application's redirects through `application.one` before the create and records them with the attempt. After the create, it claims the one new redirect with the declared props.
+- If the create's answer is lost, the provider looks for that redirect at once. If it is not there yet, the deploy fails with `MiddlewareCreateUnconfirmed` and state keeps the attempt. The next deploy, or a destroy, looks for it again before it sends another create.
+- If more than one new redirect matches, the deploy fails with `MiddlewareCreateAmbiguous` and claims none. Delete all but one in the dashboard, then deploy again.
+- Before a create, and before a change of `regex`, the provider fails with `RedirectConflict` when another redirect of the application has the same regex. The error has `managedBy` when another resource in the stack records that redirect. Without it, the redirect is not claimed: it may be someone else's.
+- Redirect and BasicAuth writes on one Dokploy instance take turns in one process. Dokploy rewrites one shared middlewares file for each of them.
+
+## Drift
+
+- A redirect changed in the dashboard is set back on the next deploy.
+- A redirect deleted outside the stack is replaced on the next deploy. If it goes between the plan and the write, the deploy fails with `RedirectGone`; deploy again.
+- If `redirects.one` says the redirect is gone while the application still lists it, the plan fails with `MiddlewareAbsenceNotConfirmed`.
+- An `applicationId` that resolves only during the deploy to another application fails with `RedirectApplicationChanged`. Deploy again: the plan then replaces the redirect.
+
+## HTTPS and routing
+
+The application extras probe checked redirects on Dokploy v0.31.4 with HTTPS off only (`probes/RESULTS.md`, claim 16). The rest of this section follows the Dokploy source.
+
+- Dokploy adds the middleware to every router in the application's Traefik file when the redirect is written. A domain added later gets every redirect of the application on its routers.
+- On a domain with `https: true`, requests land on the HTTPS router, so the URL the regex sees starts with `https://`. A regex that starts with `^http://` matches only plain HTTP requests. Use `^https?://` to match both.
+- On such a domain, the HTTP router also gets the middleware when the redirect is written, next to its redirect to HTTPS. A domain written afterwards keeps only the redirect to HTTPS on its HTTP router.
+- Preview domains never get redirects.
+- On a remote server, Dokploy writes the middleware over SSH and does not report a failed write. The provider does not check the Traefik files there.
+
+## Renames and type changes
+
+- `renamedFrom` fails with `RedirectRenameUnsupported`.
+- A logical id whose state records another resource type fails with `RedirectTypeChanged`.
+
+Neither failure changes anything.
+
+## Destroy
+
+Destroy deletes the redirect and its middleware. A redirect already gone, as when its application was deleted first, counts as deleted.
+
+## Nuke
+
+Nuke never lists redirects, because nothing marks who owns one.
