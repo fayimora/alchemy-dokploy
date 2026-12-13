@@ -42,7 +42,7 @@ A redirect has no place for an ownership marker, so ownership is the id in state
 - If the declared regex is taken between the marked create and the change, the deploy fails with `RedirectConflict`. State keeps the id of the marked redirect, and the next deploy sets it, or a destroy deletes it.
 - Before a create, and before a change of `regex`, the provider fails with `RedirectConflict` when another redirect of the application has the same regex. The error has `managedBy` when another resource in the stack records that redirect. Without it, the redirect is not claimed: it may be someone else's.
 - If the plan finds the marked redirect of an earlier attempt, the deploy records its id in state before it sets the declared props. A change whose answer is lost is then found again by the id.
-- Writes on one application, including its domains, take turns in one process, and Redirect and BasicAuth writes on one Dokploy instance take turns in one process. Dokploy rewrites the application's route file and one shared middlewares file for each of them.
+- Redirect, BasicAuth, and Domain writes on one Dokploy instance take turns in one process, on any application. Dokploy rewrites the application's route file and one shared middlewares file for each of them.
 
 ### Limits
 
@@ -86,6 +86,8 @@ Neither failure changes anything.
 ## Destroy
 
 Destroy deletes the redirect and its middleware. A redirect already gone, as when its application was deleted first, counts as deleted. A create whose outcome is open fails the destroy with `MiddlewareAttemptOpen`, and state keeps it. See [An open create](#an-open-create).
+
+While a replacement's create, as after `applicationId` changed, has no recorded outcome, deleting the old redirect would make Alchemy drop the only record of that create. So the destroy fails with `MiddlewareReplacementOpen` and keeps the old redirect, even when the new one has shown. Deploy again with the declaration that made the replacement, then destroy.
 
 ## Nuke
 

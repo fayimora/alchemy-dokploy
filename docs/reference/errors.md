@@ -151,6 +151,7 @@ Deploys and deletes add these errors. Each one names the engine and the database
   - `stopped` means that the service is stopped, and a deploy would start it.
   - `replicas` means that the service does not run exactly one replica in replicated mode.
   - `update-order` means that the update order is not stop-first, so an update would run two copies on one data volume.
+  - `tasks-unlisted` means that a found LibSQL service listed no tasks in three tries, so failed older tasks could not be told apart from the deploy's own. Nothing was sent. Run again once task listings work.
 - **`DatabaseDeployStepFailed`.** Dokploy answered a deploy with a failure at a step that the provider recognizes. The `step` field names the step:
   - `pull` means that Docker could not pull the image, so Dokploy did not update the Swarm service. The row may name an image that never ran.
   - `convergence` means that Dokploy updated the Swarm service, then stopped waiting for its task to run. The update may still finish.
@@ -176,7 +177,7 @@ See [`Dokploy.Redirect`](resources/redirect.md) and [`Dokploy.BasicAuth`](resour
 
 - Redirect: `InvalidRedirectProps`, `RedirectConflict`, `RedirectGone`, `RedirectApplicationChanged`, `RedirectRenameUnsupported`, `RedirectTypeChanged`
 - BasicAuth: `InvalidBasicAuthProps`, `BasicAuthUsernameTaken`, `BasicAuthUsernameShared`, `BasicAuthGone`, `BasicAuthApplicationChanged`, `BasicAuthUpdateUnconfirmed`, `BasicAuthRenameUnsupported`, `BasicAuthTypeChanged`, `BasicAuthUsernameUnrecorded`
-- BasicAuth's checks of the Dokploy host's Traefik files: `BasicAuthUnverifiable`, `BasicAuthProtectionUnconfirmed`, `BasicAuthRevocationUnconfirmed`, `BasicAuthGuardConflict`. They need an admin API key. See [Traefik checks](resources/basic-auth.md#traefik-checks).
+- BasicAuth's checks of the Dokploy host's Traefik files: `BasicAuthUnverifiable`, `BasicAuthProtectionUnconfirmed`, `BasicAuthRevocationUnconfirmed`, `BasicAuthStrayUser`, `BasicAuthGuardConflict`, `BasicAuthGuardRenamed`, `BasicAuthGuardOpen`. They need an admin API key. See [Traefik checks](resources/basic-auth.md#traefik-checks).
 
 Both share these errors about their rows and create attempts. The `object` field says `redirect` or `BasicAuth entry`.
 
@@ -187,8 +188,9 @@ Both share these errors about their rows and create attempts. The `object` field
 | `MiddlewareCreateUnconfirmed` | A create was sent, and the application lists no new row with the attempt's marker. State keeps the attempt, and the next deploy or destroy looks for it again. |
 | `MiddlewareCreateAmbiguous` | Several new rows carry the attempt's marker, so none was claimed. |
 | `MiddlewareAttemptOpen` | State records a create of this resource that Dokploy did not refuse, and the application it was sent to, the declared one or another, shows no row with its marker yet. The row may still land, so the plan, deploy, and destroy fail and send nothing. If the application lists a row with the marker, run again to claim it. If none shows and the create cannot land any more, run `alchemy state delete` with the error's `statePath`, then run again; delete a marked row that lands later in the dashboard. |
+| `MiddlewareReplacementOpen` | A destroy or cleanup of an older generation found that the replacement's create has no recorded outcome. Deleting the old row would make Alchemy drop the only record of that create, so nothing was deleted. Deploy again with the declaration that made the replacement, then destroy. |
 | `MiddlewareAttemptUnreadable` | State records a create attempt without the target, application, or marker it was sent with. Nothing was read, claimed, or sent. |
-| `MiddlewareRepairNeedsDeploy` | State could not record a step before the write that needs it, as in drift repair. `step` says which: `create`, the attempt, so no create was sent; `proof`, the new row's id, so the row keeps its marker; `guard`, a BasicAuth guard user or its id, so the entry was not changed and any guard sent stays. Run a deploy. |
+| `MiddlewareRepairNeedsDeploy` | State could not record a step before the write that needs it, as in drift repair. `step` says which: `create`, the attempt, so no create was sent; `proof`, the new row's id, so the row keeps its marker; `guard`, a BasicAuth guard user or its id, so the entry was not changed and any guard sent stays; `rename`, the new BasicAuth username, so no rename was sent. Run a deploy. |
 | `MiddlewareRemoteUnsupported` | The application runs on a remote server, where no API read shows the middlewares file. Creates and changes of either object, and every BasicAuth write, fail before anything is sent. |
 
 A create attempt recorded on another Dokploy instance or organization than the credentials reach fails with `TargetMismatch` before any read.

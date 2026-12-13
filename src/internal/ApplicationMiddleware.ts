@@ -6,12 +6,13 @@ import * as ApplicationApi from "../api/application.ts";
 import * as MiddlewareApi from "../api/applicationMiddleware.ts";
 import { outcomeUnknown } from "./DeployQueue.ts";
 import { withApplicationRoutes } from "./RouteLock.ts";
-import { createIntent, recordCreateIntent } from "./StateRow.ts";
+import { createIntent, recordCreateIntent, stateRow } from "./StateRow.ts";
 import { Target, type TargetStamp } from "./Target.ts";
 
 // Shared by `Dokploy.Redirect` and `Dokploy.BasicAuth`: both are rows of an
 // application that Dokploy turns into Traefik middlewares at once, with no
-// deploy, and whose create answers `true` with no id.
+// deploy, and whose create answers `true` with no id. `Dokploy.Domain`
+// takes the same lock, since a domain write rewrites that file too.
 
 /** What a reconcile names the kind of row in its errors. */
 export type MiddlewareObject = "redirect" | "BasicAuth entry";
@@ -116,6 +117,29 @@ export class MiddlewareAttemptOpen extends Data.TaggedError("Dokploy.MiddlewareA
 }
 
 /**
+ * The resource is being replaced, and the create its replacement sent has
+ * no recorded outcome: state records the attempt and no attributes. The
+ * engine drops that record once the last older generation is deleted, so
+ * a row the create made or makes would be left with no record. Nothing of
+ * the older generation was deleted.
+ */
+export class MiddlewareReplacementOpen extends Data.TaggedError(
+  "Dokploy.MiddlewareReplacementOpen",
+)<{
+  readonly object: MiddlewareObject;
+  /** The application of the older generation, which keeps its row. */
+  readonly applicationId: string;
+  /** The application the replacement's create was sent to. */
+  readonly replacementApplicationId: string;
+  /** The marker the replacement's row carries until it is set: a username or a regex, never a secret. */
+  readonly marker: string;
+}> {
+  override get message() {
+    return `A replacement of the Dokploy ${this.object} on application ${this.applicationId} sent a create to application ${this.replacementApplicationId}, marked ${this.marker}, and state records no outcome for it. Deleting the old ${this.object} now would drop the only record of that create, so nothing was deleted. Deploy again with the declaration that made the replacement, which claims its row once it shows and then deletes the old one; then run the destroy again.`;
+  }
+}
+
+/**
  * State records a create attempt of this resource without the Dokploy
  * target, application or marker it was sent with, so the attempt cannot be
  * looked for where it was sent. Nothing was read, claimed or sent.
@@ -166,8 +190,10 @@ export class MiddlewareRepairNeedsDeploy extends Data.TaggedError(
    * `proof`: the attempt's row exists and keeps its marker, unchanged.
    * `guard`: a BasicAuth guard user, or its id, was not recorded; the
    * entry was not changed, and any guard sent stays.
+   * `rename`: the username a BasicAuth rename would send was not
+   * recorded, so no rename was sent.
    */
-  readonly step: "create" | "proof" | "guard";
+  readonly step: "create" | "proof" | "guard" | "rename";
 }> {
   override get message() {
     const what = {
@@ -177,6 +203,8 @@ export class MiddlewareRepairNeedsDeploy extends Data.TaggedError(
         "a create of it needs state to record the id of the row it made, and state could not, so the row keeps its marker and was not changed",
       guard:
         "a change of it needs state to record the guard user that keeps the application asking for credentials, and state could not, so the entry was not changed",
+      rename:
+        "a rename of it needs state to record the new username first, which a later run checks Traefik for, and state could not, so no rename was sent",
     }[this.step];
     return `For a Dokploy ${this.object} on application ${this.applicationId}, ${what}. Run a deploy, which records it.`;
   }
@@ -221,14 +249,17 @@ export interface MiddlewareKind<Row extends { readonly applicationId: string }> 
 const locks = new Map<string, Semaphore.Semaphore>();
 
 /**
- * Run `self` holding the in-process locks for a middleware write on
- * `applicationId` of one Dokploy instance: first its application's
- * routes, which domain writes take too ({@link withApplicationRoutes}),
- * then the instance's middlewares. Dokploy reads, changes and writes back
- * one shared middlewares file for every redirect and BasicAuth write, so
- * two writes at once could each drop the other's change; and the duplicate
- * checks before a create, a rename or a delete hold only while no other
- * write runs. Deploys in other processes are not locked out.
+ * Run `self` holding the in-process locks for a write on `applicationId`
+ * of one Dokploy instance that touches its Traefik files: first its
+ * application's routes ({@link withApplicationRoutes}), then the
+ * instance's middlewares. Every redirect, BasicAuth and domain write takes
+ * both, always in this order. Dokploy reads, changes and writes back one
+ * shared middlewares file for every redirect and BasicAuth write, and for
+ * a domain write that rewrites its path middlewares
+ * (`manageDomain` in `P/utils/traefik/domain.ts`), so two writes at once,
+ * on any applications, could each drop the other's change; and the
+ * duplicate checks before a create, a rename or a delete hold only while
+ * no other write runs. Deploys in other processes are not locked out.
  */
 export const withMiddlewareLock =
   (origin: string, applicationId: string) =>
@@ -372,9 +403,10 @@ export interface Attempt<Row> {
  * resource at `fqn`, with its row: the row of the recorded id, read with
  * `find`, which must refuse a row of another application; or, before an
  * id is recorded, the one new row of the application that carries the
- * attempt's marker. `undefined` when state records no attempt. Binds to
- * the target the attempt was sent to before any read, and fails with
- * `TargetMismatch` when the credentials reach another. Reads only.
+ * attempt's marker, never claimed for an attempt Dokploy refused.
+ * `undefined` when state records no attempt. Binds to the target the
+ * attempt was sent to before any read, and fails with `TargetMismatch`
+ * when the credentials reach another. Reads only.
  *
  * An attempt Dokploy did not refuse whose row has not shown fails with
  * {@link MiddlewareAttemptOpen}. The plan's `read` and `diff` call this,
@@ -400,9 +432,11 @@ export const recoverAttempt = Effect.fn(function* <
     const row = yield* find(intent.id, intent.applicationId);
     return { intent, row } satisfies Attempt<Row>;
   }
+  // A refusal rolled the create back: a row with its marker is not its.
+  if (intent.refused === true) return { intent, row: undefined } satisfies Attempt<Row>;
   const rows = yield* rowsOfApplication(kind, intent.applicationId);
   const row = yield* markedRow(kind, intent, rows);
-  if (row === undefined && intent.refused !== true) {
+  if (row === undefined) {
     return yield* new MiddlewareAttemptOpen({
       object: kind.object,
       applicationId: intent.applicationId,
@@ -411,6 +445,29 @@ export const recoverAttempt = Effect.fn(function* <
     });
   }
   return { intent, row } satisfies Attempt<Row>;
+});
+
+/**
+ * Fail with {@link MiddlewareReplacementOpen} when the delete of the
+ * generation `instanceId` at `fqn` is the cleanup of an older generation
+ * while the replacement records a create attempt that Dokploy did not
+ * refuse and no attributes. Called before anything is read or deleted.
+ */
+export const refuseOpenReplacement = Effect.fn(function* <
+  Row extends { readonly applicationId: string },
+>(kind: MiddlewareKind<Row>, fqn: string, instanceId: string, applicationId: string) {
+  const row = yield* stateRow(fqn, kind.resourceType);
+  if (row === undefined || row.instanceId === instanceId || row.attr !== undefined) return;
+  const recorded = yield* createIntent(fqn, kind.resourceType, row.instanceId);
+  if (recorded === undefined) return;
+  const intent = yield* readIntent(kind.object, fqn, recorded);
+  if (intent.refused === true) return;
+  return yield* new MiddlewareReplacementOpen({
+    object: kind.object,
+    applicationId,
+    replacementApplicationId: intent.applicationId,
+    marker: intent.token,
+  });
 });
 
 /**

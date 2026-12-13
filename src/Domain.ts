@@ -10,11 +10,11 @@ import * as DomainApi from "./api/domain.ts";
 import type { RequestFailed } from "./api/errors.ts";
 import * as SettingsApi from "./api/settings.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
+import { withMiddlewareLock } from "./internal/ApplicationMiddleware.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { keyedRouters, routerNames, routersIn, routes, ruleHost } from "./internal/RouteFile.ts";
-import { withApplicationRoutes } from "./internal/RouteLock.ts";
 import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
 import {
   checkpointAttributes,
@@ -1252,7 +1252,9 @@ export const DomainProvider = () =>
           ? {}
           : { certificateRevision: news.certificateRevision };
 
-      return yield* withApplicationRoutes(
+      // A domain write rewrites the instance's middlewares file too, so it
+      // takes the lock every redirect and BasicAuth write takes.
+      return yield* withMiddlewareLock(
         stamp.origin,
         applicationId,
       )(
@@ -1421,7 +1423,7 @@ export const DomainProvider = () =>
         return;
       }
       yield* target.assertDeletable;
-      return yield* withApplicationRoutes(
+      return yield* withMiddlewareLock(
         output.target.origin,
         output.applicationId,
       )(deleteDomain(fqn, instanceId, output));
@@ -1429,9 +1431,11 @@ export const DomainProvider = () =>
   });
 
 /**
- * Delete a domain state records, holding the lock for its application's
- * routes, so that a delete never reads or checks the route file while a
- * deploy in this process writes another domain of the application.
+ * Delete a domain state records, holding the locks for its application's
+ * routes and the instance's middlewares ({@link withMiddlewareLock}), so
+ * that a delete never reads or checks the route file while a deploy in
+ * this process writes another domain of the application, and never
+ * rewrites the middlewares file while another write does.
  */
 const deleteDomain = Effect.fn(function* (
   fqn: string,
