@@ -25,6 +25,13 @@ import {
 export const ENGINES = ["postgres", "mysql", "mariadb", "mongo", "redis"] as const;
 export type Engine = (typeof ENGINES)[number];
 
+/**
+ * Every database kind this provider reads or manages: the engines, and
+ * LibSQL, whose own module (`libsql.ts`) talks to Dokploy. Service
+ * bindings, backups and published ports still take {@link Engine} only.
+ */
+export type DatabaseKind = Engine | "libsql";
+
 /** The engines whose password Dokploy changes in the running database. */
 export type PasswordEngine = Exclude<Engine, "redis">;
 
@@ -39,7 +46,7 @@ export const ID_FIELDS = {
 
 /** No database of this engine with this id exists in the caller's organization. */
 export class DatabaseNotFound extends Data.TaggedError("Dokploy.DatabaseNotFound")<{
-  readonly engine: Engine | "libsql";
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
 }> {
   override get message() {
@@ -110,7 +117,7 @@ const STEP_TAILS: Record<DeployStep, string> = {
  * recognizes. Dokploy's own text, which quotes Docker's, is not kept.
  */
 export class DatabaseDeployStepFailed extends Data.TaggedError("Dokploy.DatabaseDeployStepFailed")<{
-  readonly engine: Engine;
+  readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly step: DeployStep;
 }> {
@@ -414,7 +421,7 @@ const DETAILS = {
 // (`postgres.one.not-found.json`, `postgres.remove.not-found.json`,
 // `mysql.one.mysql-after-remove.json`), or one naming the engine from its
 // finder, such as "Postgres not found" or "MySql not found".
-export const missingDatabase = (engine: Engine | "libsql", databaseId: string) =>
+export const missingDatabase = (engine: DatabaseKind, databaseId: string) =>
   whenNotFound(
     new RegExp(`^(Service|${engine}) not found$`, "i"),
     () => new DatabaseNotFound({ engine, databaseId }),
@@ -473,8 +480,8 @@ export const update = (engine: Engine, databaseId: string, fields: UpdateFields)
 // service update and create go through the Docker API, whose failures
 // start with neither. The convergence wait runs last, after the service
 // was updated (`utils/docker/utils.ts`, `waitForSwarmServiceConvergence`).
-const deployStep =
-  (engine: Engine, databaseId: string): ErrorRule<DatabaseDeployStepFailed> =>
+export const deployStep =
+  (engine: DatabaseKind, databaseId: string): ErrorRule<DatabaseDeployStepFailed> =>
   (failure) => {
     if (failure._tag !== "InternalServerError") return undefined;
     const prefix = `Error on deploy ${engine}`;
