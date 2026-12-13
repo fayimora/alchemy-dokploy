@@ -633,6 +633,13 @@ export interface ApplicationAttributes {
    * mounts nothing there unless the props list it.
    */
   mountsUnsettled?: ReadonlyArray<string>;
+  /**
+   * Named volumes a deploy of an unfinished reconcile verified the service
+   * mounts, recorded as soon as its rollout succeeds. Until a reconcile
+   * finishes, a deploy that finds the service gone requires each one it
+   * mounts again to be listed, as it does those of `rollout`.
+   */
+  volumesVerified?: ReadonlyArray<string>;
   /** What the last successful rollout deployed. */
   rollout?: RolloutFingerprint;
   /** The deployment row of the last successful rollout. */
@@ -1981,6 +1988,7 @@ type Bookkeeping = Pick<
   | "portsUnsettled"
   | "mounts"
   | "mountsUnsettled"
+  | "volumesVerified"
   | "labelKeys"
   | "labelsPending"
   | "labelsUnsettled"
@@ -2005,6 +2013,7 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   portsUnsettled: attributes.portsUnsettled,
   mounts: attributes.mounts,
   mountsUnsettled: attributes.mountsUnsettled,
+  volumesVerified: attributes.volumesVerified,
   labelKeys: attributes.labelKeys,
   labelsPending: attributes.labelsPending,
   labelsUnsettled: attributes.labelsUnsettled,
@@ -2961,13 +2970,15 @@ const converge = Effect.fn(function* (input: Converge) {
         }
       }
     });
-  // The volumes the last successful rollout mounted.
-  const lastVolumes =
-    current.neverDeployed === true
-      ? new Set<string>()
-      : mountedVolumes(current.rollout?.mounts ?? []);
+  // The volumes the last successful rollout mounted, and those a rollout
+  // of an unfinished reconcile verified, this one's rounds included.
+  const lastVolumes = (state: Pick<Bookkeeping, "neverDeployed" | "volumesVerified">) =>
+    new Set([
+      ...(state.neverDeployed === true ? [] : mountedVolumes(current.rollout?.mounts ?? [])),
+      ...(state.volumesVerified ?? []),
+    ]);
   // Checked before any write, and again on each round's own baseline below.
-  if (service === undefined && deploying > 0) yield* requireVolumes(lastVolumes);
+  if (service === undefined && deploying > 0) yield* requireVolumes(lastVolumes(current));
   // A server's placement already holds one node, the one checked for it,
   // and the node state recorded. Mounts the props omit still deploy.
   if (
@@ -3236,22 +3247,22 @@ const converge = Effect.fn(function* (input: Converge) {
         },
         timeout: desired.timeout,
         settle: desired.settle,
-        // The service may be gone since admission or the round before. A
-        // later round also checks what the first one verified it mounts.
+        // The service may be gone since admission or the round before.
         checkBaseline: ({ service: seen }) =>
-          requireVolumes(
-            seen !== undefined
-              ? new Set()
-              : round === 0
-                ? lastVolumes
-                : mountedVolumes(keptComponent),
-          ),
+          requireVolumes(seen !== undefined ? new Set() : lastVolumes(book)),
         afterBaseline,
       }).pipe(
         Effect.catchTag("Dokploy.DeploymentFailed", (failed) =>
           desired.git === undefined ? Effect.fail(failed) : buildFailure(failed, placement),
         ),
       );
+      // Recorded before anything else can fail, so a later round or a retry
+      // that finds the service gone checks these volumes too.
+      const verified = new Set([...(book.volumesVerified ?? []), ...mountedVolumes(keptComponent)]);
+      if (verified.size > (book.volumesVerified?.length ?? 0)) {
+        book = { ...book, volumesVerified: [...verified] };
+        yield* checkpointAttempt(input.fqn, TYPE, input.instanceId, attributes(live, book));
+      }
       yield* Effect.flatMap(guard, (fresh) => checkBuilt(fresh, desired, envFile, "success"));
     }
   }
@@ -3279,6 +3290,7 @@ const converge = Effect.fn(function* (input: Converge) {
     portsUnsettled: undefined,
     mounts: declaredMounts === undefined ? current.mounts : mounts,
     mountsUnsettled: undefined,
+    volumesVerified: undefined,
     labelKeys: nonEmpty(
       desired.labels === undefined
         ? labelKeys.filter((key) => !removedLabels.includes(key))

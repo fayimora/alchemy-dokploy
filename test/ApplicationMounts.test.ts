@@ -1171,6 +1171,93 @@ describe("Application mounts when the service is gone", () => {
         } else expect(result._tag).toBe("Success");
       }),
   );
+
+  const CACHE = APP + "-cache";
+  // Declared again with one more new volume, which no rollout mounted yet.
+  const withLogs: ApplicationProps = {
+    ...withCache,
+    mounts: { ...withCache.mounts, logs: { type: "volume", mountPath: "/logs" } },
+  };
+  it.live.each([
+    ["refuses a declared retry when the new volume is missing", withLogs, volumes(DATA), "cache"],
+    [
+      "refuses a retry that omits mounts when the new volume is missing",
+      omitted,
+      volumes(DATA),
+      "cache",
+    ],
+    [
+      "deploys a declared retry once the new volume is back",
+      withLogs,
+      volumes(DATA, CACHE),
+      undefined,
+    ],
+    [
+      "deploys a retry that omits mounts once the new volume is back",
+      omitted,
+      volumes(DATA, CACHE),
+      undefined,
+    ],
+  ] as const)(
+    "keeps the volumes the first port round verified for a retry after the second failed: %s",
+    ([, news, extra, missing]) =>
+      Effect.gen(function* () {
+        const start: ApplicationAttributes = { ...pending, portsPending: true };
+        let lostAfterFirst = false;
+        const first = fakeApp([volumeRow(), fileRow()], {
+          ...volumes(DATA),
+          "application.one": () => {
+            if (first.deploys() === 1 && !lostAfterFirst) {
+              lostAfterFirst = true;
+              first.lose();
+            }
+            return ok(detail(first.rows()));
+          },
+        });
+        const saved = yield* Effect.gen(function* () {
+          const error = yield* Effect.flip(reconcile(start, { ...withCache, rollout: quick }));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ApplicationMountVolumeMissing",
+            key: "cache",
+          });
+          const state = yield* yield* State.State;
+          const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+          return (row as unknown as { readonly attr: ApplicationAttributes }).attr;
+        }).pipe(provide(first.fake, { Res: engineRow(start) }));
+        expect(first.fake.calls["application.deploy"]).toBe(1);
+        // The round that succeeded is recorded; the rollout stays pending,
+        // and `rollout` still names the last one that finished.
+        expect(saved).toMatchObject({
+          rolloutPending: true,
+          portsPending: true,
+          rollout: output.rollout,
+        });
+        expect([...(saved.volumesVerified ?? [])].sort()).toEqual([CACHE, DATA].sort());
+
+        // The service is still gone on the retry.
+        const retry = fakeApp(first.rows(), extra, undefined, { gone: true });
+        const result = yield* Effect.exit(
+          reconcile(saved, { ...news, rollout: quick }, withCache).pipe(provide(retry.fake)),
+        );
+        if (missing !== undefined) {
+          expect(result).toMatchObject({
+            _tag: "Failure",
+            cause: {
+              reasons: [{ error: { _tag: "Dokploy.ApplicationMountVolumeMissing", key: missing } }],
+            },
+          });
+          expect(written(retry.fake.calls)).toEqual({});
+        } else {
+          expect(result).toMatchObject({ _tag: "Success" });
+          expect(retry.fake.calls["application.deploy"]).toBeGreaterThan(0);
+          if (result._tag === "Success") {
+            expect(result.value.volumesVerified).toBe(undefined);
+            expect(result.value.rolloutPending).toBe(undefined);
+            expect(result.value.rollout?.mounts?.some((entry) => entry.includes(CACHE))).toBe(true);
+          }
+        }
+      }),
+  );
 });
 
 describe("Application mounts diff", () => {
