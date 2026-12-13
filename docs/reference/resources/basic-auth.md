@@ -18,7 +18,7 @@ yield* Dokploy.BasicAuth("Stage", {
 - `password` must be at most 72 bytes in UTF-8, so at most 72 ASCII characters, 36 two-byte ones such as `é`, or 18 four-byte ones such as emoji. Dokploy hashes it with bcrypt, which ignores every byte after the 72nd, so a rotation that changed only those would leave the old password working.
 - A `password` given as a plain string makes the declaration die with `InvalidBasicAuthProps`, before the plan can print it or state can record it. This holds while other props, such as `applicationId`, still wait on another resource. The plan's diff of a new entry checks it again.
 - Other bad props fail with `InvalidBasicAuthProps` before any request. The error never holds the password.
-- Changing `password` rotates the credentials in place. Changing `username` renames the user in place. The old credentials stop working when the change is saved.
+- Changing `password` rotates the credentials in place. Changing `username` renames the user in place. The old credentials stop working when the change is saved. A change whose answer is lost may still be saved later, so it blocks every later write until it is ruled out: see [An open rename](#an-open-rename) and [An open change](#an-open-change).
 - Changing `applicationId` replaces the entry. The deploy makes the new entry on the other application first, then deletes the old one.
 
 ## State and the password
@@ -29,6 +29,8 @@ yield* Dokploy.BasicAuth("Stage", {
 - The attempt's first entry has a random password made for it. It is sent once, never stored, logged or put in an error, and replaced by the declared password before the create returns.
 - A guard user (see [Traefik checks](#traefik-checks)) has a random password made for it in the same way, never stored. While a guard exists, the attributes hold it as `guard`: its name, the ids of the application's entries before it was sent, its id once seen, and `refused: true` when Dokploy refused its create.
 - Before a rename, the attributes record the new username as `renaming`, and `renameSettled: true` once Dokploy answers or refuses the rename. A deploy that confirms the rename drops both. No password or hash is recorded.
+- Before a change that keeps the username, as a password rotation or the write-back of a user Traefik lost, the attributes record a recovery name as `renaming`: `alchemy-attempt-update-` and 32 random hex digits. It is never sent. `renameSettled: true` follows as soon as Dokploy answers or refuses the change, with no extra request, and a deploy that confirms the change drops both. If state cannot record the recovery name, as in drift repair, the hook fails with `MiddlewareRepairNeedsDeploy` and `step: "update"`, and nothing is sent.
+- While `renaming` is recorded, a refresh keeps the username the change started from, so the next run checks Traefik for its line.
 - Dokploy stores the password as sent and returns it in plain text from `security.one` and `application.one`. The provider reads it straight into `Redacted`, and no answer it keeps, logs, or puts in an error holds it. Only Traefik's middleware file holds a bcrypt hash.
 - Since state holds no password, each plan compares the declared password with the one Dokploy returns.
 
@@ -47,7 +49,7 @@ An entry has no place for an ownership marker, so ownership is the id in state.
 - Every attempt records the Dokploy instance and organization it was sent to. A later deploy or destroy binds to that target before it reads anything for the attempt, so an attempt's id or marker is never looked for on another target: the hook fails with `TargetMismatch`. An attempt that state records without its target, application, or marker fails with `MiddlewareAttemptUnreadable`, and nothing is read or sent.
 - The provider sends a create only after state records the attempt, and changes the new entry only after state records its id. If state cannot record either, as in drift repair, the hook fails with `MiddlewareRepairNeedsDeploy` and sends nothing more. Run a deploy.
 - An attempt Dokploy refused does not block: its transaction was rolled back, and the next deploy sends a create with a new marker. An entry with the refused attempt's marker is never claimed.
-- A 401 or 403 counts as Dokploy's refusal of `security.create` or `security.update` only when its body is Dokploy's JSON error for that procedure. A proxy or gateway page with either status leaves the create, guard, or rename open, as a lost answer does, since the forwarded request may still run.
+- A 401 or 403 counts as Dokploy's refusal of `security.create` or `security.update` only when its body is Dokploy's JSON error for that procedure. A proxy or gateway page with either status leaves the create, guard, rename, or change open, as a lost answer does, since the forwarded request may still run.
 - If the declared username is taken between the marked create and the rename, the deploy fails with `BasicAuthUsernameTaken`. State keeps the id of the marked entry, and the next deploy renames it, or a destroy deletes it.
 - Before a create or a rename, the provider fails with `BasicAuthUsernameTaken` when another entry of the application has the username. The error has `managedBy` when another resource in the stack records that entry. Without it, the entry is not claimed: it may be someone else's.
 - Dokploy removes a user from the middleware by name. Before an update or delete, the provider fails with `BasicAuthUsernameShared` when another entry of the application has the same username, since the write would remove that entry's user too.
@@ -72,6 +74,7 @@ Dokploy v0.31.4 changes a user by removing its line from `auth-<appName>` first.
 - When a guard is removed, its line must be gone from the middleware. Otherwise the deploy fails with `BasicAuthRevocationUnconfirmed`.
 - Dokploy renames a user by writing the line under the new name before it saves the row, and keeps that line if the save fails. So state records the new name before the rename is sent, including the rename of a new entry from its marker to the declared username.
 - A rename whose answer is lost may still be running in Dokploy, so a missing line proves nothing. Until the entry, read by its id, has the new name, the plan, every deploy, and a destroy fail with `BasicAuthRenameOpen` and write nothing, whether the declaration reverts the name, rotates the password, renames again, or moves the entry. See [An open rename](#an-open-rename).
+- A change that keeps the username, whose answer is lost, may still be running in Dokploy too. Dokploy then removes the user's line and adds it back with the password it was sent, possibly after a revert that set the old password. The row, the line, and the password a read shows cannot tell that change from one still on its way. So until Dokploy answers, or the entry has the recovery name state records, the plan, every deploy, and a destroy fail with `BasicAuthUpdateOpen` and write nothing, whether the declaration reverts the password, sends it again, or moves the entry. Any guard user stays. See [An open change](#an-open-change).
 - A rename that Dokploy answered or refused has ended. The next deploy checks the middlewares file once for its name: a line with it that no entry has fails with `BasicAuthStrayUser` before any write. A rename that committed is checked for a line with the old name, right after the write or on the next run. A rename to a name that already has such a line fails the same way. Remove the line in the dashboard: add a user with that name to the application and delete it, which removes every line with the name.
 - Each plan also reads Traefik's files. When the row matches the declaration but the declared user is not in the middleware, or the middleware is not on every router, it plans an update, which writes the user back behind a guard. A failed write-back keeps the guard, and the next plan plans it again. If the files cannot be read, the plan fails with `BasicAuthUnverifiable`; on a remote server, with `MiddlewareRemoteUnsupported`.
 
@@ -95,6 +98,18 @@ Dokploy v0.31.4 changes a user by removing its line from `auth-<appName>` first.
 
 1. If the entry has that username in the dashboard, run again. The rename counts as done, and the run checks for a line with the old name.
 2. If not, first rule out that the rename is still in flight, for example in Dokploy's logs. Only then rename the entry to that username in the dashboard, with a strong random password used nowhere else. The next run counts the rename as done and sets the declared credentials.
+
+### An open change
+
+`BasicAuthUpdateOpen` names the application, the entry, its username, and the recovery name state records for the change. Running again does not end it, even once the entry shows the password the change sent or the one declared now.
+
+1. Rule out that the change is still in flight, for example in Dokploy's logs. Until then, change nothing.
+2. If the entry is the application's only BasicAuth user, add a temporary user to the application in the dashboard first, with a strong random password used nowhere else. The rename below removes the entry's line, and without another line Dokploy removes the middleware from the routers.
+3. Rename the entry to exactly the recovery name in the dashboard, with a strong random password used nowhere else.
+4. Deploy. The run counts the change as ended, fails with `BasicAuthStrayUser` while a line with the old username is left, and otherwise renames the entry back and sets the declared credentials.
+5. Delete the temporary user, if you added one, once the deploy has finished.
+
+Never edit state to clear the record: it is the only trace of the change.
 
 ### An open create
 
@@ -136,7 +151,7 @@ Destroy deletes the entry, and any guard user of its generation, and removes the
 - Dokploy deletes the row before it rewrites the middlewares file, and can fail in between. So a missing row is not proof: destroy, and every retry, reads the middlewares file and fails with `BasicAuthRevocationUnconfirmed` while it still holds any line with the entry's username. The number of entries with that name is not proof either, since a line cannot be told apart from another entry's. To clear it, add a user with that name to the application in the dashboard and delete it again, which removes every line with the name; add back any entry with that name that should stay.
 - If the entry was renamed in the dashboard, destroy records the new name in state before it deletes the entry, so a retry checks the name Traefik has. If state cannot record it, as for the old generation of a replacement, destroy fails with `BasicAuthUsernameUnrecorded` and deletes nothing. Rename the entry back in the dashboard, or run a destroy.
 - A guard recorded in state is deleted with the entry, by its id. Destroy fails before anything is deleted with `BasicAuthGuardConflict` when another entry has its name, with `BasicAuthGuardRenamed` when the guard has another name, and with `BasicAuthGuardOpen` while its create may still land.
-- A rename state records is checked too: destroy fails with `BasicAuthRenameOpen` and deletes nothing while the rename may still land, and with `BasicAuthRevocationUnconfirmed` while a line has its name.
+- A rename state records is checked too: destroy fails with `BasicAuthRenameOpen` and deletes nothing while the rename may still land, and with `BasicAuthRevocationUnconfirmed` while a line has its name. A change that keeps the username fails it with `BasicAuthUpdateOpen` while it may still land.
 - While a replacement's create, as after `applicationId` changed, has no recorded outcome, deleting the old entry would make Alchemy drop the only record of that create. So the destroy fails with `MiddlewareReplacementOpen` and keeps the old entry, even when the new one has shown. Deploy again with the declaration that made the replacement, then destroy. If that deploy fails with `MiddlewareAttemptOpen`, see [An open create](#an-open-create).
 - A create whose outcome is open fails the destroy with `MiddlewareAttemptOpen`, and state keeps it. See [An open create](#an-open-create).
 - An entry whose application was deleted first counts as deleted: the application's route file went with it.

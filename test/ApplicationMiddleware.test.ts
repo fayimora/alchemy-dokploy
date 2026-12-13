@@ -1599,6 +1599,7 @@ describe("BasicAuth in Traefik", () => {
         return { failed, during, recorded, diff, written, after };
       }).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
       expect(result.failed).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+      // Dokploy refused the change, so its recorded recovery name is settled.
       expect(result.recorded).toEqual({
         ...STAGE_OUTPUT,
         guard: {
@@ -1606,6 +1607,8 @@ describe("BasicAuth in Traefik", () => {
           before: ["s0"],
           securityId: expect.any(String),
         },
+        renaming: expect.stringMatching(/^alchemy-attempt-update-[0-9a-f]{32}$/),
+        renameSettled: true,
       });
       expect(JSON.stringify(result.recorded)).not.toContain(CANARY);
       expect(result.during.routed).toBe(true);
@@ -1628,9 +1631,23 @@ describe("BasicAuth in Traefik", () => {
       fake.security.push(entry("s0", "stage"), entry("s9", "other"));
       const written = yield* Effect.flatMap(basicAuthProvider, (provider) =>
         provider.reconcile(hookArgs(ROTATED_STAGE, STAGE_OUTPUT)),
-      ).pipe(provide(fake));
+      ).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
       expect(written).toEqual(STAGE_OUTPUT);
       expect(writes(fake)).toEqual(["security.update"]);
+    }),
+  );
+
+  it.effect("sends no change that keeps the username when state cannot record it first", () =>
+    Effect.gen(function* () {
+      const fake = fakeApplication();
+      fake.security.push(entry("s0", "stage"), entry("s9", "other"));
+      // No row in flight, as in drift repair: the recovery name cannot be recorded.
+      const error = yield* Effect.flatMap(basicAuthProvider, (provider) =>
+        Effect.flip(provider.reconcile(hookArgs(ROTATED_STAGE, STAGE_OUTPUT))),
+      ).pipe(provide(fake));
+      expect(error).toMatchObject({ _tag: "Dokploy.MiddlewareRepairNeedsDeploy", step: "update" });
+      expect(error.message).toContain("no change was sent");
+      expect(writes(fake)).toEqual([]);
     }),
   );
 
@@ -2022,6 +2039,38 @@ describe("BasicAuth in Traefik", () => {
             ? STAGE_OUTPUT
             : expect.objectContaining({ _tag: "Dokploy.BasicAuthRenameOpen", username: "renamed" }),
         );
+      }
+      for (const [reply, denied] of [
+        [{ ...PROXY, status: 403 }, false],
+        [denial("security.update", 403), true],
+      ] as const) {
+        const faults: Faults = { updateReply: reply };
+        const fake = fakeApplication(faults);
+        fake.security.push(entry("s0", "stage"), entry("s9", "other"));
+        const result = yield* Effect.gen(function* () {
+          const provider = yield* basicAuthProvider;
+          yield* Effect.flip(provider.reconcile(hookArgs(ROTATED_STAGE, STAGE_OUTPUT)));
+          faults.updateReply = undefined;
+          const recorded = (yield* stateRow).attr;
+          return {
+            recorded,
+            next: yield* provider
+              .reconcile(hookArgs(STAGE, recorded))
+              .pipe(Effect.catch((error) => Effect.succeed(error))),
+          };
+        }).pipe(provide(fake, { Res: updating("Dokploy.BasicAuth", STAGE, STAGE_OUTPUT) }));
+        // A change that keeps the username is recorded under a recovery name.
+        expect(result.recorded.renaming).toMatch(/^alchemy-attempt-update-[0-9a-f]{32}$/);
+        expect(result.recorded.renameSettled).toBe(denied ? true : undefined);
+        expect(result.next).toEqual(
+          denied
+            ? STAGE_OUTPUT
+            : expect.objectContaining({ _tag: "Dokploy.BasicAuthUpdateOpen", username: "stage" }),
+        );
+        // A denied change ends with no write beyond it.
+        expect(fake.calls["security.update"]).toBe(1);
+        expect(JSON.stringify(result)).not.toContain(CANARY);
+        expect(JSON.stringify(result)).not.toContain(ROTATED);
       }
     }),
   );
@@ -2912,4 +2961,76 @@ describe("lifecycle failures through the engine", () => {
         expect(fake.security).toEqual([]);
       }),
   );
+});
+
+const lostRotationGuarded = engineWith();
+const lostRotationShared = engineWith();
+
+describe("a password change not answered through the engine", () => {
+  const RECOVERY = /^alchemy-attempt-update-[0-9a-f]{32}$/;
+  for (const [harness, shared] of [
+    [lostRotationGuarded, false],
+    [lostRotationShared, true],
+  ] as const) {
+    harness.test.provider(
+      `blocks a revert, a retry and a destroy until the entry has its recovery name, ${shared ? "beside another user" : "behind a guard"}`,
+      (stack) =>
+        Effect.gen(function* () {
+          const { faults, fake } = harness;
+          const auth = Dokploy.BasicAuth("Stage", STAGE);
+          const rotated = Dokploy.BasicAuth("Stage", ROTATED_STAGE);
+          if (shared) fake.security.push(entry("s9", "other"));
+          yield* stack.deploy(auth);
+          faults.delayUpdate = true;
+          const failed = yield* Effect.flip(stack.deploy(rotated));
+          faults.delayUpdate = undefined;
+          const users = fake.users().sort();
+          expect(users.some((user) => (shared ? user === "other" : GUARD.test(user)))).toBe(true);
+          const sent = writes(fake).map((procedure) => [procedure, fake.calls[procedure]]);
+          const open = {
+            _tag: "Dokploy.BasicAuthUpdateOpen",
+            applicationId: APP,
+            username: "stage",
+          };
+          // The row and the line still show the reverted password, and the
+          // change may still land after it.
+          const errors: Array<any> = [
+            yield* Effect.flip(stack.plan(auth)),
+            yield* Effect.flip(stack.deploy(auth)),
+            yield* Effect.flip(stack.deploy(rotated)),
+          ];
+          const destroyed: any = yield* Effect.flip(stack.destroy());
+          errors.push(Cause.squash(destroyed.failures[0].cause));
+          expect(errors).toEqual(Array(4).fill(expect.objectContaining(open)));
+          const recovery = errors[0].recoveryUsername as string;
+          expect(recovery).toMatch(RECOVERY);
+          expect(errors.map((error) => error.recoveryUsername)).toEqual(Array(4).fill(recovery));
+          expect(writes(fake).map((procedure) => [procedure, fake.calls[procedure]])).toEqual(sent);
+          expect(fake.users().sort()).toEqual(users);
+          // Dokploy runs it late: the row and line now hold the rotated
+          // password, and that read does not end it either.
+          fake.landUpdates();
+          const row = fake.security.find((item) => item.username === "stage")!;
+          expect(row.password).toBe(ROTATED);
+          expect(yield* Effect.flip(stack.deploy(auth))).toMatchObject(open);
+          // Dokploy's logs rule out another request: the operator renames
+          // the entry to the recovery name, with a password used nowhere else.
+          Object.assign(row, { username: recovery, password: "operator-only-4c7e" });
+          yield* stack.deploy(auth);
+          expect(row).toMatchObject({ username: "stage", password: CANARY });
+          expect(fake.users().sort()).toEqual(shared ? ["other", "stage"] : ["stage"]);
+          expect(fake.routed()).toBe(true);
+          expect(guardRows(fake)).toEqual([]);
+          expect((yield* stack.plan(auth)).resources.Stage?.action).toBe("noop");
+          const shown = [failed, ...errors]
+            .map((error) => JSON.stringify(error) + String(error.message))
+            .join("\n");
+          for (const secret of [CANARY, ROTATED, "operator-only-4c7e", "$2b$"]) {
+            expect(shown).not.toContain(secret);
+          }
+          yield* stack.destroy();
+          expect(fake.security).toEqual(shared ? [entry("s9", "other")] : []);
+        }),
+    );
+  }
 });

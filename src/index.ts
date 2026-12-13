@@ -205,6 +205,7 @@ export {
   BasicAuthStrayUser,
   BasicAuthTypeChanged,
   BasicAuthUnverifiable,
+  BasicAuthUpdateOpen,
   BasicAuthUpdateUnconfirmed,
   BasicAuthUsernameShared,
   BasicAuthUsernameTaken,
