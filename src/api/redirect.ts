@@ -1,6 +1,6 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Schema } from "effect";
-import { mutation, query, whenNotFound } from "./operation.ts";
+import { mutation, onlyDokployDenials, query, whenNotFound } from "./operation.ts";
 
 /** No redirect with this id exists. */
 export class RedirectNotFound extends Data.TaggedError("Dokploy.RedirectNotFound")<{
@@ -47,10 +47,18 @@ const missing = (redirectId: string) =>
  * Add a redirect to an application. Dokploy writes its Traefik middleware
  * at once, with no deploy, and answers `true` with no id
  * (`extras/redirects.create.json`): the new row is found through
- * `application.one`. Sent once, never retried.
+ * `application.one`. Sent once, never retried. A 401 or 403 counts as
+ * Dokploy's denial, which rolls the row back, only as its JSON error of
+ * this procedure ({@link onlyDokployDenials}): a proxy's page leaves the
+ * create open.
  */
 export const create = (input: RedirectTuple & { readonly applicationId: string }) =>
-  Dokploy.redirects.createRedirect(input).pipe(mutation("redirects.create", Schema.Literal(true)));
+  Dokploy.redirects
+    .createRedirect(input)
+    .pipe(
+      onlyDokployDenials("redirects.create"),
+      mutation("redirects.create", Schema.Literal(true)),
+    );
 
 export const one = (redirectId: string) =>
   Dokploy.redirects

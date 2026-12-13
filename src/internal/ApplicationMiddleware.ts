@@ -101,6 +101,11 @@ export class MiddlewareRowMismatch extends Data.TaggedError("Dokploy.MiddlewareR
  * The row may still land, so the plan, a deploy and a destroy fail before
  * anything is admitted, claimed or sent: a second create could land beside
  * it, and a destroy would drop the only record of it.
+ *
+ * The recovery never touches state: a replacement's record also holds the
+ * older generations, whose rows would be left with no record. Once the
+ * create is known to be over, an operator adds a row with the exact
+ * marker, which the next run claims as the attempt's.
  */
 export class MiddlewareAttemptOpen extends Data.TaggedError("Dokploy.MiddlewareAttemptOpen")<{
   readonly object: MiddlewareObject;
@@ -112,7 +117,11 @@ export class MiddlewareAttemptOpen extends Data.TaggedError("Dokploy.MiddlewareA
   readonly statePath: string;
 }> {
   override get message() {
-    return `A create of a Dokploy ${this.object} on application ${this.applicationId}, marked ${this.marker}, was sent and Dokploy did not refuse it, and the application shows no ${this.object} with that marker yet, so it may still land. Nothing was planned, claimed or sent. If the application lists a ${this.object} with that marker, run again: it is claimed. If none shows and the create cannot land any more, remove the attempt with \`alchemy state delete ${this.statePath}\` and run again; a ${this.object} with the marker that lands later is not claimed, so delete it in the dashboard.`;
+    const placeholder =
+      this.object === "redirect"
+        ? `a redirect whose regex is exactly ${this.marker}, which matches no URL, with any replacement`
+        : `a BasicAuth user named exactly ${this.marker}, with a strong random password used nowhere else`;
+    return `A create of a Dokploy ${this.object} on application ${this.applicationId}, marked ${this.marker}, which state records at ${this.statePath}, was sent and Dokploy did not refuse it, and the application shows no ${this.object} with that marker yet, so it may still land. Nothing was planned, claimed or sent. If the application lists a ${this.object} with that marker, run again: it is claimed. If none shows, and only once Dokploy's logs rule out that the create is still in flight, add ${placeholder} to application ${this.applicationId} in the dashboard. Then deploy: it claims that ${this.object}, sets it to the declaration and deletes any older ${this.object} it replaces; run a destroy after that if the resource should go. Do not remove the record from state: it may also hold an older ${this.object}, which would stay in Dokploy with no record.`;
   }
 }
 
@@ -135,7 +144,7 @@ export class MiddlewareReplacementOpen extends Data.TaggedError(
   readonly marker: string;
 }> {
   override get message() {
-    return `A replacement of the Dokploy ${this.object} on application ${this.applicationId} sent a create to application ${this.replacementApplicationId}, marked ${this.marker}, and state records no outcome for it. Deleting the old ${this.object} now would drop the only record of that create, so nothing was deleted. Deploy again with the declaration that made the replacement, which claims its row once it shows and then deletes the old one; then run the destroy again.`;
+    return `A replacement of the Dokploy ${this.object} on application ${this.applicationId} sent a create to application ${this.replacementApplicationId}, marked ${this.marker}, and state records no outcome for it. Deleting the old ${this.object} now would drop the only record of that create, so nothing was deleted. Deploy again with the declaration that made the replacement, which claims its row once it shows and then deletes the old one; then run the destroy again. If that deploy fails with MiddlewareAttemptOpen, follow its steps.`;
   }
 }
 
@@ -192,8 +201,10 @@ export class MiddlewareRepairNeedsDeploy extends Data.TaggedError(
    * entry was not changed, and any guard sent stays.
    * `rename`: the username a BasicAuth rename would send was not
    * recorded, so no rename was sent.
+   * `update`: the recovery name of a BasicAuth change that keeps the
+   * username was not recorded, so no change was sent.
    */
-  readonly step: "create" | "proof" | "guard" | "rename";
+  readonly step: "create" | "proof" | "guard" | "rename" | "update";
 }> {
   override get message() {
     const what = {
@@ -205,6 +216,8 @@ export class MiddlewareRepairNeedsDeploy extends Data.TaggedError(
         "a change of it needs state to record the guard user that keeps the application asking for credentials, and state could not, so the entry was not changed",
       rename:
         "a rename of it needs state to record the new username first, which a later run checks Traefik for, and state could not, so no rename was sent",
+      update:
+        "a change of its credentials needs state to record a recovery name first, which ends the change if its answer is lost, and state could not, so no change was sent",
     }[this.step];
     return `For a Dokploy ${this.object} on application ${this.applicationId}, ${what}. Run a deploy, which records it.`;
   }
