@@ -83,6 +83,7 @@ Each name links to its reference page. A resource marked "lookup" is made in the
 
 - [Getting started](docs/getting-started.md) deploys a first application.
 - [Images deployed by CI](docs/reference/resources/application-sources.md#images-deployed-by-ci) shows how to manage application settings without changing the image or starting a deployment.
+- Choose a storage prefix for [database dumps](docs/reference/resources/backup.md#folder) or [volume archives](docs/reference/resources/volume-backup.md#folder).
 - [Guides](docs/README.md#guides) cover single tasks, such as adopting existing resources or deploying to a remote server.
 - [Reference](docs/README.md#reference) describes every resource, action, error, and package export, including [runtime logs](docs/reference/runtime-logs.md).
 - [Explanation](docs/README.md#explanation) covers ownership, secrets in state, lost answers, and remote servers.

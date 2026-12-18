@@ -663,6 +663,34 @@ describe("Backup drift repair", () => {
       expect(backup.backupId).toBe("bk2");
     }),
   );
+
+  test.provider("moves no backup to a prefix it cannot record first", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare({ prefix: "production" }));
+      // Props that name another prefix than the row and attributes, as a
+      // deploy that failed before its write leaves them.
+      const state = yield* yield* State.State;
+      const row = (yield* recorded(stack))!;
+      yield* state.set({
+        stack: stack.name,
+        stage: stack.stage,
+        fqn: "Nightly",
+        value: { ...row, props: { ...(row.props as object), prefix: "staging" } } as never,
+      });
+      // A job turned off in the dashboard is drift.
+      fake.backups.get("bk1")!.enabled = false;
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error._tag).toBe("DriftResourceError");
+      expect(error.cause).toMatchObject({
+        _tag: "Dokploy.BackupRepairNeedsDeploy",
+        change: "prefix",
+      });
+      expect(error.cause.message).toContain("would get a new prefix");
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+      expect(fake.backups.get("bk1")!.prefix).toBe("production");
+    }),
+  );
 });
 
 describe("Backup database changes", () => {
@@ -838,7 +866,7 @@ describe("Backup refusals before any write", () => {
     ["a cron that runs every second", { schedule: "* * * * * *" }, { field: "schedule" }],
     ["a cron that never runs", { schedule: "0 0 30 2 *" }, { field: "schedule" }],
     ["a date in place of a cron", { schedule: "2027-01-01T00:00:00Z" }, { field: "schedule" }],
-    ["a prefix", { prefix: "mine" }, { field: "prefix" }],
+    ["a prefix that climbs out of its folder", { prefix: "../mine" }, { field: "prefix" }],
     ["a retention count", { keepLatestCount: 3 }, { field: "keepLatestCount" }],
     ["turnOff", { turnOff: true }, { field: "turnOff" }],
     ["a Redis database", { database: { redisId: "rd1" } }, { field: "database" }],
@@ -2902,6 +2930,494 @@ describe("Backup secrets", () => {
         expect(text).not.toContain(CANARY);
       }
       expect(traced.spans.length).toBeGreaterThan(0);
+    }),
+  );
+});
+
+describe("Backup prefix", () => {
+  const PREFIX = "production/my-app";
+
+  it("types the prefix as an optional string", () => {
+    const declared: BackupProps = { ...props(), prefix: PREFIX };
+    const omitted: BackupProps = { ...props(), prefix: undefined };
+    // @ts-expect-error A prefix is a string.
+    const numbered: BackupProps = { ...props(), prefix: 1 };
+    const attributes: Pick<BackupAttributes, "prefix"> = { prefix: PREFIX };
+    expect([declared.prefix, omitted.prefix, numbered.prefix, attributes.prefix]).toEqual([
+      PREFIX,
+      undefined,
+      1,
+      PREFIX,
+    ]);
+  });
+
+  for (let patch = 4; patch <= 12; patch++) {
+    const version = `v0.31.${patch}`;
+    test.provider(`writes a declared prefix where ${version} puts it`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.backupState.version = version;
+        const backup = yield* stack.deploy(declare({ prefix: PREFIX, enabled: false }));
+        expect(backup.prefix).toBe(PREFIX);
+        expect(fake.bodies("backup.create")[0]).toMatchObject({ prefix: PREFIX });
+        expect(fake.bodies("backup.update")[0]).toMatchObject({ prefix: PREFIX });
+        yield* runBackup(backup);
+        const [dump] = yield* listBackupFiles(backup);
+        const folder = patch < 8 ? `pg1-x1y2z3/${PREFIX}/` : `${PREFIX}/pg1-x1y2z3/`;
+        expect([...fake.files.keys()]).toEqual([`${folder}${dump!.name}`]);
+        // The same props write nothing.
+        yield* stack.deploy(declare({ prefix: PREFIX, enabled: false }));
+        expect(fake.writes()).toEqual([
+          "backup.create",
+          "backup.update",
+          "backup.manualBackupPostgres",
+        ]);
+        yield* stack.destroy();
+        expect(fake.files.size).toBe(1);
+      }),
+    );
+  }
+
+  test.provider("changes the prefix in place, and leaves earlier dumps where they are", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const first = yield* stack.deploy(declare({ enabled: false }));
+      expect(first.prefix).toMatch(/^[a-z0-9-]+$/);
+      yield* runBackup(first);
+      const [oldKey] = fake.files.keys();
+
+      const moved = yield* stack.deploy(declare({ prefix: PREFIX, enabled: false }));
+      expect(moved).toMatchObject({
+        backupId: "bk1",
+        prefix: PREFIX,
+        markerValue: markerOf(stack),
+      });
+      expect(fake.writes()).toEqual([
+        "backup.create",
+        "backup.update",
+        "backup.manualBackupPostgres",
+        "backup.update",
+      ]);
+      expect(fake.bodies("backup.update").at(-1)).toMatchObject({
+        prefix: PREFIX,
+        keepLatestCount: null,
+      });
+      expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
+      yield* runBackup(moved);
+      const [dump] = yield* listBackupFiles(moved);
+      expect([...fake.files.keys()]).toEqual([oldKey, `pg1-x1y2z3/${PREFIX}/${dump!.name}`]);
+      // An action with the attributes from before the change refuses.
+      expect(yield* Effect.flip(runBackup(first))).toMatchObject({
+        _tag: "Dokploy.BackupOwnershipChanged",
+        reason: "prefix",
+      });
+
+      // Without the prop, the backup keeps the prefix it has: the props
+      // changed, so the whole backup is written again, to the same folder.
+      const kept = yield* stack.deploy(declare({ enabled: false }));
+      expect(kept.prefix).toBe(PREFIX);
+      expect(fake.bodies("backup.update").at(-1)).toMatchObject({ prefix: PREFIX });
+      expect(fake.backups.get("bk1")!.prefix).toBe(PREFIX);
+
+      // Another prefix is written in place again.
+      const again = yield* stack.deploy(declare({ prefix: "staging", enabled: false }));
+      expect(again).toMatchObject({ backupId: "bk1", prefix: "staging" });
+      expect([...fake.backups.keys()]).toEqual(["bk1"]);
+      yield* stack.destroy();
+      expect(fake.files.size).toBe(2);
+      expect(fake.backups.size).toBe(0);
+    }),
+  );
+
+  test.provider("changes the prefix of an enabled backup and keeps its job", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const moved = yield* stack.deploy(declare({ prefix: PREFIX }));
+      expect(moved).toMatchObject({ backupId: "bk1", prefix: PREFIX, enabled: true });
+      expect(fake.backups.get("bk1")).toMatchObject({ prefix: PREFIX, enabled: true });
+      expect([...fake.jobs]).toEqual(["bk1"]);
+    }),
+  );
+
+  test.provider("keeps a declared prefix for the backup that replaces it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare({ prefix: PREFIX }));
+      const moved = yield* stack.deploy(
+        declare({ prefix: PREFIX, database: { mariadbId: "ma1" } } as never),
+      );
+      expect(moved).toMatchObject({
+        backupId: "bk2",
+        prefix: PREFIX,
+        databaseAppName: "ma1-x1y2z3",
+      });
+      expect([...fake.backups.keys()]).toEqual(["bk2"]);
+    }),
+  );
+
+  for (const [title, theirs, change] of [
+    ["the same folder", { prefix: PREFIX }, undefined],
+    ["a folder around it on v0.31.7", { prefix: "production" }, "v0.31.7"],
+    ["the dashboard default on v0.31.4", { prefix: "/" }, "v0.31.4"],
+  ] as const) {
+    test.provider(`refuses a prefix change into ${title}, and writes nothing`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        if (change !== undefined) fake.backupState.version = change;
+        const first = yield* stack.deploy(declare());
+        fake.addBackup("theirs", "postgres", "pg1", theirs);
+        const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
+        expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+        expect(fake.backups.get("bk1")!.prefix).toBe(first.prefix);
+        expect((yield* recorded(stack))!.attr).toMatchObject({ prefix: first.prefix });
+        expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
+      }),
+    );
+  }
+
+  test.provider("refuses a prefix change into a folder a path in a bucket field reaches", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.backupState.version = "v0.31.12";
+      yield* stack.deploy(declare());
+      // Theirs writes straight into `production/my-app/pg1-x1y2z3/`.
+      fake.addDestination("alias", { bucket: `alchemy-test-bucket/${PREFIX}` });
+      fake.addBackup("theirs", "postgres", "pg1", { prefix: "/", destinationId: "alias" });
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+    }),
+  );
+
+  test.provider("refuses a new backup in a folder another backup writes to", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addBackup("theirs", "postgres", "pg1", { prefix: PREFIX });
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("takes the same prefix for two databases, whose folders differ", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addBackup("theirs", "mariadb", "ma1", { prefix: PREFIX });
+      const backup = yield* stack.deploy(declare({ prefix: PREFIX }));
+      expect(backup.prefix).toBe(PREFIX);
+    }),
+  );
+
+  for (const prefix of ["/production", "production/", "Production", "a//b", "a/../b", "", " a"]) {
+    test.provider(
+      `refuses the prefix ${JSON.stringify(prefix)} on a change, and writes nothing`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          yield* stack.deploy(declare());
+          const error = yield* Effect.flip(stack.deploy(declare({ prefix })));
+          expect(error).toMatchObject({ _tag: "Dokploy.BackupInvalidProps", field: "prefix" });
+          expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+        }),
+    );
+  }
+
+  test.provider(
+    "records the new prefix before the write, and claims the row after a lost answer",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const first = yield* stack.deploy(declare());
+        once("backup.update", (_body, _url, real) => {
+          // State records both prefixes before the write is sent.
+          const row = fake.backups.get("bk1")!;
+          expect(row.prefix).toBe(first.prefix);
+          real();
+          return lost;
+        });
+        yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+        expect((yield* recorded(stack))!.attr).toMatchObject({
+          prefix: first.prefix,
+          unconfirmedPrefixes: [PREFIX],
+        });
+        expect(fake.backups.get("bk1")!.prefix).toBe(PREFIX);
+        const backup = yield* stack.deploy(declare({ prefix: PREFIX }));
+        expect(backup).toMatchObject({ backupId: "bk1", prefix: PREFIX });
+        expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
+        expect(fake.writes()).toEqual([
+          "backup.create",
+          "backup.update",
+          "backup.update",
+          "backup.update",
+        ]);
+        expect([...fake.backups.keys()]).toEqual(["bk1"]);
+      }),
+  );
+
+  test.provider("finishes a prefix change whose write was lost before Dokploy saw it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const first = yield* stack.deploy(declare());
+      once("backup.update", () => lost);
+      yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(fake.backups.get("bk1")!.prefix).toBe(first.prefix);
+      const backup = yield* stack.deploy(declare({ prefix: PREFIX }));
+      expect(backup.prefix).toBe(PREFIX);
+      expect(fake.backups.get("bk1")!.prefix).toBe(PREFIX);
+    }),
+  );
+
+  test.provider(
+    "goes back to the recorded prefix after a lost change once the prop is gone",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const first = yield* stack.deploy(declare());
+        once("backup.update", appliedThenLost);
+        yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+        const backup = yield* stack.deploy(declare());
+        expect(backup.prefix).toBe(first.prefix);
+        expect(fake.backups.get("bk1")!.prefix).toBe(first.prefix);
+        expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
+      }),
+  );
+
+  test.provider("moves on to a third prefix after a lost change", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("backup.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      const backup = yield* stack.deploy(declare({ prefix: "staging" }));
+      expect(backup).toMatchObject({ backupId: "bk1", prefix: "staging" });
+      expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
+    }),
+  );
+
+  test.provider("destroys a backup whose prefix change answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("backup.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      yield* stack.destroy();
+      expect(fake.backups.size).toBe(0);
+    }),
+  );
+
+  test.provider("writes nothing once a lost change's row moved to a third folder", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("backup.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      fake.backups.get("bk1")!.prefix = "elsewhere";
+      const writes = fake.writes().length;
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupOwnershipChanged", reason: "prefix" });
+      expect(fake.writes()).toHaveLength(writes);
+      const destroyed = yield* destroyFailure(stack);
+      expect(destroyed).toMatchObject({ _tag: "Dokploy.BackupOwnershipChanged", reason: "prefix" });
+      expect(fake.backups.has("bk1")).toBe(true);
+    }),
+  );
+
+  test.provider("writes nothing to a row the dashboard moved to the declared prefix", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.backups.get("bk1")!.prefix = PREFIX;
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupOwnershipChanged", reason: "prefix" });
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+    }),
+  );
+
+  test.provider("refuses a write that lands in another folder than the one it sent", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("backup.update", (_body, _url, real) => {
+        const reply = real();
+        fake.backups.get("bk1")!.prefix = "elsewhere";
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.BackupOwnershipChanged",
+        reason: "prefix",
+        written: true,
+      });
+    }),
+  );
+
+  test.provider("creates a backup with a declared prefix after a lost create", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.create", appliedThenLost);
+      const backup = yield* stack.deploy(declare({ prefix: PREFIX }));
+      expect(backup).toMatchObject({ backupId: "bk1", prefix: PREFIX });
+      expect(fake.bodies("backup.create")).toHaveLength(1);
+    }),
+  );
+
+  /**
+   * Make bk1 after a first create whose answer was lost, and return the
+   * thunk that lands that create late, as bk2.
+   */
+  const delayedCreate = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      let late: (() => unknown) | undefined;
+      once("backup.create", (_body, _url, real) => {
+        late = real;
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      const first = yield* stack.deploy(declare());
+      expect(first.backupId).toBe("bk1");
+      return { first, land: () => late!() };
+    });
+
+  for (const [title, finish] of [
+    ["on the next deploy", "deploy"],
+    ["on destroy", "destroy"],
+  ] as const) {
+    test.provider(
+      `deletes a late create in the folder it was sent to after a prefix change, ${title}`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const { first, land } = yield* delayedCreate(stack);
+          yield* stack.deploy(declare({ prefix: PREFIX }));
+          yield* stack.deploy(declare({ prefix: "staging" }));
+          expect((yield* recorded(stack))!.attr).toMatchObject({
+            prefix: "staging",
+            createPrefix: first.prefix,
+          });
+          land();
+          expect(fake.backups.get("bk2")).toMatchObject({
+            customName: fake.bodies("backup.create")[0].customName,
+            prefix: first.prefix,
+            enabled: false,
+          });
+          if (finish === "deploy") {
+            yield* stack.deploy(declare({ prefix: "staging" }));
+            expect([...fake.backups.keys()]).toEqual(["bk1"]);
+            expect(fake.backups.get("bk1")).toMatchObject({ prefix: "staging", enabled: true });
+          } else {
+            yield* stack.destroy();
+            expect(fake.backups.size).toBe(0);
+          }
+        }),
+    );
+  }
+
+  test.provider("leaves a token row in a folder the create was not sent to", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { land } = yield* delayedCreate(stack);
+      yield* stack.deploy(declare({ prefix: PREFIX }));
+      land();
+      // The current prefix is not where the create went.
+      fake.backups.get("bk2")!.prefix = PREFIX;
+      yield* Effect.ignore(stack.deploy(declare({ prefix: PREFIX })));
+      yield* stack.destroy();
+      expect([...fake.backups.keys()]).toEqual(["bk2"]);
+    }),
+  );
+
+  /** Change `Nightly` to `PREFIX` with an update whose answer is lost before Dokploy sees it, and return the thunk that lands it. */
+  const delayedChange = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      const first = yield* stack.deploy(declare());
+      let late: (() => unknown) | undefined;
+      once("backup.update", (_body, _url, real) => {
+        late = real;
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(fake.backups.get("bk1")!.prefix).toBe(first.prefix);
+      return { first, land: () => late!() };
+    });
+
+  for (const [title, next] of [
+    ["the prop is removed", undefined],
+    ["a third prefix is declared", "staging"],
+  ] as const) {
+    test.provider(`claims its own change that lands after ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const { first, land } = yield* delayedChange(stack);
+        const settled = yield* stack.deploy(declare({ prefix: next }));
+        const expected = next ?? first.prefix;
+        expect(settled.prefix).toBe(expected);
+        expect((yield* recorded(stack))!.attr.unconfirmedPrefixes).toEqual([PREFIX]);
+        land();
+        expect(fake.backups.get("bk1")!.prefix).toBe(PREFIX);
+        // An action holds to the prefix of the attributes it is given.
+        expect(yield* Effect.flip(runBackup(settled))).toMatchObject({
+          _tag: "Dokploy.BackupOwnershipChanged",
+          reason: "prefix",
+        });
+        const again = yield* stack.deploy(declare({ prefix: next }));
+        expect(again).toMatchObject({ backupId: "bk1", prefix: expected });
+        expect(fake.backups.get("bk1")!.prefix).toBe(expected);
+        expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
+        // Once seen landing, the change's prefix is no longer this backup's.
+        fake.backups.get("bk1")!.prefix = PREFIX;
+        expect(yield* Effect.flip(stack.deploy(declare({ prefix: next })))).toMatchObject({
+          _tag: "Dokploy.BackupOwnershipChanged",
+          reason: "prefix",
+        });
+      }),
+    );
+  }
+
+  test.provider("destroys a backup its own late change moved", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { land } = yield* delayedChange(stack);
+      yield* stack.deploy(declare());
+      land();
+      yield* stack.destroy();
+      expect(fake.backups.size).toBe(0);
+    }),
+  );
+
+  test.provider("refuses a third prefix while a lost change may still land", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* delayedChange(stack);
+      yield* stack.deploy(declare());
+      fake.backups.get("bk1")!.prefix = "elsewhere";
+      const writes = fake.writes().length;
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.BackupOwnershipChanged",
+        reason: "prefix",
+      });
+      expect(fake.writes()).toHaveLength(writes);
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.BackupOwnershipChanged",
+        reason: "prefix",
+      });
+      expect(fake.backups.has("bk1")).toBe(true);
+    }),
+  );
+
+  test.provider("moves a create whose answer was lost to a prefix declared since", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.create", createdThenUnseen);
+      yield* Effect.flip(stack.deploy(declare()));
+      readable();
+      const attempt = (yield* recorded(stack))!.attr;
+      expect(attempt.prefix).toMatch(/^[a-z0-9-]+$/);
+      const backup = yield* stack.deploy(declare({ prefix: PREFIX }));
+      expect(backup).toMatchObject({ backupId: "bk1", prefix: PREFIX });
+      expect(fake.bodies("backup.create")).toHaveLength(1);
+      expect([...fake.backups.keys()]).toEqual(["bk1"]);
     }),
   );
 });

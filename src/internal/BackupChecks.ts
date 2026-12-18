@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type * as DestinationApi from "../api/destination.ts";
 import { backupLayout, bucketNameOf, folderOf, overlap, type Storage } from "./BackupFolder.ts";
-import { readInventory } from "./BackupInventory.ts";
+import { readInventory, type InventoryRow } from "./BackupInventory.ts";
 import { Target } from "./Target.ts";
 
 // Checks a backup and a volume backup both run before they write. Each
@@ -47,20 +47,35 @@ export interface FolderConflicts {
  * Fail with `refuse` unless no backup or volume backup of the organization
  * but `own` writes to the same bucket in a folder that overlaps the one a
  * backup of `serviceAppName` with `prefix` writes to in `storage`, read
- * fresh.
+ * fresh. A row in exactly the same folder that keeps every file counts
+ * only while `exempt` does not vouch for it, which it does after the row
+ * was read.
  */
-export const checkFolder = Effect.fn(function* <E>(
+export const checkFolder = Effect.fn(function* <E, XE = never, XR = never>(
   storage: Storage,
   serviceAppName: string,
   prefix: string,
   own: string | undefined,
   refuse: new (conflicts: FolderConflicts) => E,
+  exempt?: (row: InventoryRow) => Effect.Effect<boolean, XE, XR>,
 ) {
   const layout = backupLayout(yield* (yield* Target).version);
   const folder = folderOf(serviceAppName, prefix, storage.root, layout);
-  const risky = (yield* readInventory(layout)).filter(
-    (row) => row.id !== own && row.bucketKey === storage.key && overlap(folder, row.folder),
-  );
+  const risky: Array<InventoryRow> = [];
+  for (const row of yield* readInventory(layout)) {
+    if (row.id === own || row.bucketKey !== storage.key) continue;
+    const relation = overlap(folder, row.folder);
+    if (relation === undefined) continue;
+    if (
+      exempt !== undefined &&
+      relation === "equal" &&
+      row.keepLatestCount === null &&
+      (yield* exempt(row))
+    ) {
+      continue;
+    }
+    risky.push(row);
+  }
   if (risky.length > 0) {
     const ids = (kind: string) => risky.filter((row) => row.kind === kind).map((row) => row.id);
     return yield* Effect.fail(

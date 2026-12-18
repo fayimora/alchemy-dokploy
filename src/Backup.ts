@@ -12,7 +12,14 @@ import * as DestinationApi from "./api/destination.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as ProjectApi from "./api/project.ts";
 import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
-import { storageOf, type Storage } from "./internal/BackupFolder.ts";
+import { prefixProblem, storageOf, type Storage } from "./internal/BackupFolder.ts";
+import {
+  claimedPrefixes,
+  createPrefixOf,
+  stillUnconfirmed,
+  withPrefixes,
+  type PrefixRecord,
+} from "./internal/BackupPrefixes.ts";
 import { backupRun } from "./internal/Cron.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
@@ -56,6 +63,15 @@ interface BackupCommonProps {
   schedule: string;
   /** Default `true`. */
   enabled?: boolean;
+  /**
+   * The folder prefix, such as `production/my-app`: lowercase segments
+   * joined by single slashes, at most 200 characters. Dokploy puts it before
+   * the database's `appName` from v0.31.8 on, and after it on earlier
+   * releases. Left out, the backup keeps the prefix state records, and a
+   * new backup gets a generated one. A change is written in place: later
+   * dumps go to the new folder, and earlier ones stay where they are.
+   */
+  prefix?: string;
 }
 
 interface WithRevision {
@@ -103,8 +119,9 @@ export interface BackupAttributes {
   databaseAppName: string;
   destinationId: string;
   /**
-   * Generated once per generation. Dokploy puts this prefix before
-   * `databaseAppName` from v0.31.8 on, and after it on earlier releases.
+   * The declared `prefix`, or the one generated once per generation while
+   * none was declared. Dokploy puts it before `databaseAppName` from
+   * v0.31.8 on, and after it on earlier releases.
    */
   prefix: string;
   schedule: string;
@@ -148,9 +165,17 @@ interface BackupAttempt {
   readonly nodeId?: string;
   readonly backupId?: undefined;
   readonly markerValue?: undefined;
+  readonly unconfirmedPrefixes?: undefined;
+  readonly createPrefix?: undefined;
 }
 
-type Recorded = BackupAttributes | BackupAttempt;
+/**
+ * The attributes state holds, with the prefixes of writes whose answers
+ * were lost and the prefix the create was sent with ({@link PrefixRecord}).
+ */
+type Settled = BackupAttributes & Omit<PrefixRecord, "prefix" | "attempt">;
+
+type Recorded = Settled | BackupAttempt;
 
 export type Backup = Resource<"Dokploy.Backup", BackupProps, BackupAttributes, never, Providers>;
 
@@ -172,7 +197,9 @@ export type Backup = Resource<"Dokploy.Backup", BackupProps, BackupAttributes, n
  * repointing its server's registration.
  *
  * Ownership is the row's `customName`, a compact marker that appears in
- * every dump's file name. Each generation writes to its own folder.
+ * every dump's file name. Each generation writes to its own folder: a
+ * generated prefix, or the declared one before or after its own database's
+ * `appName`. A change of `prefix` is written in place, and moves no file.
  * A change of database replaces the backup, the new one made first.
  * Existing backups cannot be adopted.
  *
@@ -343,7 +370,7 @@ export class BackupFolderAtRisk extends Data.TaggedError("Dokploy.BackupFolderAt
       .filter(([, ids]) => ids.length > 0)
       .map(([what, ids]) => `${what} ${ids.join(", ")}`)
       .join(" and ");
-    return `Dokploy ${parts} write to the same storage in a folder that overlaps this backup's, so nothing was written. Give them their own prefix or destination in the dashboard, or use another destination.`;
+    return `Dokploy ${parts} write to the same storage in a folder that overlaps this backup's, so nothing was written. Give them their own prefix or destination in the dashboard, or declare another prefix or destination for this backup.`;
   }
 }
 
@@ -418,14 +445,19 @@ export class BackupDeleteUnconfirmed extends Data.TaggedError("Dokploy.BackupDel
 }
 
 /**
- * The backup would be created where state cannot record its create token
- * first, as in drift repair, so a create whose answer is lost could not be
- * found again. Nothing was written.
+ * The backup would be created, or with `change: "prefix"` written to
+ * another folder, where state cannot record the create token or the new
+ * prefix first, as in drift repair, so a write whose answer is lost could
+ * leave a row state does not claim. Nothing was written.
  */
 export class BackupRepairNeedsDeploy extends Data.TaggedError("Dokploy.BackupRepairNeedsDeploy")<{
   readonly fqn: string;
+  readonly change?: "prefix";
 }> {
   override get message() {
+    if (this.change === "prefix") {
+      return `The Dokploy backup of ${this.fqn} would get a new prefix where state cannot record it first, as in drift repair, so nothing was written. Run a deploy, which changes it.`;
+    }
     return `The Dokploy backup of ${this.fqn} would be created again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which makes it again.`;
   }
 }
@@ -458,6 +490,8 @@ interface DesiredBackup {
   readonly enabled: boolean;
   readonly databaseName: string | undefined;
   readonly databaseRevision: string | undefined;
+  /** The declared prefix; `undefined` keeps the recorded or a generated one. */
+  readonly prefix: string | undefined;
 }
 
 const ID_FIELDS = {
@@ -474,6 +508,7 @@ const PROPS = new Set([
   "destinationId",
   "schedule",
   "enabled",
+  "prefix",
 ]);
 
 /** The engine and id of a backup's database. */
@@ -553,6 +588,8 @@ export const checkProps = Effect.fn(function* (props: BackupProps) {
   if (props.databaseRevision !== undefined && typeof props.databaseRevision !== "string") {
     return yield* invalid("databaseRevision", "must be a string.");
   }
+  const problem = props.prefix === undefined ? undefined : prefixProblem(props.prefix);
+  if (problem !== undefined) return yield* invalid("prefix", problem);
   return {
     database,
     destinationId: props.destinationId,
@@ -560,6 +597,7 @@ export const checkProps = Effect.fn(function* (props: BackupProps) {
     enabled: props.enabled ?? true,
     databaseName: props.databaseName,
     databaseRevision: props.databaseRevision,
+    prefix: props.prefix,
   } satisfies DesiredBackup;
 });
 
@@ -596,13 +634,21 @@ const unapplied = (row: BackupApi.BackupRow, write: BackupApi.BackupWrite) => {
   return fields;
 };
 
-/** Why the row is not the one state recorded: another database, or another folder. */
-const targetChange = (row: BackupApi.BackupRow, recorded: Recorded) => {
+/**
+ * Why the row is not the one state recorded: another database, or a
+ * prefix outside `prefixes`, by default the recorded prefix and those of
+ * writes whose answers were lost.
+ */
+const targetChange = (
+  row: BackupApi.BackupRow,
+  recorded: Recorded,
+  prefixes: ReadonlyArray<string> = claimedPrefixes(recorded),
+) => {
   const { engine, id } = databaseOf(recorded.database);
   if (row.backupType !== "database" || row.databaseType !== engine || row[`${engine}Id`] !== id) {
     return "database" as const;
   }
-  return row.prefix === recorded.prefix ? undefined : ("prefix" as const);
+  return prefixes.includes(row.prefix) ? undefined : ("prefix" as const);
 };
 
 const currentOwner = Effect.fn(function* (logicalId: string) {
@@ -887,12 +933,20 @@ const observeBackup = Effect.fn(function* (recorded: BackupAttributes) {
  * and retention cleared, and read it back. Every reconcile writes: Dokploy
  * schedules the job again only on a write, and that is what gives the job
  * a database's new password.
+ *
+ * A declared prefix the row does not hold is written in place, to the
+ * folder checked right before. Any write whose answer is lost can land
+ * later, after writes that succeeded, so state first records the prefix
+ * it sends among the unconfirmed ones, through `checkpoint`, and keeps it
+ * there unless the write is confirmed.
  */
 const converge = Effect.fn(function* (input: {
-  readonly current: BackupAttributes;
+  readonly fqn: string;
+  readonly current: Settled;
   readonly desired: DesiredBackup;
   readonly admitted: Admitted;
   readonly owner: Owner;
+  readonly checkpoint: (attr: Recorded) => ReturnType<typeof checkpointAttributes>;
 }) {
   const { current, desired, admitted } = input;
   const { backupId } = current;
@@ -910,20 +964,23 @@ const converge = Effect.fn(function* (input: {
   const changed = targetChange(live, current);
   if (changed !== undefined)
     return yield* new BackupOwnershipChanged({ backupId, reason: changed });
-  const write = writeOf(desired, admitted.databaseName, current.prefix, expected);
+  const prefix = desired.prefix ?? current.prefix;
+  const write = writeOf(desired, admitted.databaseName, prefix, expected);
   // The row the write enables the job on, read after the database was
   // admitted, must still show the database where state recorded it: the
   // write schedules the job with the database as the row then reads.
   if (write.enabled) yield* checkPlacement(live, current);
   // Read again right before the write that enables the job: a backup made
-  // since the last read could share the folder.
+  // since the last read could share the folder. The folder is the one the
+  // write gives the row.
   yield* checkFolder(
     admitted.storage,
     admitted.databaseAppName,
-    current.prefix,
+    prefix,
     backupId,
     BackupFolderAtRisk,
   );
+  let last = live;
   if (write.enabled) {
     // Once every other read is done, the server's node, then the row read
     // again: an address that now reaches another machine, or a database
@@ -937,37 +994,53 @@ const converge = Effect.fn(function* (input: {
     const again = targetChange(fresh, current);
     if (again !== undefined) return yield* new BackupOwnershipChanged({ backupId, reason: again });
     yield* checkPlacement(fresh, current);
+    last = fresh;
   }
   yield* target.assertWritable;
+  // The prefix this write sends goes into state first, beside the one the
+  // row was last read with.
+  const lost = stillUnconfirmed(current, last.prefix);
+  const origin = createPrefixOf(current);
+  const witness = withPrefixes(current, last.prefix, [...lost, prefix], origin);
+  // Drift repair records nothing; it writes only the folder the row has.
+  if (!(yield* input.checkpoint(witness)) && prefix !== last.prefix) {
+    return yield* new BackupRepairNeedsDeploy({ fqn: input.fqn, change: "prefix" });
+  }
   yield* BackupApi.update(backupId, databaseOf(current.database).engine, write);
   // Dokploy keeps its jobs in its own process, so this verifies the
   // configuration, not a registered job.
   const written = yield* readLive;
-  const moved = targetChange(written, current);
+  const moved = targetChange(written, witness);
   if (moved !== undefined) {
     return yield* new BackupOwnershipChanged({ backupId, reason: moved, written: true });
   }
   if (write.enabled) yield* checkPlacement(written, current, true);
   const fields = unapplied(written, write);
   if (fields.length > 0) return yield* new BackupWriteNotApplied({ backupId, fields });
-  return {
-    backupId,
-    appName: live.appName,
-    database: current.database,
-    databaseAppName: admitted.databaseAppName,
-    destinationId: desired.destinationId,
-    prefix: current.prefix,
-    schedule: desired.schedule,
-    enabled: desired.enabled,
-    databaseName: admitted.databaseName,
-    ...(desired.databaseRevision === undefined
-      ? {}
-      : { databaseRevision: desired.databaseRevision }),
-    ...placementOf(current),
-    target: current.target,
-    markerValue: expected,
-    ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
-  } satisfies BackupAttributes;
+  // This write is confirmed; earlier lost ones may still land.
+  return withPrefixes<Settled>(
+    {
+      backupId,
+      appName: live.appName,
+      database: current.database,
+      databaseAppName: admitted.databaseAppName,
+      destinationId: desired.destinationId,
+      prefix,
+      schedule: desired.schedule,
+      enabled: desired.enabled,
+      databaseName: admitted.databaseName,
+      ...(desired.databaseRevision === undefined
+        ? {}
+        : { databaseRevision: desired.databaseRevision }),
+      ...placementOf(current),
+      target: current.target,
+      markerValue: expected,
+      ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
+    } satisfies BackupAttributes,
+    prefix,
+    lost,
+    origin,
+  );
 });
 
 /**
@@ -1005,7 +1078,8 @@ const strays = Effect.fn(function* (recorded: Recorded, own: string) {
       row !== undefined &&
       row.customName === customName &&
       row.enabled !== true &&
-      targetChange(row, recorded) === undefined
+      // A create is sent with one prefix, which later writes do not change.
+      targetChange(row, recorded, [createPrefixOf(recorded)]) === undefined
     ) {
       found.push(row.backupId);
     }
@@ -1030,10 +1104,15 @@ const drifted = (
   const write = writeOf(
     desired,
     desired.databaseName ?? output.databaseName,
-    output.prefix,
+    desired.prefix ?? output.prefix,
     output.markerValue,
   );
-  return targetChange(live, output) !== undefined || unapplied(live, write).length > 0;
+  return (
+    targetChange(live, output) !== undefined ||
+    // A row a lost write moved is written again, and its prefix confirmed.
+    live.prefix !== output.prefix ||
+    unapplied(live, write).length > 0
+  );
 };
 
 export const BackupProvider = () =>
@@ -1221,10 +1300,15 @@ export const BackupProvider = () =>
           current = attributesOf(found.backupId, "", recorded.prefix, recorded.attempt);
         }
       }
-      // The folder is fixed per generation: a retry reuses the one its token
-      // was sent with.
+      // A retry reuses the folder its token was sent with, and the write
+      // after the create moves the row to a prefix declared since. Without
+      // a declared one, the generated folder is fixed per generation.
       const prefix =
-        current?.prefix ?? recorded?.prefix ?? (yield* createPhysicalName({ id, instanceId }));
+        current?.prefix ??
+        recorded?.prefix ??
+        desired.prefix ??
+        (yield* createPhysicalName({ id, instanceId }));
+      const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       if (current === undefined) {
         yield* checkFolder(
           admitted.storage,
@@ -1245,7 +1329,6 @@ export const BackupProvider = () =>
           prefix,
           ...placementOf(admitted),
         };
-        const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) return yield* new BackupRepairNeedsDeploy({ fqn });
         // The organization's backups, read for the folder check, include
@@ -1280,7 +1363,7 @@ export const BackupProvider = () =>
       // Before the folder check, which such a backup, in the same folder,
       // would fail.
       yield* removeStrays(current, current.backupId);
-      return yield* converge({ current, desired, admitted, owner });
+      return yield* converge({ fqn, current, desired, admitted, owner, checkpoint });
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }) {

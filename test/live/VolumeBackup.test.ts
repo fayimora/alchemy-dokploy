@@ -184,6 +184,7 @@ test.provider(
           });
           return { minio, box };
         });
+      const prefix = `${TEST_PREFIX}prefix/volumes`;
       const withBackup = (
         external: string,
         destinationId: string,
@@ -199,6 +200,7 @@ test.provider(
             deploymentId: box.deploymentId,
             destinationId: Destination.lookup({ destinationId }).destinationId,
             schedule: "* * * * *",
+            prefix,
             enabled,
           });
           return { box, backup };
@@ -235,6 +237,7 @@ test.provider(
         const data = "data";
         const { backup } = yield* stack.deploy(withBackup(external, destinationId, data));
         left.volumeBackupIds.add(backup.volumeBackupId);
+        expect(backup.prefix).toBe(prefix);
         expect(yield* VolumeBackupApi.one(backup.volumeBackupId)).toMatchObject({
           name: backup.markerValue,
           enabled: true,

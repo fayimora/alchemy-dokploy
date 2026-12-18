@@ -131,6 +131,15 @@ export const fakeVolumeBackup = () => {
   const runs = new Map<string, Array<VolumeRunRecord>>();
   const uploads: Array<Upload> = [];
   /**
+   * The keys of the tars uploaded, in the bucket of the destination's bucket
+   * field and in upload order, as the release in `state.version` builds
+   * them: `<service folder>/<prefix>/` through v0.31.7, and
+   * `<prefix>/<service folder>/` from v0.31.8 (`backupVolume` in
+   * `utils/volume-backups/backup.ts`, v0.31.4 and v0.31.8). Never deleted:
+   * nothing here sets retention.
+   */
+  const files: Array<string> = [];
+  /**
    * The destinations a server cannot reach, as `<destinationId>@<serverId>`,
    * with `dokploy` for the Dokploy server.
    */
@@ -290,6 +299,16 @@ export const fakeVolumeBackup = () => {
           serverId,
           destinationId: row.destinationId,
         });
+        const service = `${compose.rows.get(row.composeId ?? "")?.appName}_${row.serviceName}`;
+        const trimmed = String(row.prefix ?? "")
+          .trim()
+          .replace(/^\/+|\/+$/g, "");
+        const prefix = trimmed === "" ? "" : `${trimmed}/`;
+        const folder =
+          Number(state.version.split(".")[2]) >= 8
+            ? `${prefix}${service}/`
+            : `${service}/${prefix}`;
+        files.push(`${folder}${row.volumeName}-${list.length}.tar`);
       }
       return fixtureReply("backups/volume/volumeBackups.runManually.compose");
     },
@@ -428,6 +447,7 @@ export const fakeVolumeBackup = () => {
     jobs.clear();
     runs.clear();
     uploads.length = 0;
+    files.length = 0;
     blocked.clear();
     webServerBackups.length = 0;
     Object.assign(state, {
@@ -448,6 +468,7 @@ export const fakeVolumeBackup = () => {
     jobs,
     runs,
     uploads,
+    files,
     blocked,
     volumeBackupState: state,
     writes,

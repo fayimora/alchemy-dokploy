@@ -1057,9 +1057,46 @@ describe("VolumeBackup drift repair", () => {
       const error: any = yield* Effect.flip(repair(stack));
       expect(error._tag).toBe("DriftResourceError");
       expect(error.cause).toMatchObject({ _tag: "Dokploy.VolumeBackupRepairNeedsDeploy" });
+      expect(error.cause).not.toHaveProperty("change");
       expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
       const backup = yield* stack.deploy(declare());
       expect(backup.volumeBackupId).toBe("vb2");
+    }),
+  );
+
+  test.provider("moves no volume backup to a prefix it cannot record first", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const output = yield* stack.deploy(declare({ prefix: "production" }));
+      // A reconcile outside a deploy, where no state row is in flight, as
+      // in drift repair: the new prefix cannot go into state first.
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf<VolumeBackup>("Dokploy.VolumeBackup"), (provider) =>
+          provider.reconcile({
+            id: "Uploads",
+            fqn: "Uploads",
+            instanceId: "i",
+            news: props({ prefix: "staging" }),
+            olds: props({ prefix: "production" }),
+            output,
+            session: {} as never,
+            bindings: [],
+          } as never),
+        ).pipe(
+          inPlan,
+          Effect.provide(layer()),
+          Effect.provideService(State.State, State.InMemoryService({} as never)),
+          Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+          Effect.provideService(Stage, stack.stage),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRepairNeedsDeploy",
+        change: "prefix",
+      });
+      expect(String(error.message)).toContain("would get a new prefix");
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+      expect(fake.volumeBackups.get("vb1")!.prefix).toBe("production");
     }),
   );
 });
@@ -1240,7 +1277,7 @@ describe("VolumeBackup refusals before any write", () => {
   for (const [title, change, expected] of [
     ["a cron that runs every second", { schedule: "* * * * * *" }, { field: "schedule" }],
     ["a date in place of a cron", { schedule: "2027-01-01T00:00:00Z" }, { field: "schedule" }],
-    ["a prefix", { prefix: "mine" }, { field: "prefix" }],
+    ["a prefix that climbs out of its folder", { prefix: "../mine" }, { field: "prefix" }],
     ["a retention count", { keepLatestCount: 3 }, { field: "keepLatestCount" }],
     ["turnOff", { turnOff: true }, { field: "turnOff" }],
     ["a service type", { serviceType: "application" }, { field: "serviceType" }],
@@ -2828,6 +2865,538 @@ describe("runVolumeBackup", () => {
         fields: ["keepLatestCount"],
       });
       expect(runs()).toBe(0);
+    }),
+  );
+});
+
+describe("VolumeBackup prefix", () => {
+  const PREFIX = "production/my-app";
+
+  it("types the prefix as an optional string", () => {
+    const declared: VolumeBackupProps = { ...props(), prefix: PREFIX };
+    // @ts-expect-error A prefix is a string.
+    const numbered: VolumeBackupProps = { ...props(), prefix: 1 };
+    const attributes: Pick<VolumeBackupAttributes, "prefix"> = { prefix: PREFIX };
+    expect([declared.prefix, numbered.prefix, attributes.prefix]).toEqual([PREFIX, 1, PREFIX]);
+  });
+  const act = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provide(layer()));
+  /** `effect` on a test clock that moves three seconds at a time. */
+  const advance = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(Effect.exit(effect));
+      for (let step = 0; fiber.pollUnsafe() === undefined && step < 280; step++) {
+        yield* TestClock.adjust("3 seconds");
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      expect(fiber.pollUnsafe()).toBeDefined();
+      return yield* Effect.flatten(Fiber.join(fiber));
+    }).pipe(Effect.provide(TestClock.layer()));
+  /** A schedule with no run near the test clock's start in any time zone. */
+  const QUIET = "0 3 15 6 *";
+
+  for (let patch = 4; patch <= 12; patch++) {
+    const version = `v0.31.${patch}`;
+    test.provider(`writes a declared prefix where ${version} puts it`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.volumeBackupState.version = version;
+        const backup = yield* stack.deploy(declare({ prefix: PREFIX, schedule: QUIET }));
+        expect(backup.prefix).toBe(PREFIX);
+        expect(fake.bodies("volumeBackups.create")[0]).toMatchObject({ prefix: PREFIX });
+        expect(fake.bodies("volumeBackups.update")[0]).toMatchObject({ prefix: PREFIX });
+        yield* advance(act(runVolumeBackup(backup)));
+        const folder = patch < 8 ? `${APP}_box/${PREFIX}/` : `${PREFIX}/${APP}_box/`;
+        expect(fake.files).toEqual([`${folder}${APP}_data-1.tar`]);
+        // The same props write nothing.
+        yield* stack.deploy(declare({ prefix: PREFIX, schedule: QUIET }));
+        expect(fake.writes().filter((write) => write !== "volumeBackups.runManually")).toEqual([
+          "volumeBackups.create",
+          "volumeBackups.update",
+        ]);
+        yield* stack.destroy();
+        expect(fake.files).toHaveLength(1);
+      }),
+    );
+  }
+
+  test.provider("changes the prefix in place, and leaves earlier tars where they are", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const first = yield* stack.deploy(declare({ schedule: QUIET }));
+      yield* advance(act(runVolumeBackup(first)));
+      const moved = yield* stack.deploy(declare({ prefix: PREFIX, schedule: QUIET }));
+      expect(moved).toMatchObject({
+        volumeBackupId: "vb1",
+        prefix: PREFIX,
+        markerValue: markerOf(stack),
+      });
+      expect(fake.bodies("volumeBackups.update").at(-1)).toMatchObject({
+        prefix: PREFIX,
+        keepLatestCount: null,
+        turnOff: false,
+      });
+      expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
+      yield* advance(act(runVolumeBackup(moved)));
+      expect(fake.files).toEqual([
+        `${APP}_box/${first.prefix}/${APP}_data-1.tar`,
+        `${APP}_box/${PREFIX}/${APP}_data-2.tar`,
+      ]);
+      // An action with the attributes from before the change refuses.
+      expect(yield* Effect.flip(advance(act(runVolumeBackup(first))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "prefix",
+      });
+
+      // Without the prop, the volume backup keeps the prefix it has.
+      const kept = yield* stack.deploy(declare({ schedule: QUIET }));
+      expect(kept.prefix).toBe(PREFIX);
+      expect(fake.volumeBackups.get("vb1")!.prefix).toBe(PREFIX);
+      yield* stack.destroy();
+      expect(fake.files).toHaveLength(2);
+      expect(fake.volumeBackups.size).toBe(0);
+    }),
+  );
+
+  test.provider("keeps a declared prefix for the volume backup that replaces it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare({ prefix: PREFIX }));
+      // Both generations write to `<app>_box/production/my-app/`, as Dokploy
+      // names tars by volume and keeps every one.
+      const moved = yield* stack.deploy(declare({ prefix: PREFIX, volume: "long" }));
+      expect(moved).toMatchObject({ volumeBackupId: "vb2", volume: "long", prefix: PREFIX });
+      expect([...fake.volumeBackups.keys()]).toEqual(["vb2"]);
+      expect([...fake.jobs]).toEqual(["vb2"]);
+    }),
+  );
+
+  test.provider(
+    "refuses a move into the folder of an older generation that deletes files",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare({ prefix: PREFIX }));
+        fake.volumeBackups.get("vb1")!.keepLatestCount = 2;
+        const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX, volume: "long" })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupFolderAtRisk",
+          volumeBackupIds: ["vb1"],
+        });
+        expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+      }),
+  );
+
+  for (const [title, theirs, version] of [
+    ["the same folder", { prefix: PREFIX }, "v0.31.4"],
+    ["the same folder from v0.31.8", { prefix: PREFIX }, "v0.31.8"],
+    ["a folder around it on v0.31.7", { prefix: "production" }, "v0.31.7"],
+    ["the dashboard default on v0.31.4", { prefix: "/" }, "v0.31.4"],
+  ] as const) {
+    test.provider(`refuses a prefix change into ${title}, and writes nothing`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.volumeBackupState.version = version;
+        const first = yield* stack.deploy(declare());
+        fake.addVolumeBackup("theirs", "cmp1", theirs);
+        const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupFolderAtRisk",
+          volumeBackupIds: ["theirs"],
+        });
+        expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        expect(fake.volumeBackups.get("vb1")!.prefix).toBe(first.prefix);
+        expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
+      }),
+    );
+  }
+
+  test.provider("refuses a prefix that runs through another service's folder on v0.31.8", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.volumeBackupState.version = "v0.31.8";
+      fake.addVolumeBackup("theirs", "cmp1", { prefix: "production", serviceName: "web" });
+      // Theirs writes to `production/<app>_web/`; this prefix puts the
+      // volume backup's folder inside it.
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: `production/${APP}_web` })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupFolderAtRisk",
+        volumeBackupIds: ["theirs"],
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a prefix change into a folder a path in a bucket field reaches", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.volumeBackupState.version = "v0.31.12";
+      yield* stack.deploy(declare());
+      fake.addDestination("alias", { bucket: `alchemy-test-bucket/${PREFIX}` });
+      fake.addVolumeBackup("theirs", "cmp1", { prefix: "/", destinationId: "alias" });
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupFolderAtRisk",
+        volumeBackupIds: ["theirs"],
+      });
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+    }),
+  );
+
+  for (const prefix of ["/production", "production/", "Production", "a//b", "a/./b", "", "a\\b"]) {
+    test.provider(
+      `refuses the prefix ${JSON.stringify(prefix)} on a change, and writes nothing`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          yield* stack.deploy(declare());
+          const error = yield* Effect.flip(stack.deploy(declare({ prefix })));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.VolumeBackupInvalidProps",
+            field: "prefix",
+          });
+          expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        }),
+    );
+  }
+
+  test.provider(
+    "records the new prefix before the write, and claims the row after a lost answer",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const first = yield* stack.deploy(declare());
+        once("volumeBackups.update", appliedThenLost);
+        yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+        expect((yield* recorded(stack))!.attr).toMatchObject({
+          prefix: first.prefix,
+          unconfirmedPrefixes: [PREFIX],
+        });
+        expect(fake.volumeBackups.get("vb1")!.prefix).toBe(PREFIX);
+        const backup = yield* stack.deploy(declare({ prefix: PREFIX }));
+        expect(backup).toMatchObject({ volumeBackupId: "vb1", prefix: PREFIX });
+        expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
+        expect([...fake.volumeBackups.keys()]).toEqual(["vb1"]);
+      }),
+  );
+
+  test.provider("finishes a prefix change whose write was lost before Dokploy saw it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const first = yield* stack.deploy(declare());
+      once("volumeBackups.update", () => lost);
+      yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(fake.volumeBackups.get("vb1")!.prefix).toBe(first.prefix);
+      const backup = yield* stack.deploy(declare({ prefix: PREFIX }));
+      expect(backup.prefix).toBe(PREFIX);
+    }),
+  );
+
+  test.provider(
+    "goes back to the recorded prefix after a lost change once the prop is gone",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const first = yield* stack.deploy(declare());
+        once("volumeBackups.update", appliedThenLost);
+        yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+        const backup = yield* stack.deploy(declare());
+        expect(backup.prefix).toBe(first.prefix);
+        expect(fake.volumeBackups.get("vb1")!.prefix).toBe(first.prefix);
+      }),
+  );
+
+  test.provider("destroys a volume backup whose prefix change answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("volumeBackups.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("runs nothing while a prefix change is not confirmed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const first = yield* stack.deploy(declare({ schedule: QUIET }));
+      once("volumeBackups.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX, schedule: QUIET })));
+      expect(yield* Effect.flip(advance(act(runVolumeBackup(first))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "prefix",
+      });
+      expect(fake.count("volumeBackups.runManually")).toBe(0);
+    }),
+  );
+
+  test.provider("writes nothing once a lost change's row moved to a third folder", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("volumeBackups.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      fake.volumeBackups.get("vb1")!.prefix = "elsewhere";
+      const writes = fake.writes().length;
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "prefix",
+      });
+      expect(fake.writes()).toHaveLength(writes);
+      const destroyed = yield* destroyFailure(stack);
+      expect(destroyed).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "prefix",
+      });
+      expect(fake.volumeBackups.has("vb1")).toBe(true);
+    }),
+  );
+
+  test.provider("writes nothing to a row the dashboard moved to the declared prefix", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.volumeBackups.get("vb1")!.prefix = PREFIX;
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "prefix",
+      });
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+    }),
+  );
+
+  /**
+   * Make vb1 after a first create whose answer was lost, and return the
+   * thunk that lands that create late, as vb2.
+   */
+  const delayedCreate = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      let late: (() => unknown) | undefined;
+      once("volumeBackups.create", (_body, _url, real) => {
+        late = real;
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      const first = yield* stack.deploy(declare());
+      expect(first.volumeBackupId).toBe("vb1");
+      return { first, land: () => late!() };
+    });
+
+  for (const [title, finish] of [
+    ["on the next deploy", "deploy"],
+    ["on destroy", "destroy"],
+  ] as const) {
+    test.provider(
+      `deletes a late create in the folder it was sent to after a prefix change, ${title}`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const { first, land } = yield* delayedCreate(stack);
+          yield* stack.deploy(declare({ prefix: PREFIX }));
+          yield* stack.deploy(declare({ prefix: "staging" }));
+          expect((yield* recorded(stack))!.attr).toMatchObject({
+            prefix: "staging",
+            createPrefix: first.prefix,
+          });
+          land();
+          expect(fake.volumeBackups.get("vb2")).toMatchObject({
+            name: `alchemy-create-attempt/v1/${first.attempt}`,
+            prefix: first.prefix,
+            enabled: false,
+          });
+          if (finish === "deploy") {
+            yield* stack.deploy(declare({ prefix: "staging" }));
+            expect([...fake.volumeBackups.keys()]).toEqual(["vb1"]);
+            expect(fake.volumeBackups.get("vb1")).toMatchObject({ prefix: "staging" });
+            expect([...fake.jobs]).toEqual(["vb1"]);
+          } else {
+            yield* stack.destroy();
+            expect(fake.volumeBackups.size).toBe(0);
+          }
+        }),
+    );
+  }
+
+  test.provider("leaves a token row in a folder the create was not sent to", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { land } = yield* delayedCreate(stack);
+      yield* stack.deploy(declare({ prefix: PREFIX }));
+      land();
+      fake.volumeBackups.get("vb2")!.prefix = PREFIX;
+      yield* Effect.ignore(stack.deploy(declare({ prefix: PREFIX })));
+      yield* stack.destroy();
+      expect([...fake.volumeBackups.keys()]).toEqual(["vb2"]);
+    }),
+  );
+
+  /** Change `Uploads` to `PREFIX` with an update whose answer is lost before Dokploy sees it, and return the thunk that lands it. */
+  const delayedChange = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      const first = yield* stack.deploy(declare());
+      let late: (() => unknown) | undefined;
+      once("volumeBackups.update", (_body, _url, real) => {
+        late = real;
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
+      expect(fake.volumeBackups.get("vb1")!.prefix).toBe(first.prefix);
+      return { first, land: () => late!() };
+    });
+
+  for (const [title, next] of [
+    ["the prop is removed", undefined],
+    ["a third prefix is declared", "staging"],
+  ] as const) {
+    test.provider(`claims its own change that lands after ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const { first, land } = yield* delayedChange(stack);
+        const settled = yield* stack.deploy(declare({ prefix: next }));
+        const expected = next ?? first.prefix;
+        expect(settled.prefix).toBe(expected);
+        expect((yield* recorded(stack))!.attr.unconfirmedPrefixes).toEqual([PREFIX]);
+        land();
+        expect(fake.volumeBackups.get("vb1")!.prefix).toBe(PREFIX);
+        const again = yield* stack.deploy(declare({ prefix: next }));
+        expect(again).toMatchObject({ volumeBackupId: "vb1", prefix: expected });
+        expect(fake.volumeBackups.get("vb1")!.prefix).toBe(expected);
+        expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
+        // Once seen landing, the change's prefix is no longer this volume backup's.
+        fake.volumeBackups.get("vb1")!.prefix = PREFIX;
+        expect(yield* Effect.flip(stack.deploy(declare({ prefix: next })))).toMatchObject({
+          _tag: "Dokploy.VolumeBackupOwnershipChanged",
+          reason: "prefix",
+        });
+      }),
+    );
+  }
+
+  test.provider("runs nothing on a row its own late change moved", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { land } = yield* delayedChange(stack);
+      const settled = yield* stack.deploy(declare({ schedule: QUIET }));
+      land();
+      expect(yield* Effect.flip(advance(act(runVolumeBackup(settled))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "prefix",
+      });
+      expect(fake.count("volumeBackups.runManually")).toBe(0);
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+    }),
+  );
+
+  test.provider("refuses a third prefix while a lost change may still land", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* delayedChange(stack);
+      yield* stack.deploy(declare());
+      fake.volumeBackups.get("vb1")!.prefix = "elsewhere";
+      const writes = fake.writes().length;
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "prefix",
+      });
+      expect(fake.writes()).toHaveLength(writes);
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "prefix",
+      });
+      expect(fake.volumeBackups.has("vb1")).toBe(true);
+    }),
+  );
+
+  for (const version of ["v0.31.4", "v0.31.12"]) {
+    test.provider(
+      `shares the folder with the generation it replaces for another volume on ${version}`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          fake.volumeBackupState.version = version;
+          yield* stack.deploy(declare({ prefix: PREFIX }));
+          const moved = yield* stack.deploy(declare({ prefix: PREFIX, volume: "long" }));
+          expect(moved).toMatchObject({ volumeBackupId: "vb2", prefix: PREFIX });
+          expect([...fake.volumeBackups.keys()]).toEqual(["vb2"]);
+        }),
+    );
+  }
+
+  test.provider("refuses replacement when archive names differ only in case", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.containers.clear();
+      fake.addCompose("cmp1", {
+        composeFile: FILE.replace("  data: {}", `  data:\n    name: ${APP}_LONG`),
+      });
+      yield* stack.deploy(declare({ prefix: PREFIX }));
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX, volume: "long" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupFolderAtRisk",
+        volumeBackupIds: ["vb1"],
+      });
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+    }),
+  );
+
+  for (const [title, change] of [
+    ["whose volume became the new one", { volumeName: `${APP}_long` }],
+    ["whose marker changed", { name: "someone-else" }],
+    ["moved to a folder inside the new one", { prefix: `${PREFIX}/sub` }],
+    ["moved to another destination on the same bucket", { destinationId: "dest2" }],
+    ["set to stop the service", { turnOff: true }],
+  ] as const) {
+    test.provider(`refuses to share the folder with an older generation ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addDestination("dest2");
+        yield* stack.deploy(declare({ prefix: PREFIX }));
+        Object.assign(fake.volumeBackups.get("vb1")!, change);
+        const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX, volume: "long" })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupFolderAtRisk",
+          volumeBackupIds: ["vb1"],
+        });
+        expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        expect(fake.volumeBackups.has("vb1")).toBe(true);
+      }),
+    );
+  }
+
+  test.provider(
+    "refuses to share the folder with another stack's row of the same service",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addVolumeBackup("theirs", "cmp1", {
+          prefix: PREFIX,
+          volumeName: `${APP}_data`,
+          name: managedBy("theirs"),
+        });
+        const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX, volume: "long" })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupFolderAtRisk",
+          volumeBackupIds: ["theirs"],
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+
+  test.provider("moves a create whose answer was lost to a prefix declared since", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.create", createdThenUnseen);
+      yield* Effect.flip(stack.deploy(declare()));
+      readable();
+      expect((yield* recorded(stack))!.attr.prefix).toMatch(/^[a-z0-9-]+$/);
+      const backup = yield* stack.deploy(declare({ prefix: PREFIX }));
+      expect(backup).toMatchObject({ volumeBackupId: "vb1", prefix: PREFIX });
+      expect(fake.bodies("volumeBackups.create")).toHaveLength(1);
+      expect([...fake.volumeBackups.keys()]).toEqual(["vb1"]);
     }),
   );
 });

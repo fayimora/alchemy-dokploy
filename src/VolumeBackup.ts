@@ -16,7 +16,15 @@ import { RequestFailed } from "./api/errors.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
 import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
-import { storageOf, type Storage } from "./internal/BackupFolder.ts";
+import { prefixProblem, storageOf, type Storage } from "./internal/BackupFolder.ts";
+import type { InventoryRow } from "./internal/BackupInventory.ts";
+import {
+  claimedPrefixes,
+  createPrefixOf,
+  stillUnconfirmed,
+  withPrefixes,
+  type PrefixRecord,
+} from "./internal/BackupPrefixes.ts";
 import {
   isOwnContainer,
   ONEOFF_LABEL,
@@ -80,6 +88,16 @@ export interface VolumeBackupProps {
   schedule: string;
   /** Default `true`. */
   enabled?: boolean;
+  /**
+   * The folder prefix, such as `production/my-app`: lowercase segments
+   * joined by single slashes, at most 200 characters. Dokploy puts it before
+   * the `<Compose appName>_<service>` folder from v0.31.8 on, and after it
+   * on earlier releases. Left out, the volume backup keeps the prefix state
+   * records, and a new one gets a generated one. A change is written in
+   * place: later tars go to the new folder, and earlier ones stay where
+   * they are.
+   */
+  prefix?: string;
 }
 
 export interface VolumeBackupAttributes {
@@ -96,8 +114,9 @@ export interface VolumeBackupAttributes {
   volumeName: string;
   destinationId: string;
   /**
-   * Generated once per generation. Dokploy puts this prefix before the
-   * Compose service folder from v0.31.8 on, and after it on earlier releases.
+   * The declared `prefix`, or the one generated once per generation while
+   * none was declared. Dokploy puts it before the Compose service folder
+   * from v0.31.8 on, and after it on earlier releases.
    */
   prefix: string;
   schedule: string;
@@ -143,9 +162,17 @@ interface VolumeBackupAttempt {
   readonly nodeId?: string;
   readonly volumeBackupId?: undefined;
   readonly markerValue?: undefined;
+  readonly unconfirmedPrefixes?: undefined;
+  readonly createPrefix?: undefined;
 }
 
-type Recorded = VolumeBackupAttributes | VolumeBackupAttempt;
+/**
+ * The attributes state holds, with the prefixes of writes whose answers
+ * were lost and the prefix the create was sent with ({@link PrefixRecord}).
+ */
+type Settled = VolumeBackupAttributes & Omit<PrefixRecord, "prefix" | "attempt">;
+
+type Recorded = Settled | VolumeBackupAttempt;
 
 export type VolumeBackup = Resource<
   "Dokploy.VolumeBackup",
@@ -165,9 +192,11 @@ export type VolumeBackup = Resource<
  * must answer from there.
  *
  * Ownership is the row's `name`, which holds the marker. Each generation
- * writes to its own folder. A change of Compose, service or volume
- * replaces the volume backup, the new one made first. Existing volume
- * backups cannot be adopted.
+ * writes to its own folder, unless a declared `prefix` puts two
+ * generations of one service in the same one. A change of `prefix` is
+ * written in place, and moves no file. A change of Compose, service or
+ * volume replaces the volume backup, the new one made first. Existing
+ * volume backups cannot be adopted.
  *
  * @example
  * ```typescript
@@ -460,7 +489,7 @@ export class VolumeBackupFolderAtRisk extends Data.TaggedError("Dokploy.VolumeBa
       .filter(([, ids]) => ids.length > 0)
       .map(([what, ids]) => `${what} ${ids.join(", ")}`)
       .join(" and ");
-    return `Dokploy ${parts} write to the same storage in a folder that overlaps this volume backup's, so nothing was written. Point this volume backup at a destination whose bucket, or folder in its bucket field, does not overlap theirs, or move them to one in the dashboard.`;
+    return `Dokploy ${parts} write to the same storage in a folder that overlaps this volume backup's, so nothing was written. Point this volume backup at a destination whose bucket, or folder in its bucket field, does not overlap theirs, declare a prefix whose folder does not overlap theirs, or move them to one in the dashboard.`;
   }
 }
 
@@ -569,16 +598,21 @@ export class VolumeBackupDeleteUnconfirmed extends Data.TaggedError(
 }
 
 /**
- * The volume backup would be created where state cannot record its create
- * token first, as in drift repair, so a create whose answer is lost could
- * not be found again. Nothing was written.
+ * The volume backup would be created, or with `change: "prefix"` written
+ * to another folder, where state cannot record the create token or the new
+ * prefix first, as in drift repair, so a write whose answer is lost could
+ * leave a row state does not claim. Nothing was written.
  */
 export class VolumeBackupRepairNeedsDeploy extends Data.TaggedError(
   "Dokploy.VolumeBackupRepairNeedsDeploy",
 )<{
   readonly fqn: string;
+  readonly change?: "prefix";
 }> {
   override get message() {
+    if (this.change === "prefix") {
+      return `The Dokploy volume backup of ${this.fqn} would get a new prefix where state cannot record it first, as in drift repair, so nothing was written. Run a deploy, which changes it.`;
+    }
     return `The Dokploy volume backup of ${this.fqn} would be created again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which makes it again.`;
   }
 }
@@ -613,6 +647,8 @@ interface DesiredVolumeBackup {
   readonly destinationId: string;
   readonly schedule: string;
   readonly enabled: boolean;
+  /** The declared prefix; `undefined` keeps the recorded or a generated one. */
+  readonly prefix: string | undefined;
 }
 
 /** What a volume backup reads: a Compose, one of its services and one of its volumes. */
@@ -630,6 +666,7 @@ const PROPS = new Set([
   "destinationId",
   "schedule",
   "enabled",
+  "prefix",
 ]);
 
 // Dokploy's patterns for `serviceName` and `volumeName`.
@@ -704,11 +741,14 @@ export const checkProps = Effect.fn(function* (props: VolumeBackupProps) {
   if (props.enabled !== undefined && typeof props.enabled !== "boolean") {
     return yield* invalid("enabled", "must be a boolean.");
   }
+  const problem = props.prefix === undefined ? undefined : prefixProblem(props.prefix);
+  if (problem !== undefined) return yield* invalid("prefix", problem);
   return {
     ...target,
     destinationId: props.destinationId,
     schedule: props.schedule,
     enabled: props.enabled ?? true,
+    prefix: props.prefix,
   } satisfies DesiredVolumeBackup;
 });
 
@@ -750,6 +790,7 @@ const unapplied = (
   if (row.name !== write.name) fields.push("name");
   if (row.cronExpression !== write.cronExpression) fields.push("schedule");
   if (row.enabled !== write.enabled) fields.push("enabled");
+  if (row.prefix !== write.prefix) fields.push("prefix");
   if (row.destinationId !== write.destinationId) fields.push("destinationId");
   if (row.serviceType !== "compose") fields.push("serviceType");
   if (row.turnOff) fields.push("turnOff");
@@ -767,8 +808,16 @@ const SERVICE_IDS = [
   "libsqlId",
 ] as const;
 
-/** Why the row is not the one state recorded: another target, or another folder. */
-const targetChange = (row: VolumeBackupApi.VolumeBackupRow, recorded: Recorded) => {
+/**
+ * Why the row is not the one state recorded: another target, or a prefix
+ * outside `prefixes`, by default the recorded prefix and those of writes
+ * whose answers were lost.
+ */
+const targetChange = (
+  row: VolumeBackupApi.VolumeBackupRow,
+  recorded: Recorded,
+  prefixes: ReadonlyArray<string> = claimedPrefixes(recorded),
+) => {
   if (
     row.composeId !== recorded.composeId ||
     SERVICE_IDS.some((field) => row[field] !== null) ||
@@ -777,7 +826,7 @@ const targetChange = (row: VolumeBackupApi.VolumeBackupRow, recorded: Recorded) 
   ) {
     return "target" as const;
   }
-  return row.prefix === recorded.prefix ? undefined : ("prefix" as const);
+  return prefixes.includes(row.prefix) ? undefined : ("prefix" as const);
 };
 
 const currentOwner = Effect.fn(function* (logicalId: string) {
@@ -1177,6 +1226,85 @@ const retainedGeneration = Effect.fn(function* (fqn: string) {
   return undefined;
 });
 
+/**
+ * The attributes state records for older generations of this resource
+ * that a replacement has not finished deleting, once their rows were made.
+ */
+const olderGenerations = Effect.fn(function* (fqn: string) {
+  const row = yield* stateRow(fqn, TYPE);
+  const found: Array<Settled> = [];
+  let old = row?.status === "replacing" || row?.status === "replaced" ? row.old : undefined;
+  while (old !== undefined) {
+    const attr = old.attr as Recorded | undefined;
+    if (attr?.volumeBackupId !== undefined) found.push(attr);
+    old = old.status === "replacing" || old.status === "replaced" ? old.old : undefined;
+  }
+  return found;
+});
+
+/** What a generation writes: the folder's parts, the volume and the destination. */
+interface Placement {
+  readonly composeId: string;
+  readonly service: string;
+  readonly volumeName: string;
+  readonly destinationId: string;
+  readonly prefix: string;
+  readonly target: TargetStamp;
+}
+
+/** Whether tars named `<a>-<time>.tar` and `<b>-<time>.tar` can never share a name or a pattern. */
+const tarsApart = (a: string, b: string) => {
+  const left = `${a.toLowerCase()}-`;
+  const right = `${b.toLowerCase()}-`;
+  return !left.startsWith(right) && !right.startsWith(left);
+};
+
+/**
+ * The exemption {@link checkFolder} takes for a generation placed at
+ * `next`: an inventory row in exactly its folder counts as safe only when
+ * it is an older generation of this resource, in `older`, that was
+ * replaced for another volume alone. Its state and a fresh read of its
+ * row must show the same instance, Compose, service, destination and
+ * prefix as `next`, its own marker in `name`, a volume whose tars never
+ * share a name with this one's, no retention and no `turnOff`. Two such
+ * generations add tars to one folder and delete none. Anything else, a
+ * row changed in the dashboard included, still counts.
+ */
+const replacedGeneration =
+  (older: ReadonlyArray<Settled>, next: Placement) => (row: InventoryRow) =>
+    Effect.gen(function* () {
+      if (row.kind !== "volume-backup") return false;
+      const recorded = older.find((attr) => attr.volumeBackupId === row.id);
+      if (
+        recorded?.markerValue === undefined ||
+        recorded.target.origin !== next.target.origin ||
+        recorded.target.organizationId !== next.target.organizationId ||
+        recorded.target.instanceId !== next.target.instanceId ||
+        recorded.composeId !== next.composeId ||
+        recorded.service !== next.service ||
+        recorded.destinationId !== next.destinationId ||
+        recorded.prefix !== next.prefix ||
+        row.volumeName !== recorded.volumeName ||
+        !tarsApart(recorded.volumeName, next.volumeName)
+      ) {
+        return false;
+      }
+      const live = yield* findVolumeBackup(row.id);
+      return (
+        live !== undefined &&
+        live.name === recorded.markerValue &&
+        live.composeId === recorded.composeId &&
+        SERVICE_IDS.every((field) => live[field] === null) &&
+        live.serviceName === recorded.service &&
+        live.serviceType === "compose" &&
+        live.volumeName === recorded.volumeName &&
+        live.destinationId === recorded.destinationId &&
+        live.prefix === recorded.prefix &&
+        live.keepLatestCount === null &&
+        !live.turnOff
+      );
+    });
+
 /** The attributes of a listed row, as `list` reports it. */
 const listedAttributes = (
   row: VolumeBackupApi.ListedVolumeBackup,
@@ -1222,12 +1350,21 @@ const volumeBackupExists = (output: VolumeBackupAttributes) =>
  * row already holds every field: Dokploy saves the row before it
  * schedules the job, so a matching row does not show that an interrupted
  * write scheduled it.
+ *
+ * A declared prefix the row does not hold is written in place, to the
+ * folder checked right before. Any write whose answer is lost can land
+ * later, after writes that succeeded, so state first records the prefix
+ * it sends among the unconfirmed ones, through `checkpoint`, and keeps it
+ * there unless the write is confirmed.
  */
 const converge = Effect.fn(function* (input: {
-  readonly current: VolumeBackupAttributes;
+  readonly fqn: string;
+  readonly current: Settled;
   readonly desired: DesiredVolumeBackup;
   readonly admitted: Admitted;
   readonly owner: Owner;
+  readonly older: ReadonlyArray<Settled>;
+  readonly checkpoint: (attr: Recorded) => ReturnType<typeof checkpointAttributes>;
 }) {
   const { current, desired, admitted } = input;
   const { volumeBackupId } = current;
@@ -1248,17 +1385,36 @@ const converge = Effect.fn(function* (input: {
   if (changed !== undefined) {
     return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
   }
-  const write = writeOf(desired, current.volumeName, current.prefix, expected);
+  const prefix = desired.prefix ?? current.prefix;
+  const write = writeOf(desired, current.volumeName, prefix, expected);
   // Read again right before the write that enables the job: a backup made
-  // since the last read could share the folder.
+  // since the last read could share the folder. The folder is the one the
+  // write gives the row.
   yield* checkFolder(
     admitted.storage,
     `${admitted.composeAppName}_${current.service}`,
-    current.prefix,
+    prefix,
     volumeBackupId,
     VolumeBackupFolderAtRisk,
+    replacedGeneration(input.older, {
+      composeId: current.composeId,
+      service: current.service,
+      volumeName: current.volumeName,
+      destinationId: desired.destinationId,
+      prefix,
+      target: current.target,
+    }),
   );
   yield* target.assertWritable;
+  // The prefix this write sends goes into state first, beside the one the
+  // row was read with.
+  const lost = stillUnconfirmed(current, live.prefix);
+  const origin = createPrefixOf(current);
+  const witness = withPrefixes(current, live.prefix, [...lost, prefix], origin);
+  // Drift repair records nothing; it writes only the folder the row has.
+  if (!(yield* input.checkpoint(witness)) && prefix !== live.prefix) {
+    return yield* new VolumeBackupRepairNeedsDeploy({ fqn: input.fqn, change: "prefix" });
+  }
   // A write that leaves the job enabled runs it on the Compose's server
   // from then on, so the server's node, then the Compose, are read again
   // right before.
@@ -1267,29 +1423,35 @@ const converge = Effect.fn(function* (input: {
   // Dokploy keeps its jobs in its own process, so this verifies the
   // configuration, not a registered job.
   const written = yield* readLive;
-  const moved = targetChange(written, current);
+  const moved = targetChange(written, witness);
   if (moved !== undefined) {
     return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: moved });
   }
   const fields = unapplied(written, write);
   if (fields.length > 0) return yield* new VolumeBackupWriteNotApplied({ volumeBackupId, fields });
-  return {
-    volumeBackupId,
-    appName: live.appName,
-    composeId: current.composeId,
-    composeAppName: admitted.composeAppName,
-    service: current.service,
-    volume: current.volume,
-    volumeName: current.volumeName,
-    destinationId: desired.destinationId,
-    prefix: current.prefix,
-    schedule: desired.schedule,
-    enabled: desired.enabled,
-    target: current.target,
-    ...placed(admitted.server),
-    markerValue: expected,
-    ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
-  } satisfies VolumeBackupAttributes;
+  // This write is confirmed; earlier lost ones may still land.
+  return withPrefixes<Settled>(
+    {
+      volumeBackupId,
+      appName: live.appName,
+      composeId: current.composeId,
+      composeAppName: admitted.composeAppName,
+      service: current.service,
+      volume: current.volume,
+      volumeName: current.volumeName,
+      destinationId: desired.destinationId,
+      prefix,
+      schedule: desired.schedule,
+      enabled: desired.enabled,
+      target: current.target,
+      ...placed(admitted.server),
+      markerValue: expected,
+      ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
+    } satisfies VolumeBackupAttributes,
+    prefix,
+    lost,
+    origin,
+  );
 });
 
 /**
@@ -1340,7 +1502,8 @@ const strays = Effect.fn(function* (recorded: Recorded, own: string) {
       row.volumeBackupId !== own &&
       row.name === name &&
       row.enabled !== true &&
-      targetChange(row, recorded) === undefined,
+      // A create is sent with one prefix, which later writes do not change.
+      targetChange(row, recorded, [createPrefixOf(recorded)]) === undefined,
   );
 });
 
@@ -1406,8 +1569,18 @@ const checkDriftRead = Effect.fn(function* (
 const drifted = Effect.fn(function* (output: VolumeBackupAttributes, desired: DesiredVolumeBackup) {
   const live = yield* findVolumeBackup(output.volumeBackupId);
   if (live === undefined || output.markerValue === undefined) return true;
-  const write = writeOf(desired, output.volumeName, output.prefix, output.markerValue);
-  return targetChange(live, output) !== undefined || unapplied(live, write).length > 0;
+  const write = writeOf(
+    desired,
+    output.volumeName,
+    desired.prefix ?? output.prefix,
+    output.markerValue,
+  );
+  return (
+    targetChange(live, output) !== undefined ||
+    // A row a lost write moved is written again, and its prefix confirmed.
+    live.prefix !== output.prefix ||
+    unapplied(live, write).length > 0
+  );
 });
 
 /** A manual run that uploaded a tar, and the run row that shows it. */
@@ -1450,7 +1623,8 @@ const CLOCK_SKEW = Duration.minutes(2);
 /**
  * Fail unless the live row is the one `volumeBackup` describes: its marker,
  * target, folder and destination, never stopping the service and keeping
- * every file, and, when `enabled` is given, enabled as it was then.
+ * every file, and, when `enabled` is given, enabled as it was then. The
+ * folder is the attributes' prefix alone, never a pending one.
  */
 const checkRunRow = Effect.fn(function* (
   live: VolumeBackupApi.VolumeBackupRow,
@@ -1461,7 +1635,7 @@ const checkRunRow = Effect.fn(function* (
   if (markerValue === undefined || live.name !== markerValue) {
     return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: "marker" });
   }
-  const changed = targetChange(live, volumeBackup);
+  const changed = targetChange(live, volumeBackup, [volumeBackup.prefix]);
   if (changed !== undefined) {
     return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
   }
@@ -1475,6 +1649,7 @@ const checkRunRow = Effect.fn(function* (
         destinationId: volumeBackup.destinationId,
         schedule: live.cronExpression,
         enabled: enabled ?? live.enabled ?? false,
+        prefix: live.prefix,
       },
       live.volumeName,
       live.prefix,
@@ -1662,6 +1837,7 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
     destinationId: volumeBackup.destinationId,
     schedule: first.cronExpression,
     enabled: true,
+    prefix: volumeBackup.prefix,
   };
   const admitted = yield* admit(desired, stamp, volumeBackup);
   yield* checkFolder(
@@ -1802,6 +1978,10 @@ export const VolumeBackupProvider = () =>
         recorded.prefix,
         recorded.volumeBackupId,
         VolumeBackupFolderAtRisk,
+        replacedGeneration(yield* olderGenerations(fqn), {
+          ...recorded,
+          destinationId: desired.destinationId,
+        }),
       );
       return undefined;
     }),
@@ -1939,10 +2119,16 @@ export const VolumeBackupProvider = () =>
           );
         }
       }
-      // The folder is fixed per generation: a retry reuses the one its token
-      // was sent with.
+      // A retry reuses the folder its token was sent with, and the write
+      // after the create moves the row to a prefix declared since. Without
+      // a declared one, the generated folder is fixed per generation.
       const prefix =
-        current?.prefix ?? recorded?.prefix ?? (yield* createPhysicalName({ id, instanceId }));
+        current?.prefix ??
+        recorded?.prefix ??
+        desired.prefix ??
+        (yield* createPhysicalName({ id, instanceId }));
+      const older = yield* olderGenerations(fqn);
+      const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       if (current === undefined) {
         yield* checkFolder(
           admitted.storage,
@@ -1950,6 +2136,14 @@ export const VolumeBackupProvider = () =>
           prefix,
           undefined,
           VolumeBackupFolderAtRisk,
+          replacedGeneration(older, {
+            composeId: desired.composeId,
+            service: desired.service,
+            volumeName: admitted.volumeName,
+            destinationId: desired.destinationId,
+            prefix,
+            target: stamp,
+          }),
         );
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
@@ -1964,7 +2158,6 @@ export const VolumeBackupProvider = () =>
           prefix,
           ...placed(admitted.server),
         };
-        const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) return yield* new VolumeBackupRepairNeedsDeploy({ fqn });
         yield* recheckServer(desired.composeId, admitted, undefined);
@@ -2006,7 +2199,7 @@ export const VolumeBackupProvider = () =>
       // Before the folder check, which such a row, in the same folder,
       // would fail.
       yield* removeStrays(current, current.volumeBackupId);
-      return yield* converge({ current, desired, admitted, owner });
+      return yield* converge({ fqn, current, desired, admitted, owner, older, checkpoint });
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }) {

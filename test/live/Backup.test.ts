@@ -299,11 +299,16 @@ test.provider(
           });
           return { minio, ma, mo };
         });
-      /** The backups, the MariaDB one with `heldRevision` in place of the database's revision when set. */
+      /**
+       * The backups, the MariaDB one with `heldRevision` in place of the
+       * database's revision when set, and the Mongo one with `moPrefix`
+       * when set.
+       */
       const withBackups = (
         destination: string,
         mariadbPassword: Redacted.Redacted<string>,
         heldRevision?: string,
+        moPrefix?: string,
       ) =>
         Effect.gen(function* () {
           const { ma, mo } = yield* services(mariadbPassword);
@@ -321,6 +326,7 @@ test.provider(
             schedule: "0 3 * * *",
             // Off, so its manual run's row can be tied to the run.
             enabled: false,
+            ...(moPrefix === undefined ? {} : { prefix: moPrefix }),
           });
           return { maBackup, moBackup, mo };
         });
@@ -374,6 +380,26 @@ test.provider(
         );
         expect(archive.includes("alchemy_test")).toBe(true);
         expect(archive.includes("alchemy_notes")).toBe(true);
+
+        // A declared prefix with two segments is written to the same
+        // backup. The next dump goes to the new folder, and the first one
+        // stays where it is.
+        const moPrefix = `${TEST_PREFIX}prefix/mongo`;
+        const prefixed = yield* stack.deploy(
+          withBackups(destinationId, first, undefined, moPrefix),
+        );
+        expect(prefixed.moBackup).toMatchObject({ backupId: moBackup.backupId, prefix: moPrefix });
+        expect(yield* BackupApi.one(moBackup.backupId)).toMatchObject({
+          prefix: moPrefix,
+          keepLatestCount: null,
+        });
+        yield* runBackup(prefixed.moBackup);
+        const { folder: prefixedFolder } = backupPath(mo.appName, moPrefix);
+        expect(yield* listObjects(keys, BUCKET, prefixedFolder)).toHaveLength(1);
+        expect((yield* listObjects(keys, BUCKET, moFolder)).map((object) => object.key)).toEqual(
+          moObjects.map((object) => object.key),
+        );
+        expect(yield* listBackupFiles(prefixed.moBackup)).toHaveLength(1);
 
         // The scheduled MariaDB job runs with the password it was scheduled
         // with. Rotated while the backup holds the old revision, the job is

@@ -12,6 +12,7 @@ yield* Dokploy.VolumeBackup("Uploads", {
   destinationId: Dokploy.Destination.lookup({ destinationId: "Abc123" }).destinationId,
   schedule: "0 3 * * *",
   enabled: true, // default true
+  prefix: "production/my-app", // optional; generated when left out
 });
 ```
 
@@ -23,7 +24,8 @@ yield* Dokploy.VolumeBackup("Uploads", {
 - The provider sends nothing with `deploymentId`. The prop makes the volume backup apply after the Compose's rollout in the same deploy, so the checks on this page read the containers that the rollout started.
 - Pass `undefined` as `deploymentId` for a Compose that another stack deploys.
 - The provider reads `schedule` as for [`Dokploy.Backup`](backup.md#props).
-- There is no prefix, retention count, or `turnOff`. The provider chooses the folder, keeps every file, and never stops the service.
+- `prefix` is optional and follows the rules of [`Dokploy.Backup`](backup.md#props): lowercase segments joined by single slashes, at most 200 characters. Anything else fails with `VolumeBackupInvalidProps` (field `prefix`) before any request. When you leave it out, a new volume backup gets a generated prefix, and an existing one keeps the prefix state records. See [Folder](#folder).
+- There is no retention count or `turnOff`. The provider keeps every file and never stops the service.
 - Another prop fails with `VolumeBackupInvalidProps`, which names the field.
 - A `volumeBackupId` prop fails with `VolumeBackupUnsupported` (reason `adoption`).
 
@@ -43,7 +45,7 @@ These rows fail with `VolumeBackupOwnershipChanged`, and the provider does not c
 
 - A row whose `name` is no longer this resource's marker.
 - A row that reads another Compose, service, or volume than state records.
-- A row that writes to another folder than state records.
+- A row whose prefix matches neither the confirmed prefix nor an [unconfirmed write](backup.md#changing-the-prefix).
 
 ## A live volume
 
@@ -141,7 +143,10 @@ Each deploy that runs the mount check also reads the volume's key again in the f
 
 Through v0.31.7, Dokploy writes `<volume>-<time>.tar` under `<Compose appName>_<service>/<prefix>/`. Starting with v0.31.8, it writes under `<prefix>/<Compose appName>_<service>/`. Encrypted destinations add `.bin` to the file name. Old archives stay in their original folder.
 
-- The provider generates the prefix once per volume backup.
+With `prefix: "production/my-app"`, service `web`, and a Compose whose `appName` is `app-x1y2z3`, v0.31.7 writes to `app-x1y2z3_web/production/my-app/`, and v0.31.8 writes to `production/my-app/app-x1y2z3_web/`.
+
+- Without a declared prefix, the provider generates one once per volume backup.
+- A declared prefix is checked for overlaps like any other folder, against database backups too. On v0.31.8 and later, a prefix such as `production/app-x1y2z3_web` puts this folder inside the folder of a backup of service `web` with prefix `production`, and the deploy fails.
 - The folder sits under the path that the destination's bucket field holds after the bucket's name.
 - The overlap check works as for [`Dokploy.Backup`](backup.md#overlap-check), with the failures `VolumeBackupFolderAtRisk` and `BackupInventoryIncomplete`.
 - The overlap check runs on every deploy, even one with nothing to change. It runs before the create, and again right before the write that enables the job.
@@ -151,8 +156,19 @@ On `VolumeBackupFolderAtRisk`, use one of these fixes:
 
 - Give this volume backup a destination whose bucket, or folder in the bucket field, does not overlap the other backups' folders.
 - Move the other backups to such a destination.
+- Declare a `prefix` whose folder does not overlap theirs.
 
-The prefix belongs to the provider, so you cannot change it. Another destination row on the same bucket and folder overlaps in the same way.
+Another destination row on the same bucket and folder overlaps in the same way.
+
+### Changing the prefix
+
+A change of `prefix` writes the same volume backup in place, as for [`Dokploy.Backup`](backup.md#changing-the-prefix):
+
+- The provider checks the new folder for overlaps first. An overlap fails with `VolumeBackupFolderAtRisk` and writes nothing.
+- If the provider loses the reply, it keeps the unconfirmed prefix in state. Deploy and destroy still recognize the row if Dokploy applies the update late. Deploy restores the declared prefix. Destroy deletes the row. Any prefix outside the confirmed and unconfirmed set fails with `VolumeBackupOwnershipChanged`.
+- Later tars go to the new folder. Earlier tars stay where they are; nothing is moved or deleted.
+- `runVolumeBackup` requires an exact match with the prefix in the attributes you pass.
+- Removing `prefix` from the props keeps the prefix that state records.
 
 ## Writes
 
@@ -178,7 +194,7 @@ Recovery works as for [`Dokploy.Backup`](backup.md#writes), on the declared Comp
 
 State keeps the token after the marker replaces it. A lost create can still land after its retry made its own row.
 
-- The next deploy, even one with nothing to change, disables and deletes such a row. So does destroy. The row must be disabled, hold the token, and be on the Compose, service, volume, and folder that state records.
+- The next deploy, even one with nothing to change, disables and deletes such a row. So does destroy. The row must be disabled, hold the token, and be on the Compose, service, and volume that state records, in the folder the create was sent to. State keeps that folder after a prefix change.
 - The provider leaves a row that holds the token but is enabled, or that reads another target or folder.
 
 ## Drift repair
@@ -245,7 +261,16 @@ These rules also apply:
 
 ## Target changes
 
-A volume backup never moves. A change of `composeId`, `service`, or `volume` replaces it. The provider makes the new volume backup, in its own folder, before it deletes the old one.
+A volume backup never moves. A change of `composeId`, `service`, or `volume` replaces it. The provider makes the new volume backup before it disables and deletes the old one. The new one takes the declared prefix, or a newly generated one.
+
+With a declared prefix, a change of `volume` alone keeps the folder, so for a moment both generations write there. Dokploy names each tar by its volume and neither row deletes a file, so the overlap check does not count the old generation, but only when all of these hold:
+
+- State records it as an older generation of this resource, on the same instance.
+- A fresh read of its row shows its own marker, the same Compose, service, destination, and prefix, and the volume state records for it.
+- The folders match exactly and the archive names cannot overlap. The check ignores case and refuses pairs such as `data` and `data-old`, since both match `data-*.tar`.
+- It has no retention count and no `turnOff`.
+
+Otherwise it counts, and the replacement fails with `VolumeBackupFolderAtRisk` before anything is created.
 
 Under `RemovalPolicy.retain()`, the plan refuses the replacement with `VolumeBackupUnsupported` (reason `retained`), as for [`Dokploy.Backup`](backup.md#database-changes).
 

@@ -45,6 +45,47 @@ export const normalizePrefix = (prefix: string): string => {
 
 const segments = (path: string) => path.slice(0, -1).split("/");
 
+/** The longest prefix a `prefix` prop may hold. */
+export const MAX_PREFIX_LENGTH = 200;
+
+/** One segment of a declared prefix: lowercase letters, digits, `.`, `-` and `_`, a letter or digit first. */
+const PREFIX_SEGMENT = /^[a-z0-9][a-z0-9._-]*$/;
+
+/**
+ * Why a declared `prefix` prop is refused, ending in a full stop, or
+ * `undefined` for one that names exactly one folder: lowercase segments
+ * joined by single slashes, such as `production/my-app`, at most
+ * {@link MAX_PREFIX_LENGTH} characters long.
+ *
+ * Dokploy writes a prefix as it is given and trims it only when it builds
+ * the path ({@link normalizePrefix}), and rclone passes it to the store.
+ * So the provider takes one spelling of each folder, and nothing another
+ * spelling or the store could read as another folder: no leading,
+ * trailing or repeated slash, no surrounding space, no `.` or `..`
+ * segment, no backslash, percent sign, colon, glob character or other
+ * character outside the set, and no upper case, which a store on a
+ * case-insensitive file system reads as the same folder.
+ */
+export const prefixProblem = (prefix: unknown): string | undefined => {
+  if (typeof prefix !== "string") return "must be a string.";
+  if (prefix === "") return "must not be empty. Leave it out to keep the folder state records.";
+  if (prefix.length > MAX_PREFIX_LENGTH) {
+    return `must be at most ${MAX_PREFIX_LENGTH} characters long.`;
+  }
+  if (prefix.startsWith("/") || prefix.endsWith("/")) {
+    return "must not start or end with a slash: Dokploy trims them, so two spellings would name one folder.";
+  }
+  const parts = prefix.split("/");
+  if (parts.includes("")) return "must not hold two slashes in a row.";
+  if (parts.some((part) => part === "." || part === "..")) {
+    return "must not hold a . or .. segment, which can name another folder of the bucket.";
+  }
+  if (!parts.every((part) => PREFIX_SEGMENT.test(part))) {
+    return "must be lowercase segments joined by single slashes, such as production/my-app: each segment starts with a letter or a digit and holds only lowercase letters, digits, dots, hyphens and underscores.";
+  }
+  return undefined;
+};
+
 /**
  * The folder a backup writes to. The service name is the
  * database's `appName` for a database backup, `<compose appName>_<service>`
@@ -72,7 +113,9 @@ export const folderOf = (
  * How folder `b` lies against folder `a`: the same folder; `contains`, `b`
  * inside `a` on a segment boundary; `inside`, `a` inside `b`; `unbounded`
  * when either is; `undefined` when they do not overlap, as `x/` and
- * `x-sibling/` do not.
+ * `x-sibling/` do not. Segments that differ only in case count as the
+ * same: a store on a case-insensitive file system writes `App/` and `app/`
+ * to one folder.
  */
 export const overlap = (
   a: Folder,
@@ -83,7 +126,7 @@ export const overlap = (
   const right = segments(b.path);
   const shared = Math.min(left.length, right.length);
   for (let index = 0; index < shared; index++) {
-    if (left[index] !== right[index]) return undefined;
+    if (left[index]!.toLowerCase() !== right[index]!.toLowerCase()) return undefined;
   }
   if (left.length === right.length) return "equal";
   return left.length < right.length ? "contains" : "inside";

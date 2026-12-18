@@ -11,6 +11,7 @@ yield* Dokploy.Backup("Nightly", {
   schedule: "0 3 * * *",
   databaseName: "app", // defaults to the database's; required for Mongo
   enabled: true, // default true
+  prefix: "production/my-app", // optional; generated when left out
 });
 ```
 
@@ -31,7 +32,17 @@ These schedules fail with `BackupInvalidProps`:
 - `databaseRevision` is required for MySQL, MariaDB, and Mongo, whose dumps log in with a password.
 - `databaseRevision` is optional for Postgres, whose dump logs in over `localhost`.
 
-There is no prefix, retention count, or `turnOff`. The provider chooses the folder, keeps every file, and never stops the database.
+`prefix` is optional. It names the folder under which Dokploy writes the dumps. See [Folder](#folder) for where Dokploy puts it.
+
+- A prefix is one or more segments joined by single slashes, such as `production` or `production/my-app`, at most 200 characters in all.
+- Each segment starts with a lowercase letter or a digit and holds only lowercase letters, digits, `.`, `-`, and `_`.
+- Anything else fails with `BackupInvalidProps` (field `prefix`) before any request. That includes an empty string, a leading, trailing, or repeated slash, a `.` or `..` segment, surrounding space, upper case, a backslash, and characters such as `%`, `:`, `*`, or `$`.
+
+The rules leave each folder one spelling. Dokploy stores the prefix as sent and trims slashes and spaces only when it builds the path, so `/production` and `production` name one folder. A store on a case-insensitive file system writes `Production/` and `production/` to one folder too.
+
+When you leave `prefix` out, a new backup gets a generated prefix, and an existing backup keeps the prefix state records.
+
+There is no retention count or `turnOff`. The provider keeps every file and never stops the database.
 
 - Another prop fails with `BackupInvalidProps`, which names the field.
 - A `backupId` prop fails with `BackupUnsupported` (reason `adoption`).
@@ -45,7 +56,7 @@ There is no prefix, retention count, or `turnOff`. The provider chooses the fold
 | `database` | The database's engine and id. |
 | `databaseAppName` | The database's application name. |
 | `destinationId` | The destination's id. |
-| `prefix` | The generated folder prefix. |
+| `prefix` | The folder prefix: the declared one, or the one generated when none was declared. |
 | `schedule` | The backup schedule. |
 | `enabled` | Whether the job runs on its schedule. |
 | `databaseName` | The name of the database to dump. |
@@ -65,7 +76,7 @@ These rows fail with `BackupOwnershipChanged`, and the provider does not change 
 
 - A row whose `customName` is no longer this resource's marker.
 - A row that dumps another database than state records.
-- A row that writes to another folder than state records.
+- A row whose prefix matches neither the confirmed prefix nor an [unconfirmed write](#changing-the-prefix).
 
 ## Remote servers
 
@@ -98,12 +109,18 @@ To keep backing up the database after a transfer or a change to the server's reg
 
 ## Folder
 
-The provider generates the prefix once per backup. The panel version determines the folder:
+The folder holds the prefix and the database's `appName`. The panel version determines their order:
 
 | Dokploy version | Folder |
 | --- | --- |
 | v0.31.4 through v0.31.7 | `<database appName>/<prefix>/` |
 | v0.31.8 through v0.31.12 | `<prefix>/<database appName>/` |
+
+With `prefix: "production/my-app"` and a database whose `appName` is `app-pg-x1y2z3`, v0.31.7 writes to `app-pg-x1y2z3/production/my-app/`, and v0.31.8 writes to `production/my-app/app-pg-x1y2z3/`.
+
+Without a declared prefix, the provider generates one once per backup.
+
+Two backups of different databases can share a declared prefix, because each folder also holds its own database's `appName`. Two backups of the same database cannot.
 
 After you upgrade across v0.31.8, Dokploy writes and lists dumps in the new folder. Neither Dokploy nor the provider moves old dumps. Check the old folder in your bucket if you need one.
 
@@ -130,8 +147,28 @@ The check has these limits:
 - The read cannot see another user's web-server backups.
 - The read cannot see backups in other organizations or on other instances, except the user's own web-server backups.
 - The read cannot see anything outside Dokploy that writes to the bucket.
-- The prefix keeps the backups that this provider makes apart from each other. It does not stop someone from pointing another backup at the same folder later. The next deploy or action refuses that overlap.
+- A generated prefix keeps the backups that this provider makes apart from each other. A declared one is checked like any other. Neither stops someone from pointing another backup at the same folder later. The next deploy or action refuses that overlap.
 - Destroy does not read the other backups. You can still delete a backup whose folder is now shared.
+
+### Changing the prefix
+
+A change of `prefix` writes the same backup in place. It is not replaced.
+
+1. The provider checks the new folder for overlaps, as for a create. An overlap fails with `BackupFolderAtRisk` and writes nothing.
+2. It records the new prefix in state as unconfirmed, beside the one the row holds.
+3. It writes the whole backup with the new prefix, and reads the row back.
+
+New dumps go to the new folder. The provider never moves or deletes earlier dumps. `listBackupFiles` lists only the current folder. To find an earlier dump, look in the old folder in your bucket.
+
+If the provider loses the reply, Dokploy may still apply that update after a later deploy succeeds. The provider keeps the unconfirmed prefix in state so it can recognize the row even then.
+
+- Deploy and destroy accept the confirmed prefix and any unconfirmed ones. Deploy restores the declared prefix. Destroy deletes the row, not the files.
+- When a deploy sees an unconfirmed prefix in place of the confirmed one, it clears one outstanding write for that prefix. A dashboard edit to that same prefix is indistinguishable from the delayed update.
+- Any other prefix fails with `BackupOwnershipChanged` (reason `prefix`). Manual actions require an exact match with the prefix in the attributes you pass. If a delayed update changed the prefix, deploy again before running an action.
+
+Removing `prefix` from the props keeps the prefix that state records; it does not go back to a generated one. After a lost write, that is the prefix from before the change.
+
+Drift repair does not change the prefix, because it cannot record the new prefix in state first. It fails with `BackupRepairNeedsDeploy` (`change: "prefix"`), and a deploy makes the change.
 
 ### Files
 
@@ -141,7 +178,7 @@ Through v0.31.7, each dump is `<markerValue>-<time>.sql.gz`. Starting with v0.31
 
 A create runs these steps:
 
-1. The provider records the token, the database, and the folder in state.
+1. The provider records the token, the database, and the folder in state. The folder uses the declared prefix, or a generated one.
 2. It sends the backup disabled, with a random token in `customName`. It finds the row by that token even on v0.31.11 and later, when Dokploy returns the row.
 3. It sends a full write with every field, the ownership marker in `customName`, retention set to none, and the declared `enabled`.
 4. It reads the row. A field that the row does not hold fails with `BackupWriteNotApplied`. A retention count on the row fails the same way.
@@ -156,7 +193,7 @@ After an interrupted create:
 
 State keeps the token after the marker replaces it. A lost create can still land after its retry made its own row.
 
-- The next deploy, even one with nothing to change, deletes such a row. So does destroy. The row must be disabled, hold the token, and be on the database and folder that state records.
+- The next deploy, even one with nothing to change, deletes such a row. So does destroy. The row must be disabled, hold the token, and be on the database and in the folder the create was sent to. State keeps that folder after a prefix change.
 - The provider leaves a row that holds the token but is enabled, or that reads another database or folder.
 
 ## Drift
@@ -226,7 +263,7 @@ Then the following applies:
 
 ## Database changes
 
-A backup never moves to another database. A change of `database` replaces the backup. The provider makes the new backup, in its own folder, before it deletes the old backup.
+A backup never moves to another database. A change of `database` replaces the backup. The provider makes the new backup, in its own folder, before it deletes the old backup. The new backup takes the declared prefix, or a newly generated one.
 
 A backup under `RemovalPolicy.retain()` cannot be replaced, because the engine would keep the old backup running beside the new one.
 
