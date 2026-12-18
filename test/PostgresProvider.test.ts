@@ -955,6 +955,38 @@ describe("Postgres adoption", () => {
     }),
   );
 
+  test.provider("allows only the /dev/shm tmpfs generated from the database row", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const row = seed({ shmSize: "67108864" });
+      const mounts = serviceOf(row).Spec.TaskTemplate.ContainerSpec.Mounts;
+      const shm = {
+        Type: "tmpfs",
+        Target: "/dev/shm",
+        TmpfsOptions: { SizeBytes: 67108864, Mode: 0o1777 },
+      };
+      mounts.unshift(shm);
+      const db = yield* stack.deploy(adopting());
+      expect(db.claimed).toBe(true);
+      expect(fake.writes()).toEqual(["postgres.update"]);
+    }),
+  );
+
+  test.provider("refuses an extra tmpfs the row does not explain before adoption", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const row = seed({ shmSize: "67108864" });
+      serviceOf(row).Spec.TaskTemplate.ContainerSpec.Mounts.push({
+        Type: "tmpfs",
+        Target: "/dev/shm",
+        TmpfsOptions: { SizeBytes: 33554432 },
+      });
+      const error = yield* Effect.flip(stack.deploy(adopting()));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "mounts" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
   test.provider("adopts a service whose PGDATA is the volume's own path", (stack) =>
     Effect.gen(function* () {
       fake.reset();

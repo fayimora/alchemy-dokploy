@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ServiceSettings } from "../api/docker.ts";
+import type { ServiceMount, ServiceSettings } from "../api/docker.ts";
 
 // Dokploy stores each Swarm setting as one column in Docker's spelling and
 // writes it to the service whole at the next deploy. The waiter checks a
@@ -211,6 +211,29 @@ export const runsSettings = (
   running: ServiceSettings,
   mountCount: number,
 ): boolean => SWARM_KEYS.every((key) => runsSetting(key, settings[key], running[key], mountCount));
+
+/**
+ * Since v0.31.5 Dokploy adds one /dev/shm tmpfs outside the mount rows
+ * (`generateShmMount`). It neither stores data nor pins the task to a
+ * manager. Only discount a mount that matches the row's byte count.
+ */
+export const explicitMounts = (
+  mounts: ReadonlyArray<ServiceMount>,
+  shmSize: string | null | undefined,
+): ReadonlyArray<ServiceMount> => {
+  if (!shmSize) return mounts;
+  const generated = mounts.findIndex(
+    (mount) =>
+      mount.type === "tmpfs" &&
+      mount.target === "/dev/shm" &&
+      !mount.source &&
+      mount.tmpfsBytes !== undefined &&
+      Number.isSafeInteger(mount.tmpfsBytes) &&
+      mount.tmpfsBytes > 0 &&
+      String(mount.tmpfsBytes) === shmSize,
+  );
+  return generated === -1 ? mounts : mounts.toSpliced(generated, 1);
+};
 
 /** Whether the containers carry each present label and none of the absent ones. */
 export const runsLabels = (check: LabelCheck, labels: Readonly<Record<string, string>>): boolean =>

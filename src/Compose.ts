@@ -11,6 +11,7 @@ import * as DockerApi from "./api/docker.ts";
 import * as DomainApi from "./api/domain.ts";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
+import * as RegistryApi from "./api/registry.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
 import { desiredDomain } from "./Domain.ts";
 import {
@@ -43,6 +44,7 @@ import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNetworkServers, networkReferences } from "./internal/NetworkPlacement.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
+import { hostOf, hostRelative } from "./internal/RemoteDestination.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkServerRow,
@@ -109,7 +111,9 @@ export interface ComposeProps {
    * The remote server the Compose runs on, such as `server.serverId` of a
    * `Dokploy.Server`. Left out, it runs on the Dokploy server itself. It
    * cannot change: a Compose never moves to or from a server
-   * (`ComposeReplacementRefused`).
+   * (`ComposeReplacementRefused`). From Dokploy v0.31.6, every deploy
+   * attempts to log this server in to all the organization's saved registries,
+   * even for public images. Use a server trusted with those credentials.
    */
   serverId?: string;
   /**
@@ -250,6 +254,18 @@ export type Compose = Resource<
  */
 export const Compose = Resource<Compose>(TYPE);
 
+/** A saved registry may receive credentials at a different destination on this server. */
+export class ComposeRemoteCredentialRefused extends Data.TaggedError(
+  "Dokploy.ComposeRemoteCredentialRefused",
+)<{
+  readonly serverId: string;
+  readonly registryId: string;
+}> {
+  override get message() {
+    return `The Compose deploy to server ${this.serverId} was not sent. Dokploy tries to log in to every saved registry from that server. Registry ${this.registryId} has an invalid or local address that may reach a different host there. Use a public registry host or deploy on the Dokploy server.`;
+  }
+}
+
 /** A prop is invalid or not supported. Nothing was sent. */
 export class ComposeInvalidProps extends Data.TaggedError("Dokploy.ComposeInvalidProps")<{
   readonly field: string;
@@ -286,7 +302,7 @@ export class ComposeUnsupported extends Data.TaggedError("Dokploy.ComposeUnsuppo
       command: "runs a custom docker compose command",
       randomize: "randomizes its service names",
       isolatedDeployment: "deploys in an isolated network",
-      serviceNetworks: "adds networks to its services at deploy",
+      serviceNetworks: "changes which networks its services join at deploy",
       mounts: "has file mounts, which Dokploy writes into the project directory",
       composePath: "keeps its file at another path than ./docker-compose.yml",
       createEnvFile: "does not write its env to a .env file, and the props leave the env alone",
@@ -1127,6 +1143,29 @@ const readLive = (composeId: string) =>
       : Effect.succeed(live),
   );
 
+/**
+ * From v0.31.6 deployCompose calls loginOrganizationRegistries, even for
+ * images that need no login. Check all destinations before writing and
+ * again before queueing: Dokploy reads the registry rows when the job runs.
+ * The earlier releases need no registry permission (and v0.31.4 would
+ * return passwords). Treat an unrecognized release as one that logs in.
+ */
+const checkRemoteRegistries = Effect.fn(function* (serverId: string) {
+  const version = yield* (yield* Target).version;
+  if (version === "v0.31.4" || version === "v0.31.5") return;
+  for (const { registryId, registryUrl } of yield* RegistryApi.all()) {
+    if (registryUrl === "") continue; // Docker Hub
+    // Dokploy accepts only host[:port]. Do not interpret a legacy URL
+    // with a scheme, path or credentials as a public registry host.
+    const host = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?::\d{1,5})?$/i.test(registryUrl)
+      ? hostOf(registryUrl)
+      : undefined;
+    if (host === undefined || hostRelative(host)) {
+      return yield* new ComposeRemoteCredentialRefused({ serverId, registryId });
+    }
+  }
+});
+
 /** Fail unless Swarm lists exactly one node, the one whose Docker the provider reads. */
 const checkSingleNode = Effect.fn(function* (
   composeId: string | undefined,
@@ -1405,6 +1444,7 @@ const converge = Effect.fn(function* (input: Converge) {
   // Every container in the project must be this Compose's, or shown
   // absent, before anything is written.
   if (deploying) {
+    if (placement._tag === "Server") yield* checkRemoteRegistries(placement.serverId);
     const containers = yield* projectInventory(reads, {
       ...identity,
       neverDeployed: current.neverDeployed === true,
@@ -1516,6 +1556,10 @@ const converge = Effect.fn(function* (input: Converge) {
   };
   const checkNow = (at: ComposeConfigChanged["at"]) =>
     Effect.gen(function* () {
+      if (at === "send" && placement._tag === "Server") {
+        yield* checkRemoteRegistries(placement.serverId);
+        yield* serverPlacement(placement.serverId, placement.nodeId);
+      }
       const row = yield* readLive(composeId);
       const domainRows = yield* DomainApi.byComposeId(composeId);
       yield* checkIntent(row, domainRows, intent, at);
@@ -2262,7 +2306,9 @@ export const ComposeProvider = () =>
           }
           yield* awaitContainersGone(old, yield* recordedPlacement(old));
         }
+        yield* target.assertWritable;
         if (intent !== undefined) {
+          yield* checkRemoteRegistries(intent.serverId);
           // An earlier attempt whose create found no row made nothing, so
           // its intent gives way to this one, on the machine the server
           // names now.
@@ -2279,7 +2325,6 @@ export const ComposeProvider = () =>
             );
           }
         }
-        yield* target.assertWritable;
         const createdId = yield* ComposeApi.create({
           name: news.name ?? base,
           appName: base,

@@ -6,7 +6,7 @@ A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), bu
 
 The package is early.
 
-- The provider is tested against Dokploy v0.31.4. It refuses to write to another release unless you set `DOKPLOY_ALLOW_UNTESTED_VERSION=1`.
+- The provider supports Dokploy v0.31.4 through v0.31.12. It refuses writes to other releases unless you set `DOKPLOY_ALLOW_UNTESTED_VERSION=1`. See [version differences](docs/README.md#dokploy-versions).
 - `alchemy` 2.0.0-beta.87, `effect` 4.2, and `@effect/platform-node` 4 are peer dependencies.
 
 Read the [limitations](docs/reference/limitations.md) before you manage an instance that matters.

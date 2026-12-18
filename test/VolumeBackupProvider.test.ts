@@ -1553,6 +1553,25 @@ describe("VolumeBackup refusals before any write", () => {
       }),
   );
 
+  test.provider("checks the prefix before the service folder from v0.31.8", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.volumeBackupState.version = "v0.31.8";
+      // The dashboard default writes to <app>_box/, not under the generated prefix.
+      fake.addVolumeBackup("theirs", "cmp1", { prefix: "/" });
+      const backup = yield* stack.deploy(declare());
+      fake.addDestination("alias", { bucket: `alchemy-test-bucket/${backup.prefix}` });
+      fake.volumeBackups.get("theirs")!.destinationId = "alias";
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupFolderAtRisk",
+        volumeBackupIds: ["theirs"],
+      });
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+      yield* stack.destroy();
+      expect([...fake.volumeBackups.keys()]).toEqual(["theirs"]);
+    }),
+  );
+
   test.provider("refuses a folder inside another's through a path in its bucket", (stack) =>
     Effect.gen(function* () {
       reset();

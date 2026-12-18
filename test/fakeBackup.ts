@@ -120,6 +120,7 @@ export const fakeBackup = () => {
   /** Each manual run and file listing, with the server it ran on, `null` for the Dokploy server. */
   const ranOn: Array<{ readonly procedure: string; readonly serverId: string | null }> = [];
   const state = {
+    version: "v0.31.4",
     ids: 0,
     runs: 0,
     role: "owner",
@@ -264,6 +265,11 @@ export const fakeBackup = () => {
     return { reaches, bucket: reaches && destination?.bucketMissing !== true };
   };
 
+  // Model the server independently of the provider's folder checks.
+  const prefixFirst = () => Number(state.version.split(".")[2]) >= 8;
+  const folderFor = (appName: string, prefix: string) =>
+    prefixFirst() ? `${normalize(prefix)}${appName}/` : `${appName}/${normalize(prefix)}`;
+
   const manualRun = (procedure: string) => (body: any) => {
     const row = live(body.backupId);
     if (row === undefined) return missingBackup(procedure, 404);
@@ -283,11 +289,15 @@ export const fakeBackup = () => {
     }
     const extension = row.databaseType === "mongo" ? "bson.gz" : "sql.gz";
     const name = `${row.customName ?? ""}${row.customName ? "-" : ""}${time.replaceAll(/[:.]/g, "-")}.${extension}`;
-    files.set(`${appName}/${normalize(row.prefix)}${name}`, 386);
+    files.set(
+      `${folderFor(appName, row.prefix)}${prefixFirst() ? `${row.appName}-` : ""}${name}`,
+      386,
+    );
     return ok(true);
   };
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
+    "settings.getDokployVersion": () => ok(state.version),
     "postgres.one": databaseOne("postgres"),
     "mysql.one": databaseOne("mysql"),
     "mariadb.one": databaseOne("mariadb"),
@@ -313,7 +323,9 @@ export const fakeBackup = () => {
       delete row.destination;
       backups.set(backupId, row);
       register(row);
-      return fixtureReply("backups/backup/backup.create");
+      return ["v0.31.11", "v0.31.12"].includes(state.version)
+        ? ok(row)
+        : fixtureReply("backups/backup/backup.create");
     },
     "backup.one": (_body, url) => {
       const row = live(url.searchParams.get("backupId") ?? "");
@@ -359,7 +371,7 @@ export const fakeBackup = () => {
       }
       // Dokploy reads rclone's "directory not found" as an empty folder.
       if (!bucket) return ok([]);
-      const folder = `${appName}/${normalize(row.prefix)}`;
+      const folder = folderFor(appName, row.prefix);
       return ok(
         [...files.entries()]
           .filter(([key]) => key.startsWith(folder) && !key.slice(folder.length).includes("/"))
@@ -570,6 +582,7 @@ export const fakeBackup = () => {
     ranOn.length = 0;
     webServerBackups.length = 0;
     Object.assign(state, {
+      version: "v0.31.4",
       ids: 0,
       runs: 0,
       role: "owner",

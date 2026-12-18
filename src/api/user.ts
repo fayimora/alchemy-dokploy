@@ -25,7 +25,8 @@ export const get = () => DokployUser.getCurrentUser({}).pipe(query("user.get", M
 /**
  * The member row the API key acts as: the member id, the organization the
  * key is bound to, the key's user and its role
- * (`org-a/organization/user.get.key-of-new-organization.json`).
+ * (`org-a/organization/user.get.key-of-new-organization.json`), and from
+ * Dokploy v0.31.5 whether the key's user is the instance owner.
  */
 export const Scope = Schema.Struct({
   /** The member id, which `organization.updateMemberRole` takes. */
@@ -34,6 +35,12 @@ export const Scope = Schema.Struct({
   userId: Schema.String,
   /** `owner`, `admin` or `member`. */
   role: Schema.String,
+  /**
+   * Whether the key's user owns the instance, the only user Dokploy v0.31.5
+   * and later let create an organization. Always `false` on Dokploy Cloud;
+   * absent before v0.31.5, which does not send it.
+   */
+  isInstanceOwner: Schema.optional(Schema.Boolean),
 });
 export type Scope = typeof Scope.Type;
 
@@ -157,9 +164,10 @@ export class AccountExists extends Data.TaggedError("Dokploy.AccountExists")<{
 /**
  * Create an account with a membership in the caller's organization, and
  * answer its user id (`user.createUserWithCredentials.json`), not the
- * member id. Dokploy checks neither the password's strength nor that the
- * role exists, and refuses `owner`. The password is unwrapped only into the
- * request. Sent once.
+ * member id. Passwords need at least 8 characters. From v0.31.5 they
+ * also need upper and lower case, a digit and a symbol. Dokploy refuses
+ * `owner` but does not check that other roles exist. The password is
+ * unwrapped only into the request. Sent once.
  */
 export const createUserWithCredentials = (input: {
   readonly email: string;

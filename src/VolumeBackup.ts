@@ -96,8 +96,8 @@ export interface VolumeBackupAttributes {
   volumeName: string;
   destinationId: string;
   /**
-   * The folder the tars go to, generated once per generation. Each tar is
-   * `<composeAppName>_<service>/<prefix>/<volumeName>-<time>.tar`.
+   * Generated once per generation. Dokploy puts this prefix before the
+   * Compose service folder from v0.31.8 on, and after it on earlier releases.
    */
   prefix: string;
   schedule: string;

@@ -497,6 +497,7 @@ export {
   ComposePanelContainerMissing,
   ComposeOwnershipChanged,
   ComposeProjectFilesAtRisk,
+  ComposeRemoteCredentialRefused,
   ComposeRenameUnsupported,
   ComposeRepairNeedsDeploy,
   ComposeReplacementRefused,
@@ -557,6 +558,7 @@ export {
   SshKey,
   SshKeyCreateUnconfirmed,
   SshKeyDeleteUnconfirmed,
+  SshKeyGenerationFailed,
   SshKeyInUse,
   SshKeyInvalidProps,
   SshKeyMaterialChanged,
@@ -732,6 +734,7 @@ export {
   InvitationNotFound,
   OrganizationIsCredentialScope,
   OrganizationNotFound,
+  OrganizationCreateDenied,
   OrganizationNotJoined,
 } from "./api/organization.ts";
 export {

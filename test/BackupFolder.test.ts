@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  backupLayout,
   bucketNameOf,
   folderOf,
   normalizePrefix,
@@ -12,6 +13,22 @@ import {
 // `<app>/<shared>-sibling/` and `alchemy-test-elsewhere/` whole.
 const APP = "alchemy-test-backup-pg-retention-kniy1n";
 const SHARED = "alchemy-test-backup-shared-179845c2";
+
+describe("backupLayout", () => {
+  it.each(["v0.30.12", "v0.31.0", "v0.31.3", "v0.31.7"])(
+    "preserves service-first paths on %s, including older panels with the override",
+    (version) => {
+      expect(backupLayout(version)).toBe("service-first");
+    },
+  );
+
+  it.each(["v0.31.8", "v0.31.12"])("places the prefix under the bucket root on %s", (version) => {
+    expect(folderOf(APP, " /a/b/ ", "root/", backupLayout(version))).toEqual({
+      path: `root/a/b/${APP}/`,
+      unbounded: false,
+    });
+  });
+});
 
 describe("normalizePrefix", () => {
   it.each([

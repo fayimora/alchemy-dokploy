@@ -8,7 +8,7 @@ The stack has two resources: a project, and an application that runs the `traefi
 
 You need the following:
 
-- A self-hosted Dokploy instance on v0.31.4. Use one that you can afford to break.
+- A self-hosted Dokploy instance running v0.31.4 through v0.31.12. Use one that you can afford to break.
 - An API key of the owner or an admin of the instance. To create one, open **Settings**, then **Profile**, then **API keys** in the dashboard.
 - A terminal that can reach port 8080 of the Dokploy server.
 - Node.js 24 or later, and pnpm.

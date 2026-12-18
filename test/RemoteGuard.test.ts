@@ -24,6 +24,7 @@ let dir: string;
 const fakePanel = () => ({
   "user.get": { organizationId: "org-1" },
   "organization.one": { name: MARKER },
+  "settings.getDokployVersion": "v0.31.12",
   "settings.getIp": "192.0.2.1",
   "server.one": { serverId: "server-1", organizationId: "org-1", ipAddress: "192.0.2.20" },
   "cluster.getNodes": [{ ID: "node-1" }],
@@ -42,7 +43,10 @@ const remote = (): RemoteRecord => ({
 
 const paths = (record: unknown) => {
   const targetPath = join(dir, "target.json");
-  writeFileSync(targetPath, JSON.stringify({ origin, organizationId: "org-1", marker: MARKER }));
+  writeFileSync(
+    targetPath,
+    JSON.stringify({ origin, organizationId: "org-1", marker: MARKER, dokployVersion: "v0.31.12" }),
+  );
   const remotePath = join(dir, "remote.json");
   if (record === null) rmSync(remotePath, { force: true });
   else writeFileSync(remotePath, JSON.stringify(record));
@@ -123,10 +127,29 @@ describe("assertRemoteTarget", () => {
     expect(asked).toEqual([
       "user.get",
       "organization.one",
+      "settings.getDokployVersion",
       "settings.getIp",
       "server.one",
       "cluster.getNodes",
     ]);
+  });
+
+  it("stops before checking a remote server if the panel release changed", async () => {
+    answers["settings.getDokployVersion"] = "v0.31.4";
+    expect(await refusal()).toContain("panel version differs");
+    expect(asked).not.toContain("server.one");
+  });
+
+  it("refuses a different release even when the bootstrap record matches", async () => {
+    await expect(
+      assertRemoteTarget({
+        url: origin,
+        apiKey: FAKE_KEY,
+        ...paths(remote()),
+        expectedVersion: "v0.31.7",
+      }),
+    ).rejects.toThrow("expected Dokploy v0.31.7, found v0.31.12");
+    expect(asked).not.toContain("server.one");
   });
 
   it("refuses a missing record before sending any request", async () => {

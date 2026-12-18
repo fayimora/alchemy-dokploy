@@ -49,7 +49,11 @@ fi
 # The Dokploy version to install, and the SHA-256 of the installer script that
 # was read before it was first run. If dokploy.com serves a different script,
 # the install stops until someone reads the new one and updates this value.
-DOKPLOY_VERSION="v0.31.4"
+DOKPLOY_VERSION="${DOKPLOY_TEST_VERSION:-v0.31.12}"
+case "$DOKPLOY_VERSION" in
+  v0.31.[4-9]|v0.31.1[0-2]) ;;
+  *) printf 'error: unsupported DOKPLOY_TEST_VERSION: %s\n' "$DOKPLOY_VERSION" >&2; exit 1 ;;
+esac
 INSTALLER_URL="https://dokploy.com/install.sh"
 INSTALLER_SHA256="9793e1c3b1d7586064e4e513a092f7c4a6362cf16a6e00503286704fd5672bf1"
 

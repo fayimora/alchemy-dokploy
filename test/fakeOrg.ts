@@ -6,7 +6,11 @@ export { lost, type Intercept };
 
 // A Dokploy instance that keeps organizations, members, invitations and the
 // API keys of one user in memory, and answers as Dokploy v0.31.4 does
-// (`probes/fixtures/org-a/`). The calling key acts as {@link SCOPE}; an
+// (`probes/fixtures/org-a/`), or, once `instance.ownerId` is set, as
+// v0.31.5 and later do: `user.get` says whether the key's user owns the
+// instance, and only that user may create an organization (Dokploy's
+// `routers/organization.ts` and `routers/user.ts` at those tags). The
+// calling key acts as {@link SCOPE}; an
 // API key minted here returns {@link KEY_CANARY} as its secret, and an
 // invitation id carries {@link INVITATION_CANARY}, so a test can search
 // for either. Every request is recorded.
@@ -81,6 +85,8 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
   /** Notifications that can deliver an invitation, by id, and those that cannot. */
   const channels = new Map<string, "email" | "other">();
   const intercepts: Record<string, Intercept> = {};
+  /** The instance owner of v0.31.5 and later; `undefined` answers as v0.31.4. */
+  const instance: { ownerId: string | undefined } = { ownerId: undefined };
   const state = { ids: 0 };
   const next = (kind: string) => `${kind}-${++state.ids}`;
 
@@ -131,15 +137,20 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
     );
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
-    "user.get": () =>
-      ok({
-        ...memberWire(members.get(SCOPE.id)!),
+    "user.get": () => {
+      const caller = members.get(SCOPE.id)!;
+      return ok({
+        ...memberWire(caller),
         user: {
           id: SCOPE.userId,
           email: SCOPE.email,
           apiKeys: [...apiKeys.values()].map(({ organizationId: _, ...key }) => key),
         },
-      }),
+        ...(instance.ownerId === undefined
+          ? {}
+          : { isInstanceOwner: caller.userId === instance.ownerId }),
+      });
+    },
     "user.all": () => ok(inScope().map(memberWire)),
     "user.assignPermissions": (body) => {
       if ([...FLAGS, ...LISTS].some((key) => !(key in body))) {
@@ -230,6 +241,21 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
       return ok(`https://dokploy.test/invitation?token=${body.invitationId}`);
     },
     "organization.create": (body) => {
+      const caller = members.get(SCOPE.id)!;
+      if (instance.ownerId !== undefined && caller.userId !== instance.ownerId) {
+        return failure(
+          "organization.create",
+          403,
+          "Only the instance owner can create an organization",
+        );
+      }
+      if (instance.ownerId === undefined && caller.role !== "owner" && caller.role !== "admin") {
+        return failure(
+          "organization.create",
+          403,
+          "Only the organization owner can create an organization",
+        );
+      }
       const id = next("organization");
       addOrganization(id, { name: body.name, logo: body.logo ?? "" });
       addMember({
@@ -350,6 +376,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
     channels.clear();
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
+    instance.ownerId = undefined;
     state.ids = 0;
     seed();
   };
@@ -362,6 +389,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
     apiKeys,
     channels,
     intercepts,
+    instance,
     addOrganization,
     addMember,
     reset,

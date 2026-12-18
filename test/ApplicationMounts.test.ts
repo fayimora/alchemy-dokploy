@@ -160,12 +160,21 @@ const output: ApplicationAttributes = {
 };
 
 /** Docker's view of the mounts Dokploy deploys for `rows`. */
-const dockerMounts = (rows: ReadonlyArray<Row>) =>
-  rows.map((row) =>
+const dockerMounts = (rows: ReadonlyArray<Row>, shmSize?: string) => {
+  const mounts = rows.map((row) =>
     row.type === "volume"
       ? { Type: "volume", Source: row.volumeName, Target: row.mountPath }
       : { Type: "bind", Source: `${FILES}/${row.filePath}`, Target: row.mountPath },
   );
+  if (shmSize === undefined) return mounts;
+  const shm = {
+    Type: "tmpfs",
+    Target: "/dev/shm",
+    Source: "",
+    TmpfsOptions: { SizeBytes: Number(shmSize), Mode: 0o1777 },
+  };
+  return [...mounts, shm];
+};
 
 /**
  * A fake Dokploy whose mounts start as `initial`, with a Swarm of one node,
@@ -179,7 +188,11 @@ const fakeApp = (
   initial: ReadonlyArray<Row>,
   extra: Record<string, Route> = {},
   disk?: (row: Row) => string | null,
-  service: { readonly running?: ReadonlyArray<Row>; readonly gone?: boolean } = {},
+  service: {
+    readonly running?: ReadonlyArray<Row>;
+    readonly gone?: boolean;
+    readonly shmSize?: string;
+  } = {},
 ) => {
   let rows = initial.map((row) => ({ ...row }));
   let deployed = (service.running ?? initial).map((row) => ({ ...row }));
@@ -193,7 +206,7 @@ const fakeApp = (
   const time = "2026-11-30T02:46:27.570Z";
   const later = "2026-11-30T02:46:28.570Z";
   const fake = instance({
-    "application.one": () => ok(detail(rows)),
+    "application.one": () => ok({ ...detail(rows), shmSize: service.shmSize }),
     "application.update": ok(true),
     "application.deploy": () => {
       deploys++;
@@ -283,7 +296,7 @@ const fakeApp = (
             ContainerSpec: {
               Image: "traefik/whoami:v1.10",
               Labels: { "dokploy.application.id": "a1" },
-              Mounts: dockerMounts(deployed),
+              Mounts: dockerMounts(deployed, service.shmSize),
             },
             // Dokploy pins a service with mounts to a manager.
             Placement: { Constraints: deployed.length > 0 ? ["node.role==manager"] : [] },
@@ -976,14 +989,19 @@ describe("Application mounts after an interrupted first mount", () => {
     ]),
   };
 
-  it.live("deploys the pending mounts, which pins the service to the manager", () =>
-    Effect.gen(function* () {
-      const { fake } = fakeApp([volumeRow(), fileRow()], {}, undefined, { running: [] });
-      const result = yield* reconcile(pending, { ...props, rollout: quick }).pipe(provide(fake));
-      expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
-      expect(result.rolloutPending).toBe(undefined);
-      expect(result.rollout?.mounts).toEqual(mountsComponent(managed));
-    }),
+  it.live.each([undefined, "67108864"])(
+    "deploys the pending mounts with shmSize %s, pinning the service to the manager",
+    (shmSize) =>
+      Effect.gen(function* () {
+        const { fake } = fakeApp([volumeRow(), fileRow()], {}, undefined, {
+          running: [],
+          ...(shmSize === undefined ? {} : { shmSize }),
+        });
+        const result = yield* reconcile(pending, { ...props, rollout: quick }).pipe(provide(fake));
+        expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+        expect(result.rolloutPending).toBe(undefined);
+        expect(result.rollout?.mounts).toEqual(mountsComponent(managed));
+      }),
   );
 
   it.live("deploys a retry that drops the pending mounts", () =>

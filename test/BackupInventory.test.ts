@@ -168,12 +168,28 @@ const routes = (change: Record<string, Reply | ((url: URL) => Reply)> = {}) => (
   ...change,
 });
 
-const run = (change?: Parameters<typeof routes>[0]) => {
+const run = (
+  change?: Parameters<typeof routes>[0],
+  layout: "service-first" | "prefix-first" = "service-first",
+) => {
   const fake = fakeDokploy(routes(change));
-  return { fake, read: readInventory().pipe(Effect.provide(fake.layer)) };
+  return { fake, read: readInventory(layout).pipe(Effect.provide(fake.layer)) };
 };
 
 describe("readInventory", () => {
+  it.effect("puts the prefix first for every kind of backup from v0.31.8", () =>
+    Effect.gen(function* () {
+      const rows = yield* run(undefined, "prefix-first").read;
+      expect(rows.map((row) => row.folder.path)).toEqual([
+        "nightly/db-x1y2z3/",
+        "dumps/box-x1y2z3_db/",
+        "vols/box-x1y2z3_web/",
+        "cache-x1y2z3/",
+        "panel/webserver-x1y2z3/",
+      ]);
+    }),
+  );
+
   it.effect("reads every backup and volume backup with its folder and storage", () =>
     Effect.gen(function* () {
       const { read } = run();

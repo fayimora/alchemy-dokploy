@@ -440,6 +440,8 @@ export interface Baseline {
   readonly rowIds: ReadonlyArray<string>;
   /** The service's `ForceUpdate`, or -1 when there was no service. */
   readonly forceUpdate: number;
+  /** The update status already on the service before the send. */
+  readonly updateStartedAt?: number;
   /** The service's id, or `undefined` when there was no service. */
   readonly serviceId?: string;
 }
@@ -511,10 +513,49 @@ const ambiguousError = (
     competitorJobCount: competitors.competitorJobs.length,
   });
 
+/** A rollback can reuse a force count, so check when the task was created too. */
+const inGeneration = (
+  spec: TaskSpec | undefined,
+  serviceId: string,
+  forceUpdate: number,
+  startedAt: number,
+) =>
+  spec !== undefined &&
+  spec.serviceId === serviceId &&
+  spec.forceUpdate === forceUpdate &&
+  spec.createdAt >= startedAt;
+
+/**
+ * Since v0.31.8 Dokploy can end the row in error after a successful build
+ * when Swarm pauses or rolls back the update. A failed build can also
+ * leave the previous update's status in place. Only blame this rollout
+ * when the update or one of its tasks started during this deployment.
+ */
+const deploymentError = (
+  baseline: Baseline,
+  row: DeploymentRow,
+  { service, specs }: Observation,
+): FailureReason => {
+  if (service === undefined || service.id !== baseline.serviceId) return "deployment-error";
+  const expected = baseline.forceUpdate + 1;
+  const started = row.startedAt ?? row.createdAt;
+  const current =
+    service.updateStartedAt === undefined
+      ? specs.values().some((spec) => inGeneration(spec, service.id, expected, started))
+      : service.updateStartedAt >= started && service.updateStartedAt !== baseline.updateStartedAt;
+  if (!current) return "deployment-error";
+  if (service.updateState === "paused" && service.forceUpdate === expected) return "update-paused";
+  if (service.forceUpdate === baseline.forceUpdate || service.forceUpdate === expected) {
+    if (service.updateState === "rollback_paused") return "update-paused";
+    if (service.updateState === "rollback_completed") return "rolled-back";
+  }
+  return "deployment-error";
+};
+
 /** The application's error for a queue verdict. */
 const queueFailure = (
-  applicationId: string,
-  title: string,
+  { applicationId, title, baseline }: Policy,
+  observation: Observation,
   verdict: QueueVerdict,
 ): RolloutFailure => {
   switch (verdict._tag) {
@@ -534,7 +575,10 @@ const queueFailure = (
         applicationId,
         deploymentId: verdict.row.deploymentId,
         status: verdict.status,
-        reason: verdict.status === "error" ? "deployment-error" : "deployment-cancelled",
+        reason:
+          verdict.status === "error"
+            ? deploymentError(baseline, verdict.row, observation)
+            : "deployment-cancelled",
       });
   }
 };
@@ -616,7 +660,7 @@ export const judge = (
     timeout: policy.timeout,
   };
   const attributed = attribute(observation, memory, queuePolicy);
-  if (attributed._tag === "Ambiguous") return fail(queueFailure(applicationId, title, attributed));
+  if (attributed._tag === "Ambiguous") return fail(queueFailure(policy, observation, attributed));
 
   // The first service seen is bound before anything else is judged, so one
   // seen while the row is missing or running counts too.
@@ -628,12 +672,12 @@ export const judge = (
   const serviceId = service?.id ?? bound;
   const step = progress(attributed, memory, queuePolicy, now);
   if (step._tag === "Waiting") return proceed({ ...memory, ...step.memory, serviceId });
-  if (step._tag !== "RowDone") return fail(queueFailure(applicationId, title, step));
+  if (step._tag !== "RowDone") return fail(queueFailure(policy, observation, step));
 
   const own = step.row;
   const next: Memory = { ...memory, ...step.memory, serviceId };
   const late = overdue("verifying", own, next, queuePolicy, now);
-  const timedOut = late === undefined ? undefined : fail(queueFailure(applicationId, title, late));
+  const timedOut = late === undefined ? undefined : fail(queueFailure(policy, observation, late));
   const failed = (reason: FailureReason, extra: { failures?: number; exitCode?: number } = {}) =>
     fail(
       new DeploymentFailed({
@@ -648,6 +692,7 @@ export const judge = (
   const unsettled = timedOut ?? proceed({ ...next, settle: undefined });
   if (service === undefined) return unsettled;
   const expected = baseline.forceUpdate + 1;
+  if (service.updateState === "rollback_paused") return failed("update-paused");
   // Swarm's rollback restores the previous spec, `ForceUpdate` included.
   if (service.forceUpdate < expected || service.updateState?.startsWith("rollback") === true) {
     return failed("rolled-back");
@@ -665,15 +710,9 @@ export const judge = (
   }
 
   const startedAt = own.startedAt ?? own.createdAt;
-  const generation = observation.tasks.filter((task) => {
-    const spec = observation.specs.get(task.taskId);
-    return (
-      spec !== undefined &&
-      spec.serviceId === service.id &&
-      spec.forceUpdate === service.forceUpdate &&
-      spec.createdAt >= startedAt
-    );
-  });
+  const generation = observation.tasks.filter((task) =>
+    inGeneration(observation.specs.get(task.taskId), service.id, service.forceUpdate, startedAt),
+  );
   const failures = generation.filter(isFailedTask);
   if (failures.length >= CRASH_LOOP_FAILURES) {
     const exitCode = failures.find((task) => task.exitCode !== undefined)?.exitCode;
@@ -842,6 +881,9 @@ export const rollout = <E, R, E2 = never, R2 = never>(
           rowIds: sent.rowIds,
           forceUpdate: service?.forceUpdate ?? -1,
           ...(service === undefined ? {} : { serviceId: service.id }),
+          ...(service?.updateStartedAt === undefined
+            ? {}
+            : { updateStartedAt: service.updateStartedAt }),
         };
         const policy: Policy = {
           applicationId,

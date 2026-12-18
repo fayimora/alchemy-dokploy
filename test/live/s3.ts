@@ -1,5 +1,17 @@
 import { createHash, createHmac } from "node:crypto";
 import { Data, Effect, Redacted } from "effect";
+import { readTargetRecord } from "../guard.ts";
+
+/** Expected object key on the release checked by the live guard. */
+export const backupPath = (service: string, prefix: string, backupAppName?: string) => {
+  const legacy = ["v0.31.4", "v0.31.5", "v0.31.6", "v0.31.7"].includes(
+    readTargetRecord().dokployVersion,
+  );
+  return {
+    folder: legacy ? `${service}/${prefix}/` : `${prefix}/${service}/`,
+    filePrefix: legacy || !backupAppName ? "" : `${backupAppName}-`,
+  };
+};
 
 // Signed S3 requests to the MinIO a live test deploys, through its port
 // published on the Dokploy server and tunnelled to this host. Only the

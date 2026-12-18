@@ -145,6 +145,12 @@ Before a deploy writes a new file or rolls out, the provider lists the Compose's
 
 The same file and rollout rules apply on remote servers. The remote server's Traefik serves the domains from labels on the containers.
 
+### Registry credentials
+
+Starting with v0.31.6, Dokploy tries to log the remote server in to every saved registry in the organization, even for public images. Use a server you trust with all those credentials.
+
+The API key needs permission to list registries. Before a remote deploy, the provider checks each saved address. A local or invalid address fails with `ComposeRemoteCredentialRefused` because it can reach a different host on the server. The provider checks again before it queues the deploy. Dokploy reads the registry list when the job runs, so avoid changing registries while a deploy is pending.
+
 ### Server and node checks
 
 Before a create and before each deploy that writes or rolls out, the provider reads the server and its Swarm. The server must be active, be a deploy server, and have an SSH key. Its Swarm must consist of exactly one ready and active manager node. Otherwise the deploy fails with `WorkloadServerUnusable` and writes nothing. The `nodeId` attribute records that node.

@@ -1,6 +1,8 @@
 # `Dokploy.SshKey`
 
-An SSH key pair that Dokploy keeps for its organization. Applications and Compose services clone private Git repositories with it. Dokploy generates the pair, or you give one.
+An SSH key pair that Dokploy keeps for its organization. Applications and Compose services clone private Git repositories with it. You can supply a pair or request a generated one.
+
+Dokploy v0.31.9 and v0.31.10 have a broken key generator. On those two releases the provider uses Node to generate an Ed25519 or 4096-bit RSA key in memory. It checks the pair before sending it to Dokploy. If generation fails, `SshKeyGenerationFailed` stops the create. On other supported releases, Dokploy generates the key.
 
 ```ts
 const deployKey = yield* Dokploy.SshKey("DeployKey", {
@@ -94,7 +96,7 @@ A create runs these steps:
 4. It sends a write with the name, and the ownership marker in `description`.
 5. It reads the row. A field that the row does not hold fails with `SshKeyWriteNotApplied`.
 
-Dokploy answers the create with no id. The provider therefore finds the row by the token and the public key, never by its name.
+Through v0.31.10, Dokploy returns no id on create. Later releases return the row. On every release, the provider finds the key by its token and public key, never by its name.
 
 - Two matches fail with `SshKeyOwnershipAmbiguous`.
 - A create whose answer is lost, with no row that holds the token, fails with `SshKeyCreateUnconfirmed`. The next deploy looks for the token before it creates another key.
@@ -145,7 +147,7 @@ No attribute holds a private key.
 
 ## Destroy
 
-Dokploy deletes a key that is in use. The applications, Compose services, and servers that used it are left without a key, so their next clone fails.
+Dokploy can delete a key that an application, Compose service, or server still uses. The next clone can then fail. Starting with v0.31.7, Dokploy refuses deletion if a cloud server uses the key.
 
 - Destroy first reads every application, Compose service, and server of the organization. It fails with `SshKeyInUse`, which names their ids by kind, while any of them uses the key.
 - That read needs an owner's or an admin's API key. Another role fails with `ReferenceInventoryIncomplete`.

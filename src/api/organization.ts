@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as DokployOrganization from "@distilled.cloud/dokploy/organization";
 import { Data, Effect, Redacted, Schema } from "effect";
-import { mutation, query, whenNotFound, type ErrorRule } from "./operation.ts";
+import { mutation, onlyDokployDenials, query, whenNotFound, type ErrorRule } from "./operation.ts";
 import type { Scope } from "./user.ts";
 
 // Organizations, their invitations and their members' roles. A key acts in
@@ -86,14 +86,53 @@ const notJoined =
       : undefined;
 
 /**
+ * Self-hosted Dokploy refused to create an organization for the API key's
+ * user. It refuses before it inserts anything, so nothing was made.
+ * `instanceOwner`: v0.31.5 and later let only the instance owner create
+ * one. `role`: v0.31.4 lets only an owner or an admin of the key's
+ * organization.
+ */
+export class OrganizationCreateDenied extends Data.TaggedError("Dokploy.OrganizationCreateDenied")<{
+  readonly reason: "instanceOwner" | "role";
+}> {
+  override get message() {
+    return this.reason === "instanceOwner"
+      ? "Dokploy lets only the instance owner create an organization, and made none."
+      : "Dokploy lets only an owner or an admin create an organization, and made none.";
+  }
+}
+
+const denied =
+  (
+    message: RegExp,
+    reason: OrganizationCreateDenied["reason"],
+  ): ErrorRule<OrganizationCreateDenied> =>
+  (failure) =>
+    failure._tag === "Forbidden" && message.test(failure.message)
+      ? new OrganizationCreateDenied({ reason })
+      : undefined;
+
+/**
  * Create an organization; the caller's user becomes its owner. On
- * self-hosted Dokploy only an owner or an admin may. Sent once.
+ * self-hosted Dokploy v0.31.5 and later only the instance owner may, and on
+ * v0.31.4 only an owner or an admin. Either refusal is
+ * {@link OrganizationCreateDenied}, and counts only as Dokploy's JSON error
+ * of this procedure ({@link onlyDokployDenials}): any other 403, such as a
+ * proxy's page, leaves the create unanswered. Sent once.
  */
 export const create = (input: { readonly name: string; readonly logo?: string }) =>
   DokployOrganization.createOrganization({
     name: input.name,
     ...(input.logo === undefined ? {} : { logo: input.logo }),
-  }).pipe(mutation("organization.create", Organization));
+  }).pipe(
+    onlyDokployDenials("organization.create"),
+    mutation(
+      "organization.create",
+      Organization,
+      denied(/^Only the instance owner can create an organization$/, "instanceOwner"),
+      denied(/^Only the organization owner can create an organization$/, "role"),
+    ),
+  );
 
 /** Every organization the caller's user belongs to, in any role. */
 export const all = () =>

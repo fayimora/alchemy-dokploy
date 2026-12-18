@@ -99,13 +99,12 @@ export interface BackupAttributes {
   /** Dokploy's own name for the backup, such as `backup-hack-neural-card-3k4axr`. */
   appName: string;
   database: BackupDatabase;
-  /** The database's `appName`: the first folder of every dump in the bucket. */
+  /** The database's `appName`, one segment of the dump folder. */
   databaseAppName: string;
   destinationId: string;
   /**
-   * The folder under `databaseAppName` the dumps go to, generated once per
-   * generation. Each dump is `<databaseAppName>/<prefix>/<markerValue>-<time>.sql.gz`
-   * (`.bson.gz` for Mongo).
+   * Generated once per generation. Dokploy puts this prefix before
+   * `databaseAppName` from v0.31.8 on, and after it on earlier releases.
    */
   prefix: string;
   schedule: string;
@@ -172,8 +171,8 @@ export type Backup = Resource<"Dokploy.Backup", BackupProps, BackupAttributes, n
  * let a run in progress finish, before transferring the database or
  * repointing its server's registration.
  *
- * Ownership is the row's `customName`, which holds a compact marker and
- * starts every dump's file name. Each generation writes to its own folder.
+ * Ownership is the row's `customName`, a compact marker that appears in
+ * every dump's file name. Each generation writes to its own folder.
  * A change of database replaces the backup, the new one made first.
  * Existing backups cannot be adopted.
  *
@@ -1265,8 +1264,8 @@ export const BackupProvider = () =>
         const refused = Result.isFailure(sent) ? sent.failure : undefined;
         // The one refusal that proves no row was inserted.
         if (refused?._tag === "Dokploy.BackupInputRefused") return yield* refused;
-        // Dokploy answers no id: the row is found by its token. Its handler
-        // has finished once an answer arrives, so then the lookup is final.
+        // Before v0.31.11 the answer has no id. Use the same token lookup
+        // on every release, including after a lost answer.
         const made = yield* findAttempt(attempt);
         if (made === undefined) {
           // A 400 is an answer: Dokploy refused, and inserted nothing.

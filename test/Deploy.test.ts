@@ -285,6 +285,49 @@ describe("judge", () => {
     expect(error?.message).not.toMatch(/serv/);
   });
 
+  // v0.31.8+ waits for the Swarm update before setting the final row status.
+  it.each([
+    ["paused", 6, "update-paused"],
+    ["rollback_paused", 5, "update-paused"],
+    ["rollback_completed", 5, "rolled-back"],
+  ] as const)(
+    "recognizes %s on an error row even after the tasks are gone",
+    (updateState, force, reason) => {
+      const failed = observe({
+        rows: [row("d1", TITLE, "error")],
+        service: service(force, { updateState, updateStartedAt: STARTED + 500 }),
+      });
+      const baseline = { rowIds: ["old"], serviceId: SERVICE_ID, forceUpdate: 5 };
+      const verdict = last(judgeAll([failed], { policy: policy({ baseline }) }));
+      expect(errorOf(verdict)).toMatchObject({ reason, status: "error", deploymentId: "d1" });
+    },
+  );
+
+  it.each([
+    ["an earlier rollback", 5, STARTED - 10, STARTED - 1],
+    ["the same baseline update despite clock skew", 5, STARTED + 10, STARTED - 1],
+    ["a reused force count", 5, undefined, STARTED - 1],
+    ["another generation", 7, STARTED + 500, STARTED + 500],
+  ] as const)("does not blame %s for a build error", (_, force, updateStartedAt, createdAt) => {
+    const failed = observe({
+      rows: [row("d1", TITLE, "error")],
+      service: service(force, {
+        updateState: "rollback_completed",
+        ...(updateStartedAt === undefined ? {} : { updateStartedAt }),
+      }),
+      tasks: [crashed("previous")],
+      specs: [spec("previous", 6, createdAt)],
+    });
+    const baseline = {
+      rowIds: ["old"],
+      serviceId: SERVICE_ID,
+      forceUpdate: 5,
+      updateStartedAt: STARTED + 10,
+    };
+    const verdict = last(judgeAll([failed], { policy: policy({ baseline }) }));
+    expect(errorOf(verdict)).toMatchObject({ reason: "deployment-error" });
+  });
+
   it("fails a cancelled row", () => {
     const verdict = last(judgeAll([observe({ rows: [row("d1", TITLE, "cancelled")] })]));
     expect(errorOf(verdict)).toMatchObject({ reason: "deployment-cancelled" });

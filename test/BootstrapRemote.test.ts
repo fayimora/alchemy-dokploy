@@ -267,6 +267,7 @@ describe("bootstrapRemote", () => {
     answers = {
       "user.get": { organizationId: "org-1" },
       "organization.one": { name: MARKER },
+      "settings.getDokployVersion": "v0.31.12",
       "settings.getIp": "192.0.2.1",
       "server.one": (url: URL) =>
         url.searchParams.get("serverId") === "server-1"
@@ -280,7 +281,15 @@ describe("bootstrapRemote", () => {
   const setUp = (remote: unknown, options: { keyFile?: boolean } = {}) => {
     const base = mkdtempSync(join(dir, "run-"));
     const recordPath = join(base, "target.json");
-    writeFileSync(recordPath, JSON.stringify({ origin, organizationId: "org-1", marker: MARKER }));
+    writeFileSync(
+      recordPath,
+      JSON.stringify({
+        origin,
+        organizationId: "org-1",
+        marker: MARKER,
+        dokployVersion: "v0.31.12",
+      }),
+    );
     const remoteRecordPath = join(base, "remote.json");
     writeFileSync(remoteRecordPath, JSON.stringify(remote), { mode: 0o600 });
     const keyPath = join(base, "dokploy_ed25519");

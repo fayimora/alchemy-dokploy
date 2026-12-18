@@ -41,8 +41,18 @@ export class TargetMismatch extends Data.TaggedError("Dokploy.TargetMismatch")<{
   }
 }
 
-/** Dokploy releases this provider was tested against. Writes go only to these. */
-export const TESTED_DOKPLOY_VERSIONS: ReadonlyArray<string> = ["v0.31.4"];
+/** Only reviewed release tags. Even a patch can change where Dokploy writes backups. */
+export const TESTED_DOKPLOY_VERSIONS: ReadonlyArray<string> = [
+  "v0.31.4",
+  "v0.31.5",
+  "v0.31.6",
+  "v0.31.7",
+  "v0.31.8",
+  "v0.31.9",
+  "v0.31.10",
+  "v0.31.11",
+  "v0.31.12",
+];
 
 export const ALLOW_UNTESTED_VERSION_ENV = "DOKPLOY_ALLOW_UNTESTED_VERSION";
 
@@ -121,6 +131,8 @@ const cacheSuccess = <A, E>(self: Effect.Effect<A, E>) =>
 export class Target extends Context.Service<
   Target,
   {
+    /** The panel release, cached for this provider layer only. */
+    readonly version: Effect.Effect<string, TargetError>;
     /** The current target. */
     readonly current: Effect.Effect<TargetStamp, TargetError>;
     /**
@@ -148,6 +160,7 @@ export class Target extends Context.Service<
       const version = yield* cacheSuccess(readVersion);
       return {
         current,
+        version,
         bind: (stored) =>
           Effect.flatMap(current, (stamp) => {
             const part = stored === undefined ? undefined : compareTargets(stamp, stored);

@@ -49,8 +49,8 @@ export const ScheduleRow = Schema.Struct({
   composeId: Schema.NullOr(Schema.String),
   /**
    * The schedule's own server, apart from its workload's. Dokploy sets it
-   * for host scripts, and its update accepts it for any schedule. Its
-   * delete removes the log folder on this server before it looks at the
+   * for host scripts. v0.31.4 also accepts it on workload updates. From
+   * v0.31.5 the target cannot change. Delete checks this server before the
    * workload's (`packages/server/src/services/schedule.ts:142-160`,
    * v0.31.4).
    */

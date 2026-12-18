@@ -27,7 +27,7 @@ import {
   settleFixture,
   VOLUME_RUN_LABEL,
 } from "../ledger.ts";
-import { getObject, listObjects, REGION } from "../s3.ts";
+import { backupPath, getObject, listObjects, REGION } from "../s3.ts";
 import { guardRemote } from "./fixtures.ts";
 import { remoteMinio, type RemoteMinioKeys } from "./minio.ts";
 
@@ -305,7 +305,7 @@ test.provider(
           expect(backup.volumeBackupId).toBe(first.backup.volumeBackupId);
           const run = yield* runVolumeBackup(backup);
           expect(run.deploymentId).toBeDefined();
-          const folder = `${box.appName}_box/${backup.prefix}/`;
+          const { folder } = backupPath(`${box.appName}_box`, backup.prefix);
           const tars = yield* listObjects(keys, remoteMinio.bucket, folder);
           expect(tars).toHaveLength(1);
           expect(tars[0]!.key).toMatch(new RegExp(`^${folder}${volumeName}-.+\\.tar$`));

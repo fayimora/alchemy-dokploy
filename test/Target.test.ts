@@ -34,11 +34,13 @@ describe("compareTargets", () => {
 });
 
 describe("version gate", () => {
-  it("allows only tested releases unless overridden", () => {
-    expect(isVersionAllowed("v0.31.4", false)).toBe(true);
-    expect(isVersionAllowed("v0.32.0", false)).toBe(false);
-    expect(isVersionAllowed("v0.32.0", true)).toBe(true);
-  });
+  it.each(["v0.31.3", "v0.31.13", "v0.31.12-rc.1", "0.31.12", "v0.32.0", "latest"])(
+    "requires the explicit override for %s",
+    (version) => {
+      expect(isVersionAllowed(version, false)).toBe(false);
+      expect(isVersionAllowed(version, true)).toBe(true);
+    },
+  );
 
   it.effect("refuses an untested release", () =>
     Effect.gen(function* () {
@@ -78,6 +80,24 @@ const withTarget = <A, E>(fake: ReturnType<typeof instance>, effect: Effect.Effe
   effect.pipe(Effect.provide(Target.layer.pipe(Layer.provide(fake.layer))), withEnv({}));
 
 describe("Target", () => {
+  it.effect.each(Array.from({ length: 9 }, (_, i) => `v0.31.${i + 4}`))(
+    "allows writes and deletes on %s without the override",
+    (version) =>
+      Effect.gen(function* () {
+        const fake = instance(() => version);
+        yield* withTarget(
+          fake,
+          Effect.gen(function* () {
+            const target = yield* Target;
+            expect(yield* target.version).toBe(version);
+            yield* target.assertWritable;
+            yield* target.assertDeletable;
+          }),
+        );
+        expect(fake.calls["settings.getDokployVersion"]).toBe(2);
+      }),
+  );
+
   it.effect("resolves the stamp once and checks a stored one against it", () =>
     Effect.gen(function* () {
       const fake = instance(() => "v0.31.4");

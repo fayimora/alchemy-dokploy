@@ -74,7 +74,8 @@ The old organization's keys stay unusable.
 These cases fail with `OrganizationUnsupported`:
 
 - Dokploy Cloud (reason `cloud`).
-- An API key that is not an owner's or an admin's (reason `role`).
+- On v0.31.4, a key without the owner or admin role in its organization. The reason is `role`.
+- Starting with v0.31.5, a new organization requires the instance owner's key. The reason is `instanceOwner`. This check does not block recovery of a lost create or updates to an organization the user still owns.
 - An `organizationId` prop (reason `adoption`). You cannot adopt an existing organization.
 
 To read an existing organization, use `Dokploy.Organization.lookup({ organizationId })`. It finds only an organization that the key's user belongs to.
@@ -104,7 +105,7 @@ Owning the new organization has a side effect:
 
 - The key's user owns the new organization.
 - Dokploy refuses to delete the last organization that a user owns. If that user already owned an organization, owning a second one lifts that refusal for the first. An example is the organization that an owner's key acts in.
-- An admin's key may act in an organization that its user does not own. The new organization may then be the only one that the user owns.
+- On v0.31.4, an admin's key may act in an organization that its user does not own. The new organization may then be the only one that the user owns.
 
 ## Nuke
 

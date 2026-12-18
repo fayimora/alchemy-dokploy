@@ -718,6 +718,7 @@ describe("docker", () => {
         forceUpdate: 2,
         image: "traefik/whoami:v1.11",
         updateState: "rollback_completed",
+        updateStartedAt: Date.parse("2026-11-30T02:48:51.644Z"),
       });
     }),
   );

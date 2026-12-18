@@ -312,6 +312,7 @@ export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: Backu
 /** {@link runBackup} without its deadline; `sending` is called right before the run is sent. */
 const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => void) {
   const { engine, live: first } = yield* checkBackup(backup);
+  yield* (yield* Target).assertWritable;
   const { backupId } = backup;
   const runs = (once?: boolean) => DeploymentApi.allByType("backup", backupId, once);
   const from = yield* Clock.currentTimeMillis;
@@ -372,8 +373,10 @@ const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => vo
 });
 
 /**
- * The dumps in the backup's folder, newest first, with their sizes and
- * times. Files another backup wrote to the same folder are listed too.
+ * The dumps Dokploy lists for this backup, newest first, with their sizes
+ * and times. Names retain any backup appName prefix and `.bin` suffix for
+ * encrypted dumps. Before v0.31.8 Dokploy lists all dumps in the folder;
+ * later versions match the backup's appName or a legacy file name.
  * The listing is sent once: a lost answer fails, and calling this again
  * repeats every check before it is sent again. For a backup on a remote
  * server, an empty folder is reported only once the destination's bucket

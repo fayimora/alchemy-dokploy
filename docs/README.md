@@ -1,6 +1,13 @@
 # alchemy-dokploy documentation
 
-These pages describe the provider as tested against Dokploy v0.31.4.
+## Dokploy versions
+
+The provider accepts all nine releases from v0.31.4 through v0.31.12. A later patch requires a separate review. The unit tests cover all nine releases. The live results cited in these pages are for v0.31.4.
+
+- Starting with v0.31.5, only the instance owner can [create an organization](reference/resources/organization.md) on a self-hosted panel.
+- Starting with v0.31.6, [remote Compose deploys](reference/resources/compose.md#remote-servers) use every registry saved in the organization.
+- Starting with v0.31.8, Dokploy writes [database dumps](reference/resources/backup.md#folder) and [volume archives](reference/resources/volume-backup.md) under the prefix first. Old files stay where they are.
+- On v0.31.9 and v0.31.10, the provider [generates SSH keys](reference/resources/ssh-key.md) in memory because Dokploy's generator fails.
 
 ## Tutorial
 

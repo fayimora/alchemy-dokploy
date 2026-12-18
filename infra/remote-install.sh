@@ -7,8 +7,12 @@ version="$1"
 url="$2"
 expected="$3"
 
-if docker service inspect dokploy >/dev/null 2>&1; then
-  echo "Dokploy is already installed."
+if image="$(docker service inspect dokploy --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' 2>/dev/null)"; then
+  if [[ "${image%@*}" != *":$version" ]]; then
+    echo "error: installed Dokploy image does not match $version. Leaving it unchanged." >&2
+    exit 1
+  fi
+  echo "Dokploy $version is already installed."
   exit 0
 fi
 

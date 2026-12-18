@@ -64,6 +64,8 @@ const withCompose = (body: any) => {
     destinationId: body.destinationId,
     accessKey: CANARY,
     secretAccessKey: CANARY,
+    encryptionEnabled: true,
+    encryptionKey: CANARY,
   };
 };
 

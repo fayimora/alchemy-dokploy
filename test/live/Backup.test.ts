@@ -23,7 +23,7 @@ import {
   TEST_PREFIX,
 } from "./helpers.ts";
 import { BUCKET, endpointOf, Minio, minioKeys, startBucket, type MinioKeys } from "./minio.ts";
-import { getObject, listObjects, REGION } from "./s3.ts";
+import { backupPath, getObject, listObjects, REGION } from "./s3.ts";
 
 const { test } = liveTest();
 
@@ -198,11 +198,15 @@ test.provider(
         // A manual run uploads one dump named by the marker.
         const pgRun = yield* runBackup(pgBackup);
         expect(pgRun.deploymentId).toEqual(expect.any(String));
-        const pgFolder = `${pg.appName}/${pgBackup.prefix}/`;
+        const { folder: pgFolder, filePrefix } = backupPath(
+          pg.appName,
+          pgBackup.prefix,
+          pgBackup.appName,
+        );
         const pgObjects = yield* listObjects(keys, BUCKET, pgFolder);
         expect(pgObjects).toHaveLength(1);
         expect(pgObjects[0]!.key).toMatch(
-          new RegExp(`^${pgFolder}${pgBackup.markerValue}-.+\\.sql\\.gz$`),
+          new RegExp(`^${pgFolder}${filePrefix}${pgBackup.markerValue}-.+\\.sql\\.gz$`),
         );
         const dump = gunzipSync(yield* getObject(keys, BUCKET, pgObjects[0]!.key));
         // pg_dump's custom format, of the declared database.
@@ -361,7 +365,7 @@ test.provider(
           (client) => Effect.promise(() => client.close()),
         ).pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }));
         yield* runBackup(moBackup);
-        const moFolder = `${mo.appName}/${moBackup.prefix}/`;
+        const { folder: moFolder } = backupPath(mo.appName, moBackup.prefix);
         const moObjects = yield* listObjects(keys, BUCKET, moFolder);
         expect(moObjects).toHaveLength(1);
         expect(moObjects[0]!.key).toMatch(/\.bson\.gz$/);

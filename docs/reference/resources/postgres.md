@@ -309,6 +309,8 @@ The provider fails with `DatabaseUnsupported` before any write for these setting
 
 Dokploy keeps the data in a local Docker volume on whichever node runs the task. On the Dokploy server, the provider fails with `DatabaseSingleNodeRequired` if Swarm does not have exactly one node or it cannot read the nodes. The provider fails before it creates or deploys the database. For remote placement checks, see [Remote servers](#remote-servers).
 
+Starting with v0.31.5, Dokploy can add a temporary shared-memory mount at `/dev/shm`. The provider allows one such mount when its size matches the database's `shmSize`. The data volume must still match the database image.
+
 Dokploy mounts the whole volume for every engine. A mount of only a subdirectory, Docker's `VolumeOptions.Subpath`, fails with `DatabaseDataOutsideVolume` (field `subpath`) before any label or config write. If the service mounts a subdirectory after the deploy, the deploy fails with `DatabaseDeployFailed` (reason `config-changed`).
 
 The data path comes from the image and never from the row:

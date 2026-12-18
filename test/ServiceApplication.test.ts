@@ -474,6 +474,9 @@ describe("Service admission", () => {
     () =>
       Effect.gen(function* () {
         expect(refusedField(yield* decode(blank()))).toBe(undefined);
+        expect(
+          refusedField(yield* decode(configured({ shmSize: null, logDriverSwarm: null }))),
+        ).toBe(undefined);
         expect(refusedField(yield* decode(configured({ cleanCache: true })))).toBe(undefined);
         expect(refusedField(yield* decode(configured({ dropBuildPath: null })))).toBe(undefined);
         yield* admit(yield* decode(configured())).pipe(provide(patchesOnly(patches(false))));
@@ -506,6 +509,8 @@ describe("Service admission", () => {
     ["command", { command: "node other.js" }],
     ["args", { args: ["--inspect"] }],
     ["isPreviewDeploymentsActive", { isPreviewDeploymentsActive: true }],
+    ["swarm (log driver)", { logDriverSwarm: { Name: "none" } }, "swarm"],
+    ["mounts (shared memory)", { shmSize: "67108864" }, "mounts"],
     ["swarm (health check)", { healthCheckSwarm: { Test: ["CMD", "true"] } }, "swarm"],
     [
       "swarm (update config)",

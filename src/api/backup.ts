@@ -3,6 +3,7 @@ import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { Endpoint } from "./destination.ts";
 import {
+  Ignored,
   mutation,
   onlyDokployDenials,
   query,
@@ -148,10 +149,11 @@ export interface BackupWrite {
 }
 
 /**
- * Create a database backup of `engine` database `databaseId`. Dokploy
- * answers an empty body (`backup/backup.create.json`); the row is found
- * under the database's backups. Dokploy inserts the row, then schedules and
- * audits it in the same `try`, so any 400 but {@link BackupInputRefused}
+ * Create a database backup of `engine` database `databaseId`. Through
+ * v0.31.10 the answer is empty (`backup/backup.create.json`); v0.31.11
+ * returns the inserted row. Discard either answer before the span ends.
+ * Find the row under the database's backups. Dokploy inserts, schedules
+ * and audits it in one `try`, so any 400 but {@link BackupInputRefused}
  * may come after the insert. Sent once, never retried.
  */
 export const create = (engine: BackupEngine, databaseId: string, write: BackupWrite) =>
@@ -163,10 +165,9 @@ export const create = (engine: BackupEngine, databaseId: string, write: BackupWr
   }).pipe(
     mutation(
       "backup.create",
-      Schema.Unknown,
+      Ignored,
       whenBadRequest(/^Input validation failed$/, () => new BackupInputRefused()),
     ),
-    Effect.asVoid,
   );
 
 /** Read a backup. */
@@ -193,11 +194,10 @@ export const update = (backupId: string, engine: BackupEngine, write: BackupWrit
   }).pipe(
     mutation(
       "backup.update",
-      Schema.Unknown,
+      Ignored,
       whenBadRequest(/^Input validation failed$/, () => new BackupInputRefused()),
       wrappedMissing,
     ),
-    Effect.asVoid,
   );
 
 /**
@@ -315,6 +315,7 @@ export const bucketListed = (destinationId: string, serverId: string) =>
 
 /** A dump in a backup's folder. Fixture: `backup/backup.listBackupFilesByBackupId.json`. */
 export const BackupFile = Schema.Struct({
+  /** The exact object name, including any backup appName prefix and encryption suffix `.bin`. */
   name: Schema.String,
   size: Schema.Number,
   /** When the storage last wrote it, as an ISO time. */
@@ -323,9 +324,11 @@ export const BackupFile = Schema.Struct({
 export type BackupFile = typeof BackupFile.Type;
 
 /**
- * The dumps in a backup's folder, newest first, including those another
- * backup wrote to the same folder. A folder that does not exist yet lists
- * nothing. Sent once, with no retry: Dokploy resolves the database's
+ * The dumps Dokploy lists, newest first. Through v0.31.7 it lists all dumps
+ * in the folder. From v0.31.8 it filters by the backup's appName and legacy
+ * names, including encrypted dumps (`getBackupFilesInclude` in
+ * `utils/backups/utils.ts`). A missing folder lists nothing.
+ * Sent once, with no retry: Dokploy resolves the database's
  * server again for each request and runs `rclone` there with the
  * destination's keys (`utils/backups/files.ts:43-102,112-138`, v0.31.4), so
  * a retry could reach a server the caller's checks never saw.

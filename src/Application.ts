@@ -115,6 +115,7 @@ import {
 } from "./internal/StateRow.ts";
 import {
   canonical,
+  explicitMounts,
   revisionOf,
   samePlacement,
   SWARM,
@@ -3761,7 +3762,7 @@ const checkMountedPlacement = (
     firstMount &&
     next === null &&
     service !== undefined &&
-    service.mounts.length === 0 &&
+    explicitMounts(service.mounts, live.shmSize).length === 0 &&
     SWARM.placement.runs(null, service.settings.placement, 0);
   return unpinned
     ? Effect.succeed(true)

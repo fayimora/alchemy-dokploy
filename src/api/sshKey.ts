@@ -1,6 +1,6 @@
 import * as DokploySshKey from "@distilled.cloud/dokploy/ssh_key";
-import { Data, Effect, Redacted, Schema } from "effect";
-import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
+import { Data, Redacted, Schema } from "effect";
+import { Ignored, mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
 
 // `sshKey.one`, `sshKey.update` and `sshKey.remove` answer the row with its
 // private key in plain text (`deps-a/ssh-key/sshKey.one.json`,
@@ -58,10 +58,11 @@ export type GeneratedPair = typeof GeneratedPair.Type;
 
 /**
  * Store a key pair. Dokploy requires `organizationId` but stores the
- * caller's organization, and answers an empty body
- * (`sshKey.create.with-organization.json`), so the row is found with
- * {@link all}. Names are not unique. The private key is unwrapped only into
- * the request. Sent once, never retried.
+ * caller's organization. Through v0.31.10 the answer is empty
+ * (`sshKey.create.with-organization.json`); v0.31.11 returns the row with
+ * a blank private key. Discard either answer before tracing it and find the
+ * row with {@link all}. Names are not unique. The private key is unwrapped
+ * only into the request. Sent once, never retried.
  */
 export const create = (input: {
   readonly name: string;
@@ -73,10 +74,9 @@ export const create = (input: {
   DokploySshKey.createSshKey(input).pipe(
     mutation(
       "sshKey.create",
-      Schema.Unknown,
+      Ignored,
       whenBadRequest(/^Input validation failed$/, () => new SshKeyInputRefused()),
     ),
-    Effect.asVoid,
   );
 
 /** Every SSH key of the caller's organization, newest first, without private keys. */
@@ -103,13 +103,23 @@ export const update = (input: {
   );
 
 /**
- * Delete a key. Dokploy does not refuse a key in use: it sets the
- * application's and Compose service's `customGitSSHKeyId` and the server's
- * `sshKeyId` to null (`sshKey.remove.in-use.json`). Sent once.
+ * Delete a key. From v0.31.7 Dokploy refuses deletion if a cloud server
+ * uses it. Otherwise it clears the application's and Compose service's
+ * `customGitSSHKeyId` and the server's `sshKeyId` (`sshKey.remove.in-use.json`).
+ * Sent once.
  */
 export const remove = (sshKeyId: string) =>
   DokploySshKey.deleteSshKey({ sshKeyId }).pipe(
-    mutation("sshKey.remove", SshKeyRow, missing(sshKeyId)),
+    mutation(
+      "sshKey.remove",
+      SshKeyRow,
+      missing(sshKeyId),
+      whenKnown(
+        "BadRequest",
+        /^This SSH key is used by a cloud server and cannot be deleted\.$/,
+        "a cloud server still uses the SSH key",
+      ),
+    ),
   );
 
 /** A new pair in OpenSSH format, not stored by Dokploy. */

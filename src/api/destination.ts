@@ -4,11 +4,12 @@ import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
 
 // Every answer of the destination router holds the access key and the
 // secret key in plain text: `create`, `one`, `all`, `update` and `remove`
-// (`backups/destination/*.json`). No schema here names them, so they are
-// dropped while decoding. `additionalFlags` is decoded only to whether any
-// is set: a flag can carry an option as secret as the keys, such as a
-// session token. The endpoint loses any user info, query and fragment while
-// decoding, and only whether it had any is kept.
+// (`backups/destination/*.json`). From v0.31.8 the row can also carry a
+// plaintext `encryptionKey`, even when encryption is now off. No schema
+// here names these keys, so decoding drops them before the span ends.
+// Keep only whether `additionalFlags` is set: a flag can carry a secret
+// such as a session token. The endpoint loses any user info, query and
+// fragment while decoding, and only whether it had any is kept.
 
 /** No destination with this id exists. */
 export class DestinationNotFound extends Data.TaggedError("Dokploy.DestinationNotFound")<{

@@ -145,7 +145,7 @@ interface UploadWorld {
   readonly image?: string;
   /** The row's final status. */
   readonly status?: DeploymentRow["status"];
-  /** Swarm rolls back once the row is done. */
+  /** Swarm has rolled back when the row ends. */
   readonly rollback?: boolean;
   /** When the new container restarts, with the same image id. */
   readonly restartAt?: number;
@@ -173,7 +173,6 @@ const uploadWorld =
         ...extra,
       };
     const rows = [...before.rows, row("d1", world.status ?? "done")];
-    if (world.status !== undefined && world.status !== "done") return { ...before, rows, ...extra };
     if (world.rollback === true) {
       return {
         rows,
@@ -184,6 +183,7 @@ const uploadWorld =
         ...extra,
       };
     }
+    if (world.status !== undefined && world.status !== "done") return { ...before, rows, ...extra };
     const restarted = world.restartAt !== undefined && since >= world.restartAt;
     const fresh = container("t1", world.bundle ?? B, world.image ?? IMAGE_B, {
       health: since < 5 ? "starting" : "healthy",
@@ -451,11 +451,11 @@ describe("uploadRollout", () => {
     }),
   );
 
-  it.effect(
-    "fails a rollback with the row done, saying the next restart runs the broken build",
-    () =>
+  it.effect.each(["done", "error"] as const)(
+    "fails a rollback with the row %s, saying the next restart runs the broken build",
+    (status) =>
       Effect.gen(function* () {
-        const script = scripted(uploadWorld({ rollback: true }));
+        const script = scripted(uploadWorld({ rollback: true, status }));
         const { exit, journal } = yield* run(script);
         const error = failureOf(exit);
         expect(error).toMatchObject({

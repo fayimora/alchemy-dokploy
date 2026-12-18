@@ -14,7 +14,7 @@ The attributes are `destinationId`, `name`, `provider`, `bucket`, `region`, `end
 
 - `endpoint` is lowercased, without user info, query, fragment, or trailing slash.
 - `hasUnsafeEndpoint` says whether the endpoint that Dokploy holds has user info, a query, or a fragment.
-- Neither key reaches attributes.
+- The provider leaves the access key, secret key, and backup encryption key out of attributes. From v0.31.8, you can configure encryption in Dokploy.
 - The extra rclone flags do not reach attributes either, because a flag can be as secret as the keys. `hasAdditionalFlags` only says whether there are any.
 
 ## Why destinations are read only

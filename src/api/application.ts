@@ -157,6 +157,8 @@ export const ApplicationDetail = Schema.Struct({
   memoryReservation: Schema.NullOr(Schema.String),
   cpuLimit: Schema.NullOr(Schema.String),
   cpuReservation: Schema.NullOr(Schema.String),
+  /** Since v0.31.5, a generated tmpfs outside the mount rows. */
+  shmSize: Schema.optionalKey(Schema.NullOr(Schema.String)),
   labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
   /** The kind of `modeSwarm`, or `null` when the row derives the mode from `replicas`. */
   modeSwarm: SwarmMode,
@@ -236,9 +238,9 @@ export type ApplicationDetail = typeof ApplicationDetail.Type;
  * whether a generated Service may own it and upload to it: where it runs,
  * its source and build columns, the env-file switch, delivery triggers, and
  * whether each Swarm override, mount, port or extra network is set. Every
- * field is required: a release that leaves one out fails to decode rather
- * than reading as unset. Columns that may hold secrets (`buildArgs`,
- * `buildSecrets`, the registry password and the source URLs) are read as
+ * v0.31.4 field is required. Later overrides are optional on older releases.
+ * Columns that may hold secrets (`buildArgs`, `buildSecrets`, the registry
+ * password and the source URLs) are read as
  * present or not; the env is decoded straight into `Redacted`. Fixture:
  * `runtime/dockerfile/application.one.after-uploads.json`.
  */
@@ -293,6 +295,8 @@ export const ServiceDetail = Schema.Struct({
   hasStopGracePeriodSwarm: Present,
   hasEndpointSpecSwarm: Present,
   hasUlimitsSwarm: Present,
+  hasShmSize: Schema.optionalKey(Present),
+  hasLogDriverSwarm: Schema.optionalKey(Present),
   detachDokployNetwork: Schema.Boolean,
   /** How many extra networks, mounts and published ports; nothing else about them is kept. */
   networkCount: Count,
@@ -315,6 +319,8 @@ export const ServiceDetail = Schema.Struct({
     hasStopGracePeriodSwarm: "stopGracePeriodSwarm",
     hasEndpointSpecSwarm: "endpointSpecSwarm",
     hasUlimitsSwarm: "ulimitsSwarm",
+    hasShmSize: "shmSize",
+    hasLogDriverSwarm: "logDriverSwarm",
     networkCount: "networkIds",
     mountCount: "mounts",
     portCount: "ports",

@@ -68,6 +68,8 @@ export const mysqlFixture = (engine: MysqlEngine, serverId?: string) => {
           password: Redacted.value(secret),
           database: "alchemy_test",
           connectTimeout: 5000,
+          // Only the MySQL test image generates a self-signed certificate for fresh logins.
+          ...(engine === "mysql" ? { ssl: { rejectUnauthorized: false } } : {}),
         }),
       ),
       (connection) => Effect.tryPromise(() => connection.query(sql).then(([rows]) => rows)),

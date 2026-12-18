@@ -2,7 +2,12 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Logger, Redacted, References } from "effect";
 import * as DestinationApi from "../src/api/destination.ts";
 import { against, failAgainst, fakeDokploy, fixtureReply, type Reply } from "./fakeDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // Fixtures are under `probes/fixtures/backups/destination/`. Every answer of
 // the destination router carries both keys; the fixtures replace them, so
@@ -19,6 +24,8 @@ const withSecrets = (reply: Reply): Reply => {
     ...row,
     accessKey: CANARY,
     secretAccessKey: CANARY,
+    encryptionEnabled: true,
+    encryptionKey: CANARY,
     additionalFlags: [`--s3-session-token=${CANARY}`],
     endpoint: `http://user:${CANARY}@Alchemy-Test-Minio.invalid:9000/?token=${CANARY}#${CANARY}`,
   });
@@ -212,7 +219,7 @@ describe("secrets in logs and spans", () => {
       expect(created._tag).toBe("Failure");
       expect(JSON.stringify([read, created])).not.toContain("canary");
       expect(logged.some((line) => line.includes(CANARY))).toBe(false);
-      expect(traced.spans.some((span) => exported(span).includes(CANARY))).toBe(false);
+      expect(traced.spans.some((span) => exportedWithValue(span).includes(CANARY))).toBe(false);
       expect(traced.spans.map((span) => span.name)).toEqual(
         expect.arrayContaining(["Dokploy.destination.one", "Dokploy.destination.create"]),
       );

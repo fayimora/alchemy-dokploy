@@ -1,10 +1,10 @@
 import * as DokployRegistry from "@distilled.cloud/dokploy/registry";
-import { Data, Schema } from "effect";
-import { query, whenNotFound } from "./operation.ts";
+import { Data, Effect, Schema } from "effect";
+import { query, queryNarrowed, whenNotFound } from "./operation.ts";
 
-// `registry.all` answers every row with its password in plain text
-// (`deps-a/registry/registry.all.json`); `registry.one` leaves it out
-// (`registry.one.json`). No schema here names it, so it is dropped while
+// `registry.all` includes plaintext passwords on v0.31.4
+// (`deps-a/registry/registry.all.json`). From v0.31.5 it omits them, like
+// `registry.one`. No schema here names the password, so it is dropped while
 // decoding. Registries are only read: a write logs the whole Dokploy server
 // in to or out of the registry's host.
 
@@ -41,6 +41,11 @@ export const one = (registryId: string) =>
     ),
   );
 
-/** Every registry of the caller's organization, without passwords. */
+/**
+ * Every registry of the caller's organization, without passwords. A remote
+ * Compose deploy reads even invalid legacy URLs. Keep them out of spans.
+ */
 export const all = () =>
-  DokployRegistry.listRegistries({}).pipe(query("registry.all", Schema.Array(RegistryRow)));
+  DokployRegistry.listRegistries({}).pipe(
+    queryNarrowed("registry.all", Schema.Array(RegistryRow), (rows) => Effect.succeed(rows)),
+  );

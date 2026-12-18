@@ -139,7 +139,7 @@ Each deploy that runs the mount check also reads the volume's key again in the f
 
 ## Folder
 
-Each volume backup writes `<volume>-<time>.tar` to `<Compose appName>_<service>/<prefix>/` in its bucket.
+Through v0.31.7, Dokploy writes `<volume>-<time>.tar` under `<Compose appName>_<service>/<prefix>/`. Starting with v0.31.8, it writes under `<prefix>/<Compose appName>_<service>/`. Encrypted destinations add `.bin` to the file name. Old archives stay in their original folder.
 
 - The provider generates the prefix once per volume backup.
 - The folder sits under the path that the destination's bucket field holds after the bucket's name.

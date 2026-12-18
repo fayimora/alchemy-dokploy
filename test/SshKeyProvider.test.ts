@@ -1,3 +1,4 @@
+import { createPublicKey } from "node:crypto";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
@@ -18,7 +19,14 @@ import {
   type SshKeyProps,
 } from "../src/SshKey.ts";
 import { refusal } from "./fakeDokploy.ts";
-import { fakeSshKey, lost, PUBLIC_KEY, SSH_CANARY, type Intercept } from "./fakeSshKey.ts";
+import {
+  BROKEN_GENERATE_VERSIONS,
+  fakeSshKey,
+  lost,
+  PUBLIC_KEY,
+  SSH_CANARY,
+  type Intercept,
+} from "./fakeSshKey.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
 import {
@@ -29,7 +37,13 @@ import {
   rsaReencoded,
   type TestPair,
 } from "./sshKeyPair.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exported,
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The SshKey provider driven by the Alchemy engine, against a fake Dokploy
 // that keeps SSH keys, and the services and servers that use them, in
@@ -1322,6 +1336,131 @@ describe("SshKey pair check", () => {
         expect(text).not.toContain(pair.privateKey.split("\n")[1]);
         expect(text).not.toContain(other.publicKey.split(" ")[1]);
       }
+    }),
+  );
+});
+
+describe("SshKey generation where Dokploy's sshKey.generate fails", () => {
+  for (const version of BROKEN_GENERATE_VERSIONS) {
+    for (const type of ["ed25519", "rsa"] as const) {
+      test.provider(`makes an ${type} pair in memory on ${version}, as Dokploy does`, (stack) =>
+        Effect.gen(function* () {
+          reset();
+          fake.setVersion(version);
+          const key = yield* stack.deploy(declare({ key: { generate: type } }));
+          expect(fake.count("sshKey.generate")).toBe(0);
+          expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+          const [create] = fake.bodies("sshKey.create");
+          const { privateKey, publicKey } = create as { privateKey: string; publicKey: string };
+          // Dokploy's own check of the pair, and the provider's.
+          yield* checkPair(privateKey, publicKey);
+          const sshType = `ssh-${type}`;
+          expect(publicKey).toMatch(new RegExp(`^${sshType} [A-Za-z0-9+/]+=* dokploy$`));
+          expect(privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----\n")).toBe(true);
+          const blob = Buffer.from(publicKey.split(" ")[1]!, "base64");
+          const wire = (offset: number) =>
+            blob.subarray(offset + 4, offset + 4 + blob.readUInt32BE(offset));
+          const name = wire(0);
+          if (type === "rsa") {
+            const e = wire(4 + name.length);
+            const n = wire(8 + name.length + e.length);
+            const details = createPublicKey({
+              key: { kty: "RSA", n: n.toString("base64url"), e: e.toString("base64url") },
+              format: "jwk",
+            }).asymmetricKeyDetails;
+            expect(details).toMatchObject({ modulusLength: 4096, publicExponent: 65537n });
+          } else {
+            expect(wire(4 + name.length).length).toBe(32);
+          }
+          expect(key).toMatchObject({ publicKey, material: "generated", sshKeyId: "key1" });
+          // The private key is in no state row.
+          const secret = privateKey.trimEnd().split("\n").slice(2, -2);
+          expect(secret.length).toBeGreaterThan(0);
+          const row = JSON.stringify(State.encodeState((yield* recorded(stack))!.attr));
+          for (const line of secret) expect(row).not.toContain(line);
+        }),
+      );
+    }
+
+    test.provider(`sends a given pair as it is on ${version}, without generating one`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.setVersion(version);
+        const pair = ed25519Pair();
+        yield* stack.deploy(declare({ key: given(pair) }));
+        expect(fake.count("sshKey.generate")).toBe(0);
+        expect(fake.bodies("sshKey.create")[0]).toMatchObject(pair);
+      }),
+    );
+  }
+
+  test.provider("makes a new pair on every create", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.setVersion("v0.31.10");
+      const first = yield* stack.deploy(declare());
+      fake.keys.delete(first.sshKeyId);
+      const second = yield* stack.deploy(declare());
+      const [one, two] = fake.bodies("sshKey.create");
+      expect(second.publicKey).not.toBe(first.publicKey);
+      expect(two.privateKey).not.toBe(one.privateKey);
+    }),
+  );
+
+  for (const version of [
+    "v0.31.4",
+    "v0.31.5",
+    "v0.31.6",
+    "v0.31.7",
+    "v0.31.8",
+    "v0.31.11",
+    "v0.31.12",
+  ]) {
+    test.provider(`asks Dokploy for the pair on ${version}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.setVersion(version);
+        const key = yield* stack.deploy(declare({ key: { generate: "rsa" } }));
+        expect(fake.bodies("sshKey.generate")).toEqual([{ type: "rsa" }]);
+        expect(fake.bodies("sshKey.create")[0].privateKey).toContain(SSH_CANARY);
+        expect(key.publicKey).toBe(PUBLIC_KEY.replace("ed25519", "rsa"));
+      }),
+    );
+  }
+
+  test.provider("keeps a pair it made out of state, errors, logs and spans", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.setVersion("v0.31.9");
+      const { logger, logged } = recordingLogger();
+      const traced = recordingTracer();
+      const debug = Layer.mergeAll(
+        Logger.layer([logger]),
+        Layer.succeed(References.MinimumLogLevel, "Debug"),
+        yield* telemetryDebug,
+      );
+      const telemetry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(Effect.withTracer(traced.tracer), Effect.provide(debug));
+      once("sshKey.update", () => lost);
+      const lostError = yield* telemetry(Effect.flip(stack.deploy(declare())));
+      const checkpoint = (yield* recorded(stack))!.attr;
+      const key = yield* telemetry(stack.deploy(declare()));
+      yield* telemetry(stack.destroy());
+      const [create] = fake.bodies("sshKey.create");
+      const secret = String(create.privateKey).trimEnd().split("\n").slice(2, -2);
+      expect(secret.length).toBeGreaterThan(0);
+      for (const text of [
+        JSON.stringify(State.encodeState(key)),
+        JSON.stringify(State.encodeState(checkpoint)),
+        JSON.stringify(lostError),
+        String(lostError.message),
+        ...logged,
+        ...traced.spans.map(exportedWithValue),
+      ]) {
+        for (const line of secret) expect(text).not.toContain(line);
+      }
+      expect(traced.spans.length).toBeGreaterThan(0);
+      expect(fake.count("sshKey.generate")).toBe(0);
     }),
   );
 });

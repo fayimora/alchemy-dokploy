@@ -13,7 +13,7 @@ import { envKeys, prepareEnv, type EnvMap } from "./Env.ts";
 import { renameUnsupportedMessage } from "./Rename.ts";
 import { UNUSABLE, type UnusableReason } from "./ServerPlacement.ts";
 import { typeChangedMessage } from "./StateRow.ts";
-import { DOCKER_STOP_GRACE, SWARM } from "./Swarm.ts";
+import { DOCKER_STOP_GRACE, explicitMounts, SWARM } from "./Swarm.ts";
 
 // What a database engine is, the typed errors of the database lifecycle,
 // and the checks it runs on props, rows and services without sending any
@@ -1334,8 +1334,8 @@ const dataOverride = (engine: AnyEngine, service: DockerApi.Service, target: str
 
 /**
  * Fail unless the existing service is one this provider deploys over: one
- * replica, updating stop-first, with only the data volume mounted, whole,
- * where the declared image keeps its data, its data directory there, no
+ * replica, updating stop-first, with the data volume as its only explicit
+ * mount, whole, where the declared image keeps its data, no
  * shell setting in its env, and the placement the row will apply. Dokploy
  * mounts the whole volume (`utils/docker/utils.ts:604-616`, v0.31.4), so a
  * service that mounts a subdirectory of it would start on the volume's
@@ -1355,9 +1355,10 @@ export const checkService = (
     );
   }
   const target = engine.dataTarget(desired.parsed);
-  const [mount] = service.mounts;
+  const mounts = explicitMounts(service.mounts, live.shmSize);
+  const [mount] = mounts;
   if (
-    service.mounts.length !== 1 ||
+    mounts.length !== 1 ||
     mount!.type !== "volume" ||
     mount!.source !== `${live.appName}-data` ||
     mount!.target !== target

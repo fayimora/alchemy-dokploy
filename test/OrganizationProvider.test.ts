@@ -296,6 +296,128 @@ describe("Organization ownership", () => {
   );
 });
 
+describe("Organization create admission on Dokploy v0.31.5 and later", () => {
+  test.provider("creates through the instance owner's key, whatever its role", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.instance.ownerId = SCOPE.userId;
+      fake.members.get(SCOPE.id)!.role = "member";
+      const org = yield* stack.deploy(declare());
+      expect(org).toMatchObject({ organizationId: ORG, createdBy: "answered" });
+      expect(writes()).toEqual(["organization.create", "organization.update"]);
+    }),
+  );
+
+  for (const role of ["owner", "admin", "member"]) {
+    test.provider(`refuses a key with the ${role} role that is not the instance owner's`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.instance.ownerId = "user-other";
+        fake.members.get(SCOPE.id)!.role = role;
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.OrganizationUnsupported",
+          reason: "instanceOwner",
+        });
+        expect(fake.count("organization.create")).toBe(0);
+        expect((yield* recorded(stack))?.attr).toBeUndefined();
+      }),
+    );
+  }
+
+  test.provider(
+    "still claims a lost create, and writes it, once another user owns the instance",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.instance.ownerId = SCOPE.userId;
+        once("organization.create", appliedThenLost);
+        once("organization.all", () => ok([]));
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error._tag).toBe("Dokploy.OrganizationCreateUnconfirmed");
+        fake.instance.ownerId = "user-other";
+        const org = yield* stack.deploy(declare());
+        expect(org).toMatchObject({
+          organizationId: ORG,
+          name: "alchemy-test-staging",
+          createdBy: "recovered",
+        });
+        const renamed = yield* stack.deploy(declare({ name: "alchemy-test-renamed" }));
+        expect(renamed).toMatchObject({ organizationId: ORG, name: "alchemy-test-renamed" });
+        expect(writes()).toEqual([
+          "organization.create",
+          "organization.update",
+          "organization.update",
+        ]);
+      }),
+  );
+
+  test.provider("sends no lost create again once another user owns the instance", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.instance.ownerId = SCOPE.userId;
+      once("organization.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const pending = (yield* recorded(stack))!.attr;
+      fake.instance.ownerId = "user-other";
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.OrganizationUnsupported",
+        reason: "instanceOwner",
+      });
+      // It looked for the token first, and keeps it for a later deploy.
+      expect(fake.count("organization.all")).toBe(2);
+      expect(fake.count("organization.create")).toBe(1);
+      expect((yield* recorded(stack))!.attr).toEqual(pending);
+    }),
+  );
+});
+
+describe("Organization create denials", () => {
+  for (const [message, reason, instanceOwnerId] of [
+    ["Only the instance owner can create an organization", "instanceOwner", SCOPE.userId],
+    ["Only the organization owner can create an organization", "role", undefined],
+  ] as const) {
+    test.provider(`reads Dokploy's ${reason} denial as one that made nothing`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        // Admitted, then refused: the instance owner or the role changed
+        // since the scope was read.
+        fake.instance.ownerId = instanceOwnerId;
+        once("organization.create", () => failure("organization.create", 403, message));
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.OrganizationUnsupported", reason });
+        expect(organizationCalls()).toEqual(["organization.create"]);
+      }),
+    );
+  }
+
+  for (const [title, reply] of [
+    [
+      "another denial of Dokploy's",
+      failure("organization.create", 403, "Only the instance owner can create organizations"),
+    ],
+    [
+      "a proxy's page",
+      { status: 403, body: "<html>Only the instance owner can create an organization</html>" },
+    ],
+    [
+      "a denial of another procedure",
+      failure("organization.update", 403, "Only the instance owner can create an organization"),
+    ],
+  ] as const) {
+    test.provider(`looks for the token after ${title}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        once("organization.create", () => reply);
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.OrganizationCreateUnconfirmed", fqn: "Org" });
+        expect(organizationCalls()).toEqual(["organization.create", "organization.all"]);
+      }),
+    );
+  }
+});
+
 describe("Organization interruptions", () => {
   test.provider("keeps the token in state before the create is sent", (stack) =>
     Effect.gen(function* () {

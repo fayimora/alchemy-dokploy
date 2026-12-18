@@ -111,10 +111,12 @@ export class OrganizationInvalidProps extends Data.TaggedError("Dokploy.Organiza
 /**
  * The declaration asks for something this provider does not do: adopt an
  * existing organization, run on Dokploy Cloud, or create one with an API
- * key that is not an owner's or an admin's. Nothing was written.
+ * key whose user Dokploy does not let create one: on v0.31.5 and later
+ * anyone but the instance owner (`instanceOwner`), on v0.31.4 a member
+ * (`role`). Nothing was written to Dokploy.
  */
 export class OrganizationUnsupported extends Data.TaggedError("Dokploy.OrganizationUnsupported")<{
-  readonly reason: "adoption" | "cloud" | "role";
+  readonly reason: "adoption" | "cloud" | "role" | "instanceOwner";
 }> {
   override get message() {
     switch (this.reason) {
@@ -124,6 +126,8 @@ export class OrganizationUnsupported extends Data.TaggedError("Dokploy.Organizat
         return "Dokploy Cloud is not supported for organizations, so nothing was written.";
       case "role":
         return "Creating a Dokploy organization needs an owner's or an admin's API key, so nothing was written.";
+      case "instanceOwner":
+        return "Only the instance owner can create an organization on Dokploy v0.31.5 or later. Use the instance owner's API key. Nothing was written.";
     }
   }
 }
@@ -332,8 +336,9 @@ export const checkProps = Effect.fn(function* (props: OrganizationProps) {
  * delete skips its own clean-up of containers, Traefik files and
  * schedules, and the stack's key cannot see inside the organization to
  * prove it empty. Existing organizations cannot be adopted; read one with
- * `Dokploy.Organization.lookup({ organizationId })`. Needs an owner's or
- * an admin's API key, and not on Dokploy Cloud.
+ * `Dokploy.Organization.lookup({ organizationId })`. Creating one needs
+ * the instance owner's API key on Dokploy v0.31.5 and later, and an
+ * owner's or an admin's on v0.31.4. Not on Dokploy Cloud.
  *
  * @example
  * ```typescript
@@ -480,17 +485,29 @@ const claim = Effect.fn(function* (
   } satisfies Identified;
 });
 
-/** Refuse Dokploy Cloud and an API key that is not an owner's or an admin's. */
+/**
+ * v0.31.4 reports only the organization role. Keep its owner/admin check.
+ * Later releases check instance ownership only for new organizations.
+ */
 const admit = Effect.fn(function* (stamp: TargetStamp) {
   if (stamp.instanceId === undefined) {
     return yield* new OrganizationUnsupported({ reason: "cloud" });
   }
   const scope = yield* currentScope;
-  if (scope.role !== "owner" && scope.role !== "admin") {
+  if (scope.isInstanceOwner === undefined && scope.role !== "owner" && scope.role !== "admin") {
     return yield* new OrganizationUnsupported({ reason: "role" });
   }
   return scope;
 });
+
+/**
+ * Check instance ownership after recovery. A change of instance owner
+ * must not block recovery or updates to an organization the user owns.
+ */
+const admitCreate = (scope: Scope) =>
+  scope.isInstanceOwner === false
+    ? Effect.fail(new OrganizationUnsupported({ reason: "instanceOwner" }))
+    : Effect.void;
 
 /**
  * Bring the organization to the props: check it is not the key's own and
@@ -615,6 +632,7 @@ export const OrganizationProvider = () =>
       if (current === undefined) {
         // The token is in state before the create is sent, and a retry
         // claims only an organization that holds it: never one by its name.
+        yield* admitCreate(scope);
         const token = pending?.attempt ?? randomUUID();
         const attempt: OrganizationAttempt = {
           attempt: token,
@@ -644,6 +662,11 @@ export const OrganizationProvider = () =>
           // A 400 is an answer: Dokploy refused, and inserted nothing.
           if (refused._tag === "Dokploy.RequestFailed" && refused.reason === "BadRequest") {
             return yield* refused;
+          }
+          // So is Dokploy's own denial: it is checked before the insert,
+          // as when the instance owner changed since the scope was read.
+          if (refused._tag === "Dokploy.OrganizationCreateDenied") {
+            return yield* new OrganizationUnsupported({ reason: refused.reason });
           }
           const found = yield* findAttempt(token);
           if (found === undefined) return yield* new OrganizationCreateUnconfirmed({ fqn });

@@ -131,6 +131,96 @@ const readable = () => {
 
 const TOKEN = /^alchemy-attempt-[0-9a-f]{32}$/;
 
+describe("Backup across Dokploy releases", () => {
+  test.provider("blocks a manual dump but not a listing on an unreviewed release", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ enabled: false }));
+      fake.backupState.version = "v0.31.13";
+      yield* Effect.gen(function* () {
+        expect(yield* Effect.flip(runBackup(backup))).toMatchObject({
+          _tag: "Dokploy.UntestedDokployVersion",
+          version: "v0.31.13",
+        });
+        expect(fake.count("backup.manualBackupPostgres")).toBe(0);
+        expect(yield* listBackupFiles(backup)).toEqual([]);
+      }).pipe(
+        Effect.provide(Layer.fresh(layer())),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+      );
+      fake.backupState.version = "v0.31.4";
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider("reuses the backup after a panel upgrade without moving old files", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.backupState.version = "v0.31.7";
+      const backup = yield* stack.deploy(declare({ enabled: false }));
+      yield* runBackup(backup);
+      const [oldKey] = fake.files.keys();
+      expect(oldKey).toContain(`${backup.databaseAppName}/${backup.prefix}/`);
+
+      // A new provider process reads the upgraded panel with unchanged stack state.
+      fake.backupState.version = "v0.31.12";
+      const upgraded = Layer.fresh(layer());
+      yield* Effect.gen(function* () {
+        expect(yield* (yield* Target).version).toBe("v0.31.12");
+        expect(yield* listBackupFiles(backup)).toEqual([]);
+        yield* runBackup(backup);
+        const [dump] = yield* listBackupFiles(backup);
+        expect([...fake.files.keys()]).toEqual([
+          oldKey,
+          `${backup.prefix}/${backup.databaseAppName}/${dump!.name}`,
+        ]);
+      }).pipe(Effect.provide(upgraded));
+      expect([...fake.backups.keys()]).toEqual([backup.backupId]);
+      yield* stack.destroy();
+      expect(fake.files.size).toBe(2);
+    }),
+  );
+
+  for (let patch = 4; patch <= 12; patch++) {
+    const version = `v0.31.${patch}`;
+    test.provider(`checks the actual upload folder on ${version}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.backupState.version = version;
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        const { prefix, databaseAppName, appName, markerValue } = backup;
+        const folder =
+          patch < 8 ? `${databaseAppName}/${prefix}/` : `${prefix}/${databaseAppName}/`;
+        yield* runBackup(backup);
+        const names = (yield* listBackupFiles(backup)).map((file) => file.name);
+        expect(names).toHaveLength(1);
+        expect(
+          names[0]!.startsWith(patch < 8 ? `${markerValue}-` : `${appName}-${markerValue}-`),
+        ).toBe(true);
+        expect([...fake.files.keys()]).toEqual([`${folder}${names[0]}`]);
+
+        // The dashboard default writes directly under the database name.
+        // That contains this job's folder only on the older releases.
+        fake.addBackup("peer", "postgres", "pg1", { prefix: "/" });
+        if (patch >= 8) {
+          expect(yield* listBackupFiles(backup)).toHaveLength(1);
+          // A destination root equal to our prefix puts the peer in our exact folder.
+          fake.addDestination("alias", { bucket: `alchemy-test-bucket/${prefix}` });
+          fake.backups.get("peer")!.destinationId = "alias";
+        }
+        const conflict = { _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["peer"] };
+        expect(yield* Effect.flip(runBackup(backup))).toMatchObject(conflict);
+        expect(yield* Effect.flip(stack.deploy(declare({ enabled: false })))).toMatchObject(
+          conflict,
+        );
+        expect(fake.files.size).toBe(1);
+        yield* stack.destroy();
+        expect([...fake.backups.keys()]).toEqual(["peer"]);
+      }),
+    );
+  }
+});
+
 describe("Backup create, update and destroy", () => {
   test.provider("creates disabled with a token, then writes the whole backup", (stack) =>
     Effect.gen(function* () {

@@ -1,14 +1,28 @@
 /**
  * Where a backup or a volume backup writes in its bucket, and whether two
- * such places overlap. A database backup's retention deletes the oldest
+ * such places overlap. Before v0.31.8, database retention deleted the oldest
  * dumps directly in its folder, whoever wrote them, and every subfolder
- * whole; a volume backup's deletes the oldest tars of its volume name in
- * its folder. So a folder that equals, contains or sits inside another
- * backup's is not safe from that backup's retention, now or once someone
- * turns it on.
+ * whole. Newer releases filter by name but still match legacy dumps.
+ * Keep folders apart even when neither backup has retention enabled.
  */
 
-/** A folder in a bucket, as `<root><service appName>/<prefix>/`. */
+export type BackupLayout = "service-first" | "prefix-first";
+
+/**
+ * Dokploy reversed the order for dumps and volume archives in v0.31.8.
+ * Keep the old layout on older panels used with the explicit override.
+ * This determines paths only. Target checks the exact release before writes.
+ */
+export const backupLayout = (version: string): BackupLayout => {
+  const release = /^v(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!release) return "service-first";
+  const major = Number(release[1]);
+  const minor = Number(release[2]);
+  const patch = Number(release[3]);
+  return major > 0 || minor > 31 || (minor === 31 && patch >= 8) ? "prefix-first" : "service-first";
+};
+
+/** A folder relative to the bucket, including the destination's root. */
 export interface Folder {
   /** The folder's key prefix, ending in `/`. */
   readonly path: string;
@@ -32,13 +46,22 @@ export const normalizePrefix = (prefix: string): string => {
 const segments = (path: string) => path.slice(0, -1).split("/");
 
 /**
- * The folder a backup with `prefix` writes to under `serviceAppName`: the
+ * The folder a backup writes to. The service name is the
  * database's `appName` for a database backup, `<compose appName>_<service>`
  * for a Compose service, the row's own `appName` for a web-server backup.
  * `root` is its destination's (see {@link storageOf}).
  */
-export const folderOf = (serviceAppName: string, prefix: string | null, root = ""): Folder => {
-  const path = `${root}${serviceAppName}/${normalizePrefix(prefix ?? "")}`;
+export const folderOf = (
+  serviceAppName: string,
+  prefix: string | null,
+  root = "",
+  layout: BackupLayout = "service-first",
+): Folder => {
+  const directory = normalizePrefix(prefix ?? "");
+  const path =
+    layout === "prefix-first"
+      ? `${root}${directory}${serviceAppName}/`
+      : `${root}${serviceAppName}/${directory}`;
   return {
     path,
     unbounded: segments(path).some((part) => part === "" || part === "." || part === ".."),

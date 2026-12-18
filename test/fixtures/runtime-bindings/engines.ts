@@ -32,7 +32,12 @@ const check = (connection: Dokploy.DatabaseConnection, login: Login) =>
  */
 const mysqlLogin: Login = async (url, signal) => {
   signal.throwIfAborted();
-  const connection = mysql.createConnection({ uri: url, connectTimeout: 3_000 });
+  const connection = mysql.createConnection({
+    uri: url,
+    connectTimeout: 3_000,
+    // MySQL 8.4 needs TLS for a fresh login. This test container signs its own certificate.
+    ssl: { rejectUnauthorized: false },
+  });
   const close = () => connection.destroy();
   signal.addEventListener("abort", close);
   try {

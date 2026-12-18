@@ -10,7 +10,7 @@ import {
   refuseScopeOrganization,
 } from "../src/internal/OrgScope.ts";
 import { failAgainst, fakeDokploy, fixtureReply, type ApiCall, type Reply } from "./fakeDokploy.ts";
-import { fakeOrg, INVITATION_CANARY, KEY_CANARY, SCOPE } from "./fakeOrg.ts";
+import { failure, fakeOrg, INVITATION_CANARY, KEY_CANARY, SCOPE } from "./fakeOrg.ts";
 import { secretTrail } from "./secretTrail.ts";
 
 // Against the fake of `fakeOrg.ts` and the probes' answers in
@@ -64,6 +64,22 @@ describe("user", () => {
         userId: "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
         role: "owner",
       });
+      expect(yield* againstAll(routes, UserApi.scope())).not.toHaveProperty("isInstanceOwner");
+    }),
+  );
+
+  it.effect("reads whether the key's user owns the instance, as v0.31.5 and later say", () =>
+    Effect.gen(function* () {
+      const reply = fixture("organization/user.get.key-of-new-organization");
+      for (const isInstanceOwner of [true, false]) {
+        const body = { ...(reply.body as object), isInstanceOwner };
+        expect(
+          yield* againstAll({ "user.get": { status: 200, body } }, UserApi.scope()),
+        ).toMatchObject({ role: "owner", isInstanceOwner });
+      }
+      fake.reset();
+      fake.instance.ownerId = "user-other";
+      expect(yield* run(UserApi.scope())).toEqual({ ...scope, isInstanceOwner: false });
     }),
   );
 
@@ -114,7 +130,8 @@ describe("user", () => {
       const userId = yield* run(
         UserApi.createUserWithCredentials({
           email: "alchemy-test-a@example.com",
-          password: Redacted.make("alchemy-test-password"),
+          // Strong enough for v0.31.5 and later, which ask for every class.
+          password: Redacted.make("Alchemy-test-password-1"),
           role: "member",
         }),
       );
@@ -129,7 +146,7 @@ describe("user", () => {
   it.effect("creates an account, sending the password only in the request", () =>
     Effect.gen(function* () {
       fake.reset();
-      const password = Redacted.make("alchemy-test-password-canary");
+      const password = Redacted.make("Alchemy-test-password-canary-1");
       const trail = yield* secretTrail(fake.layer, [
         UserApi.createUserWithCredentials({
           email: "alchemy-test-b@example.com",
@@ -143,10 +160,10 @@ describe("user", () => {
         }),
       ]);
       expect(trail.exits).toEqual(["Success", "Failure"]);
-      expect(trail.text).not.toContain("alchemy-test-password-canary");
+      expect(trail.text).not.toContain("Alchemy-test-password-canary-1");
       expect(fake.bodies("user.createUserWithCredentials")[0]).toEqual({
         email: "alchemy-test-b@example.com",
-        password: "alchemy-test-password-canary",
+        password: "Alchemy-test-password-canary-1",
         role: "admin",
       });
       const error = yield* failAgainst(
@@ -346,6 +363,46 @@ describe("organization", () => {
         { organizationId: created.id, name: "alchemy-test-c", defaultRole: null },
       ]);
       expect(yield* run(OrganizationApi.one(created.id))).toEqual(renamed);
+    }),
+  );
+
+  it.effect("reads Dokploy's denials of a create, and no other 403", () =>
+    Effect.gen(function* () {
+      const create = OrganizationApi.create({ name: "n" });
+      for (const [message, reason] of [
+        ["Only the instance owner can create an organization", "instanceOwner"],
+        ["Only the organization owner can create an organization", "role"],
+      ] as const) {
+        const error = yield* failAgainst(
+          "organization.create",
+          failure("organization.create", 403, message),
+          create,
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.OrganizationCreateDenied", reason });
+      }
+      const other = yield* failAgainst(
+        "organization.create",
+        failure("organization.create", 403, "Only the instance owner may"),
+        create,
+      );
+      expect(other).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "Forbidden" });
+      for (const reply of [
+        { status: 403, body: "<html>Only the instance owner can create an organization</html>" },
+        failure("organization.one", 403, "Only the instance owner can create an organization"),
+      ]) {
+        const proxied = yield* failAgainst("organization.create", reply, create);
+        expect(proxied._tag).not.toBe("Dokploy.OrganizationCreateDenied");
+      }
+      // The fake denies as each release does.
+      fake.reset();
+      fake.members.get(SCOPE.id)!.role = "member";
+      expect(yield* run(create).pipe(Effect.flip)).toMatchObject({ reason: "role" });
+      fake.reset();
+      fake.instance.ownerId = "user-other";
+      expect(yield* run(create).pipe(Effect.flip)).toMatchObject({ reason: "instanceOwner" });
+      fake.instance.ownerId = SCOPE.userId;
+      fake.members.get(SCOPE.id)!.role = "member";
+      yield* run(create);
     }),
   );
 

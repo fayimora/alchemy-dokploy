@@ -10,6 +10,7 @@ export default async function setup(): Promise<void> {
   const remote = await assertRemoteWitness({
     url: process.env.DOKPLOY_URL,
     apiKey: process.env.DOKPLOY_API_KEY,
+    expectedVersion: process.env.DOKPLOY_TEST_VERSION,
   });
   const hours = Math.floor((Date.now() - Date.parse(remote.createdAt)) / 3_600_000);
   console.log(

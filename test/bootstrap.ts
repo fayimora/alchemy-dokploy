@@ -178,7 +178,8 @@ const signIn = async (): Promise<string> => {
   const admin = {
     name: "Test Owner",
     email: "owner@alchemy-dokploy-test.example",
-    password: randomBytes(24).toString("base64url"),
+    // v0.31.5+ requires upper and lower case, a digit and a symbol.
+    password: `Aa1!${randomBytes(24).toString("base64url")}`,
   };
   writePrivate(ADMIN_PATH, `${JSON.stringify(admin, null, 2)}\n`);
   const response = await post("/api/auth/sign-up/email", admin);

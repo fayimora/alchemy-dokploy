@@ -85,7 +85,12 @@ describe("redirects", () => {
         const recordPath = join(dir, "target.json");
         writeFileSync(
           recordPath,
-          JSON.stringify({ origin: servers.originUrl, organizationId: "org", marker: "marker" }),
+          JSON.stringify({
+            origin: servers.originUrl,
+            organizationId: "org",
+            marker: "marker",
+            dokployVersion: "v0.31.12",
+          }),
         );
         const refused = yield* Effect.promise(() =>
           assertTestTarget({ url: servers.originUrl, apiKey: FAKE_KEY, recordPath }).then(

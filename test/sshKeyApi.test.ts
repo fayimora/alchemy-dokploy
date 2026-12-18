@@ -1,9 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import * as SshKeyApi from "../src/api/sshKey.ts";
-import { failAgainst, fixtureReply } from "./fakeDokploy.ts";
+import { failAgainst, fakeDokploy, fixtureReply, refusal } from "./fakeDokploy.ts";
 import { fakeSshKey, PUBLIC_KEY, SSH_CANARY } from "./fakeSshKey.ts";
 import { secretTrail } from "./secretTrail.ts";
+import { exportedWithValue, recordingTracer } from "./telemetry.ts";
 
 // Against the fake of `fakeSshKey.ts`, which answers as the probes of
 // `probes/fixtures/deps-a/ssh-key/` show, private keys included.
@@ -39,6 +40,26 @@ describe("sshKey", () => {
           publicKey: PUBLIC_KEY,
         },
       ]);
+    }),
+  );
+
+  it.effect("discards the v0.31.11 create row before the span ends", () =>
+    Effect.gen(function* () {
+      const reply = fakeDokploy({
+        "sshKey.create": {
+          status: 200,
+          body: { ...pair, sshKeyId: "new-key", privateKey: "" },
+        },
+      });
+      const traced = recordingTracer();
+      const created = yield* SshKeyApi.create(pair).pipe(
+        Effect.withTracer(traced.tracer),
+        Effect.provide(reply.layer),
+      );
+      expect(created).toBeUndefined();
+      expect(reply.calls["sshKey.create"]).toBe(1);
+      expect(traced.spans.map((span) => span.name)).toContain("Dokploy.sshKey.create");
+      expect(traced.spans.map(exportedWithValue).join("\n")).not.toContain("new-key");
     }),
   );
 
@@ -96,6 +117,25 @@ describe("sshKey", () => {
       expect(JSON.stringify(row)).not.toContain(SSH_CANARY);
       expect(fake.applications.get("a1")!.customGitSSHKeyId).toBeNull();
       expect(fake.servers.get("s1")!.sshKeyId).toBeNull();
+    }),
+  );
+
+  it.effect("reports a cloud server blocking deletion, not a missing key", () =>
+    Effect.gen(function* () {
+      const error = yield* failAgainst(
+        "sshKey.remove",
+        refusal(
+          "sshKey.remove",
+          400,
+          "This SSH key is used by a cloud server and cannot be deleted.",
+        ),
+        SshKeyApi.remove("k1"),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        reason: "BadRequest",
+        description: "a cloud server still uses the SSH key",
+      });
     }),
   );
 

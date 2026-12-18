@@ -8,8 +8,8 @@ import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps schedules, and the applications and
-// Compose services they run in, in memory, and answers as Dokploy v0.31.4
-// does (`probes/fixtures/compose/schedules/`, `routers/schedule.ts`,
+// Compose services they run in, in memory. It enforces v0.31.5 target rules
+// with v0.31.4 replies (`probes/fixtures/compose/schedules/`, `routers/schedule.ts`,
 // `services/schedule.ts`). Like Dokploy's process, it keeps a job for each
 // enabled row: a create registers one only for an enabled row, an update
 // cancels the row's job and registers it again while enabled, and a
@@ -177,6 +177,10 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     "schedule.create": (body) => {
       const refused = invalidInput("schedule.create", body);
       if (refused !== undefined) return refused;
+      const targets = ["application", "compose", "server"].filter((kind) => body[`${kind}Id`]);
+      if (targets.length !== 1 || targets[0] !== body.scheduleType) {
+        return refusal("schedule.create", 400, "Invalid schedule target");
+      }
       const serviceId = body.applicationId ?? body.composeId;
       if (!applications.has(serviceId) && !composes.has(serviceId)) {
         return missingService("schedule.create");
@@ -197,6 +201,10 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
       const { scheduleId, ...fields } = body;
       const row = schedules.get(scheduleId);
       if (row === undefined) return missingSchedule("schedule.update");
+      const target = ["scheduleType", "applicationId", "composeId", "serverId"];
+      if (target.some((key) => fields[key] !== undefined && (fields[key] || null) !== row[key])) {
+        return refusal("schedule.update", 400, "The target of a schedule cannot be changed");
+      }
       Object.assign(row, fields);
       register(row);
       return ok(row);

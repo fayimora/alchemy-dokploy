@@ -2,7 +2,12 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Logger, References } from "effect";
 import * as BackupApi from "../src/api/backup.ts";
 import { against, failAgainst, fakeDokploy, fixtureReply, type Reply } from "./fakeDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // Fixtures are under `probes/fixtures/backups/`. They keep only some fields
 // of the nested rows, so `full` adds the rest as the fixtures record them by
@@ -38,6 +43,7 @@ const full = (reply: Reply, change: (body: any) => void = () => {}): Reply => {
     ...body.destination,
     endpoint: `http://user:${CANARY}@Minio.invalid:9000/`,
     additionalFlags: [`--token=${CANARY}`],
+    encryptionEnabled: true,
   };
   change(body);
   return { ...reply, body };
@@ -137,6 +143,32 @@ describe("backup reads", () => {
           modifiedAt: "2026-12-01T06:08:13.012000000Z",
         },
       ]);
+    }),
+  );
+
+  it.effect("keeps the names and order of legacy, app-prefixed and encrypted dumps", () =>
+    Effect.gen(function* () {
+      const names = [
+        "backup-prod-x1y2z3-marker-2026-12-04T06-08-12-828Z.sql.gz.bin",
+        "backup-prod-x1y2z3-marker-2026-12-03T06-08-12-828Z.bson.gz.bin",
+        "backup-prod-x1y2z3-marker-2026-12-02T06-08-12-828Z.sql.gz",
+        "marker-2026-12-01T06-08-12-828Z.sql.gz",
+      ];
+      const body = names.map((Name, index) => ({
+        Name,
+        Path: Name,
+        Size: 500 - index,
+        ModTime: `2026-12-0${4 - index}T06:08:13.012000000Z`,
+        IsDir: false,
+      }));
+      const files = yield* against(
+        "backup.listBackupFilesByBackupId",
+        { status: 200, body },
+        BackupApi.filesOf("b-1"),
+      );
+      expect(files).toEqual(
+        body.map(({ Name, Size, ModTime }) => ({ name: Name, size: Size, modifiedAt: ModTime })),
+      );
     }),
   );
 });
@@ -286,6 +318,10 @@ describe("secrets in logs and spans", () => {
       failed.message = `pg_dump: ${CANARY}`;
       const debug = Layer.mergeAll(
         fakeDokploy({
+          "backup.create": {
+            status: 200,
+            body: { ...write, backupId: "b-1", metadata: { databasePassword: CANARY } },
+          },
           "backup.one": full(fixture("backup/backup.one"), (body) => {
             body.metadata = { postgres: { databasePassword: CANARY } };
           }),
@@ -298,15 +334,21 @@ describe("secrets in logs and spans", () => {
       const traced = recordingTracer();
       const run = <A, E>(call: Effect.Effect<A, E, any>) =>
         Effect.exit(call.pipe(Effect.withTracer(traced.tracer), Effect.provide(debug)));
+      const created = yield* run(BackupApi.create("postgres", "pg-1", write));
+      expect(created).toMatchObject({ _tag: "Success", value: undefined });
       const read = yield* run(BackupApi.one("lDSlAf2uRxLF4c-fXARyY"));
       const ran = yield* run(BackupApi.manualRun("postgres", "lDSlAf2uRxLF4c-fXARyY"));
       expect(read._tag).toBe("Success");
       expect(ran._tag).toBe("Failure");
-      expect(JSON.stringify([read, ran])).not.toContain("canary");
+      expect(JSON.stringify([created, read, ran])).not.toContain("canary");
       expect(logged.some((line) => line.includes(CANARY))).toBe(false);
-      expect(traced.spans.some((span) => exported(span).includes(CANARY))).toBe(false);
+      expect(traced.spans.some((span) => exportedWithValue(span).includes(CANARY))).toBe(false);
       expect(traced.spans.map((span) => span.name)).toEqual(
-        expect.arrayContaining(["Dokploy.backup.one", "Dokploy.backup.manualBackupPostgres"]),
+        expect.arrayContaining([
+          "Dokploy.backup.create",
+          "Dokploy.backup.one",
+          "Dokploy.backup.manualBackupPostgres",
+        ]),
       );
     }),
   );

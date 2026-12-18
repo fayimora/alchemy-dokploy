@@ -192,6 +192,9 @@ const ServiceInspect = Schema.Struct({
               Type: Schema.String,
               Source: Schema.optional(Schema.String),
               Target: Schema.String,
+              TmpfsOptions: Schema.optional(
+                Schema.Struct({ SizeBytes: Schema.optional(Schema.Number) }),
+              ),
               // Docker keeps a volume mount's subdirectory in the service
               // spec (`daemon/cluster/convert/container.go:129,418` in
               // moby/moby v28.5.1).
@@ -228,7 +231,9 @@ const ServiceInspect = Schema.Struct({
       }),
     ),
   }),
-  UpdateStatus: Schema.optional(Schema.Struct({ State: Schema.String })),
+  UpdateStatus: Schema.optional(
+    Schema.Struct({ State: Schema.String, StartedAt: Schema.optional(Timestamp) }),
+  ),
 });
 
 /**
@@ -283,6 +288,8 @@ export interface ServiceMount {
    * `VolumeOptions.Subpath`. Left out, or empty, the whole volume is.
    */
   readonly subpath?: string;
+  /** The size of a tmpfs, in bytes, when set. */
+  readonly tmpfsBytes?: number;
 }
 
 /** Swarm settings as Docker reports them; a field Docker leaves out is absent. */
@@ -310,6 +317,8 @@ export interface Service {
   readonly replicas: number | undefined;
   /** `UpdateStatus.State`, or `undefined` before the service's first update. */
   readonly updateState: string | undefined;
+  /** When this update started, in milliseconds since the epoch. */
+  readonly updateStartedAt?: number;
   /** The entrypoint's words joined by spaces, as Dokploy stores them, or `null` for the image's. */
   readonly command: string | null;
   /** The arguments, or none for the image's. They may hold secrets: compare them, never show them. */
@@ -367,6 +376,9 @@ const toService = (inspect: typeof ServiceInspect.Type): Service => {
     image: ContainerSpec.Image,
     replicas: Mode.Replicated?.Replicas,
     updateState: inspect.UpdateStatus?.State,
+    ...(inspect.UpdateStatus?.StartedAt === undefined
+      ? {}
+      : { updateStartedAt: inspect.UpdateStatus.StartedAt }),
     command:
       ContainerSpec.Command === undefined || ContainerSpec.Command.length === 0
         ? null
@@ -394,6 +406,9 @@ const toService = (inspect: typeof ServiceInspect.Type): Service => {
       type: mount.Type,
       source: mount.Source,
       target: mount.Target,
+      ...(mount.TmpfsOptions?.SizeBytes === undefined
+        ? {}
+        : { tmpfsBytes: mount.TmpfsOptions.SizeBytes }),
       ...(mount.VolumeOptions?.Subpath === undefined
         ? {}
         : { subpath: mount.VolumeOptions.Subpath }),

@@ -47,6 +47,7 @@ export const readTargetRecord = (path: string = TARGET_RECORD_PATH): TargetRecor
   if (
     typeof record.origin !== "string" ||
     typeof record.organizationId !== "string" ||
+    typeof record.dokployVersion !== "string" ||
     typeof record.marker !== "string" ||
     record.marker === ""
   ) {
@@ -81,8 +82,8 @@ const field = (value: unknown, key: string): unknown =>
  * no request at all unless the origin already matches the record, and it only
  * ever reads.
  *
- * Three things must hold: the origin is the recorded one, the key belongs to
- * the recorded organization, and that organization's name is the recorded
+ * The origin and release must match the record, the key must belong to
+ * the recorded organization, and that organization's name must be the recorded
  * marker. The organization id and marker carry the check when the origin is a
  * loopback tunnel, which could point anywhere.
  */
@@ -90,6 +91,7 @@ export const assertTestTarget = async (input: {
   readonly url: string | undefined;
   readonly apiKey: string | undefined;
   readonly recordPath?: string;
+  readonly expectedVersion?: string;
 }): Promise<TargetRecord> => {
   const record = readTargetRecord(input.recordPath);
   if (input.url === undefined || input.url === "") return refuse("DOKPLOY_URL is not set.");
@@ -118,6 +120,13 @@ export const assertTestTarget = async (input: {
   );
   if (field(organization, "name") !== record.marker) {
     return refuse("the organization does not carry the recorded marker.");
+  }
+  const version = await getJson(`${origin}/api/settings.getDokployVersion`, input.apiKey);
+  if (version !== record.dokployVersion) {
+    return refuse("the panel version differs from the bootstrap record.");
+  }
+  if (input.expectedVersion && version !== input.expectedVersion) {
+    return refuse(`expected Dokploy ${input.expectedVersion}, found ${version}.`);
   }
   return record;
 };
@@ -194,6 +203,7 @@ interface RemoteCheckInput {
   readonly url: string | undefined;
   readonly apiKey: string | undefined;
   readonly recordPath?: string;
+  readonly expectedVersion?: string;
   readonly remoteRecordPath?: string;
 }
 

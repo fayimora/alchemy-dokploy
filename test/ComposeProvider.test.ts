@@ -452,7 +452,19 @@ describe("Compose refusals before any write", () => {
     ["command", { command: "up -d" }],
     ["sourceType", { sourceType: "github" }],
     ["randomize", { randomize: true }],
-    ["serviceNetworks", { serviceNetworks: [{ serviceName: "web" }] }],
+    [
+      "serviceNetworks",
+      {
+        serviceNetworks: [
+          {
+            serviceName: "web",
+            networkIds: [],
+            detachDokployNetwork: false,
+            attachDokployNetwork: true,
+          },
+        ],
+      },
+    ],
     ["mounts", { mounts: [{ mountId: "m1" }] }],
     ["composePath", { composePath: "./other.yml" }],
   ] as const) {
@@ -1061,6 +1073,97 @@ const ROUTE = { main: { service: "web", host: "web.remote.invalid", port: 80 } }
 
 /** The Docker and node reads that went anywhere but {@link SERVER}. */
 const elsewhere = () => fake.asked.filter((call) => call.serverId !== SERVER);
+
+describe("Compose registry logins", () => {
+  const registry = (registryId: string, registryUrl: string) => ({
+    registryId,
+    registryUrl,
+    registryName: "private-name",
+    username: "private-user",
+    organizationId: stamp.organizationId,
+    registryType: "cloud",
+    imagePrefix: null,
+  });
+
+  const onRelease = (version: string) => {
+    fake.reset();
+    fake.addServer(SERVER);
+    fake.intercepts["settings.getDokployVersion"] = () => ok(version);
+  };
+
+  test.provider("checks every saved destination before a remote create from v0.31.6", (stack) =>
+    Effect.gen(function* () {
+      for (const [version, address] of [
+        ["v0.31.6", "localhost:5000"],
+        ["v0.31.7", "10.2.3.4"],
+        ["v0.31.8", "images.internal"],
+        ["v0.31.9", "169.254.1.2"],
+        ["v0.31.10", "registry"],
+        ["v0.31.11", "127.1:1234"],
+        ["v0.31.12", "http://private-user:secret@registry.example.com"],
+      ] as const) {
+        onRelease(version);
+        fake.intercepts["registry.all"] = () =>
+          ok([registry("hub", ""), registry("public", "ghcr.io"), registry("unsafe", address)]);
+        const error = yield* Effect.flip(stack.deploy(remote()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ComposeRemoteCredentialRefused",
+          serverId: SERVER,
+          registryId: "unsafe",
+        });
+        expect(JSON.stringify(error) + error.message).not.toMatch(
+          /private-user|private-name|secret/,
+        );
+        expect(fake.writes()).toEqual([]);
+      }
+    }),
+  );
+
+  test.provider("does not list registries before v0.31.6 or on the Dokploy host", (stack) =>
+    Effect.gen(function* () {
+      onRelease("v0.31.4");
+      yield* stack.deploy(remote());
+      fake.intercepts["settings.getDokployVersion"] = () => ok("v0.31.5");
+      yield* stack.deploy(remote({ composeFile: file("b") }));
+      yield* stack.destroy();
+      fake.intercepts["settings.getDokployVersion"] = () => ok("v0.31.12");
+      yield* stack.deploy(declare());
+      expect(fake.count("compose.deploy")).toBe(3);
+      expect(fake.count("registry.all")).toBe(0);
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider(
+    "checks again before updates and before sending a rollout, never on delete",
+    (stack) =>
+      Effect.gen(function* () {
+        onRelease("v0.31.12");
+        fake.intercepts["registry.all"] = () =>
+          ok([registry("hub", ""), registry("public", "registry.example.com:5000")]);
+        yield* stack.deploy(remote());
+        const before = fake.writes().length;
+        const change = () => stack.deploy(remote({ composeFile: file("b") }));
+        once("registry.all", () => notFound("registry.all", "unavailable"));
+        expect(yield* Effect.flip(change())).toMatchObject({ operation: "registry.all" });
+        expect(fake.writes()).toHaveLength(before);
+
+        once("compose.update", (_body, _url, real) => {
+          fake.intercepts["registry.all"] = () => ok([registry("added", "localhost:5000")]);
+          return real();
+        });
+        expect(yield* Effect.flip(change())).toMatchObject({
+          _tag: "Dokploy.ComposeRemoteCredentialRefused",
+          registryId: "added",
+        });
+        expect(fake.writes().slice(before)).toEqual(["compose.update"]);
+        expect((yield* recorded(stack))!.attr.rolloutPending).toBe(true);
+        const reads = fake.count("registry.all");
+        yield* stack.destroy();
+        expect(fake.count("registry.all")).toBe(reads);
+      }),
+  );
+});
 
 describe("Compose on a remote server", () => {
   test.provider(

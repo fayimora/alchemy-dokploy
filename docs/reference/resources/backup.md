@@ -98,7 +98,14 @@ To keep backing up the database after a transfer or a change to the server's reg
 
 ## Folder
 
-Each backup writes to `<database appName>/<prefix>/` in its bucket. The provider generates the prefix once per backup.
+The provider generates the prefix once per backup. The panel version determines the folder:
+
+| Dokploy version | Folder |
+| --- | --- |
+| v0.31.4 through v0.31.7 | `<database appName>/<prefix>/` |
+| v0.31.8 through v0.31.12 | `<prefix>/<database appName>/` |
+
+After you upgrade across v0.31.8, Dokploy writes and lists dumps in the new folder. Neither Dokploy nor the provider moves old dumps. Check the old folder in your bucket if you need one.
 
 Dokploy takes the first segment of a destination's bucket field, after any leading slashes, as the bucket. It takes the rest as a path in front of the folder. A bucket field such as `archive/orders` therefore writes under `orders/` in `archive`. The provider compares folders with that path included.
 
@@ -115,7 +122,7 @@ The check reads these backups, each with the storage of the destination that it 
 - Every backup and volume backup of the organization.
 - The web-server backups of the API key's user. Dokploy lists these from every organization of the user.
 
-Another backup that writes to the same bucket, in a folder that equals, contains, or sits inside this folder, fails the deploy with `BackupFolderAtRisk`. The error names the ids of the overlapping backups. The other backup's retention, now or once someone sets it, could delete this backup's dumps. This backup's retention could delete the other backup's dumps.
+Another backup that writes to the same bucket, in a folder that equals, contains, or sits inside this folder, fails the deploy with `BackupFolderAtRisk`. The error names the ids of the overlapping backups. Older releases can delete unrelated files during retention. Newer releases still match some legacy file names. The provider keeps retention off and refuses overlapping folders on all supported releases.
 
 The check has these limits:
 
@@ -128,14 +135,14 @@ The check has these limits:
 
 ### Files
 
-Each dump is `<database appName>/<prefix>/<markerValue>-<time>.sql.gz`. For Mongo, the extension is `.bson.gz`. The marker in `customName` starts every file name, so you can tell the backup's own dumps from anything else in the folder.
+Through v0.31.7, each dump is `<markerValue>-<time>.sql.gz`. Starting with v0.31.8, the name is `<backup appName>-<markerValue>-<time>.sql.gz`. Mongo uses `.bson.gz`. Encrypted destinations add `.bin`.
 
 ## Writes
 
 A create runs these steps:
 
 1. The provider records the token, the database, and the folder in state.
-2. It sends the backup disabled, with a random token in `customName`.
+2. It sends the backup disabled, with a random token in `customName`. It finds the row by that token even on v0.31.11 and later, when Dokploy returns the row.
 3. It sends a full write with every field, the ownership marker in `customName`, retention set to none, and the declared `enabled`.
 4. It reads the row. A field that the row does not hold fails with `BackupWriteNotApplied`. A retention count on the row fails the same way.
 

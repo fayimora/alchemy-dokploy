@@ -1,7 +1,8 @@
 import { Effect } from "effect";
 import type * as DestinationApi from "../api/destination.ts";
-import { bucketNameOf, folderOf, overlap, type Storage } from "./BackupFolder.ts";
+import { backupLayout, bucketNameOf, folderOf, overlap, type Storage } from "./BackupFolder.ts";
 import { readInventory } from "./BackupInventory.ts";
+import { Target } from "./Target.ts";
 
 // Checks a backup and a volume backup both run before they write. Each
 // resource passes the error it fails with.
@@ -55,8 +56,9 @@ export const checkFolder = Effect.fn(function* <E>(
   own: string | undefined,
   refuse: new (conflicts: FolderConflicts) => E,
 ) {
-  const folder = folderOf(serviceAppName, prefix, storage.root);
-  const risky = (yield* readInventory()).filter(
+  const layout = backupLayout(yield* (yield* Target).version);
+  const folder = folderOf(serviceAppName, prefix, storage.root, layout);
+  const risky = (yield* readInventory(layout)).filter(
     (row) => row.id !== own && row.bucketKey === storage.key && overlap(folder, row.folder),
   );
   if (risky.length > 0) {

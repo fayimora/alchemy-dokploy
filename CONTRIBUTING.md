@@ -52,7 +52,7 @@ The scripts work as follows:
 
 - **Firewall.** `infra:up` attaches the firewall when it creates the server. The firewall allows ports 22, 80, and 443 from the address of the machine that ran `infra:up`, and nothing else. If your address changes, run `infra:up` again.
 - **Panel.** The Dokploy panel listens on port 3000 over plain HTTP, and the first signup becomes the owner. The firewall never opens that port. You reach the panel only through the SSH tunnel.
-- **Installer.** `infra/up.sh` installs Dokploy with the official installer. It pins one Dokploy version, and the checksum of the installer script that was read. If the script changes upstream, the install stops until you update `INSTALLER_SHA256` in `infra/lib.sh`.
+- **Installer.** `infra/up.sh` installs Dokploy with the official installer. New servers use v0.31.12. To test an earlier supported release, export `DOKPLOY_TEST_VERSION` before setup and keep it set for the live suite. For example, use `export DOKPLOY_TEST_VERSION=v0.31.7`. The installer refuses to replace a different version. The live guard checks the version against the bootstrap record. If the script changes upstream, the install stops until you update `INSTALLER_SHA256` in `infra/lib.sh`.
 - **Target record.** `pnpm bootstrap` writes `.alchemy/dokploy-test-target.json`. `test/guard.ts` refuses any URL and key that do not match that record, so the suite cannot run against another instance by accident.
 
 Everything under `.alchemy/` is local and gitignored. The folder holds the Alchemy state for the server, an SSH key for the server, and the made-up owner login. The state is not encrypted, so treat the folder as secret.
