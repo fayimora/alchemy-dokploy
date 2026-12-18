@@ -41,7 +41,7 @@ const site = yield* Dokploy.Application("Site", {
 
 | Prop | Value | Default |
 |---|---|---|
-| `source` | `docker` for a Docker image, or a Git source such as `git`. See [Application sources](application-sources.md). | Required. |
+| `source` | `docker` for a Docker image, or a Git source such as `git`. With [`deployment: "external"`](application-sources.md#images-deployed-by-ci), CI selects the Docker image and starts deployments. See [Application sources](application-sources.md). | Required. |
 | `serverId` | The id of the remote server that builds and runs the application. For example, `serverId: edge.serverId`. | The Dokploy server. |
 | `command` | The entrypoint as a list of words. | The image's entrypoint. |
 | `args` | The arguments to the entrypoint. | The image's arguments. |
@@ -61,7 +61,7 @@ The provider always manages `command`, `args`, `replicas`, and `resources`.
 
 ## Attributes
 
-The attributes are `applicationId`, `appName`, `name`, `description`, `environmentId`, `projectId`, `serverId`, `nodeId`, `image`, `source`, `envFile`, `command`, `args`, `replicas`, `resources`, `envRevision`, `ports`, `mounts`, `mountsUnsettled`, `volumesVerified`, `volumesDetached`, `swarm`, `labels`, `labelKeys`, `labelsPending`, `labelsUnsettled`, `rollout`, `deploymentId`, `commit`, `serviceId`, `rolloutPending`, `portsPending`, `portsUnsettled`, `neverDeployed`, `markerValue`, `target`, `adopted`, and `claimed`.
+The attributes are `applicationId`, `appName`, `name`, `description`, `environmentId`, `projectId`, `serverId`, `nodeId`, `image`, `external`, `source`, `envFile`, `command`, `args`, `replicas`, `resources`, `envRevision`, `ports`, `mounts`, `mountsUnsettled`, `volumesVerified`, `volumesDetached`, `swarm`, `labels`, `labelKeys`, `labelsPending`, `labelsUnsettled`, `rollout`, `deploymentId`, `commit`, `serviceId`, `rolloutPending`, `portsPending`, `portsUnsettled`, `neverDeployed`, `markerValue`, `target`, `adopted`, and `claimed`.
 
 Identity and source:
 
@@ -70,6 +70,8 @@ Identity and source:
 - Each entry of `ports` carries its `portId`.
 - Each entry of `mounts` carries its `key`, `mountId`, `type`, and `mountPath`, with `volumeName` for a volume and `filePath` for a file. The attributes never hold a file's content, not even as a digest. State still stores the props as given, so it holds the content in plain text.
 - `envRevision` is a random value that changes whenever the env value changes. It is not derived from the values.
+- For [external deployments](application-sources.md#images-deployed-by-ci), `external.repository` names the repository CI uses. The `image` attribute records the image only if it belongs to that repository. Otherwise it is `null`. The rollout fields stay unset.
+- `external.autoDeploy` is present when a deploy webhook still needs disabling. `external.credentialsPending` tells the next deploy to reapply the declared pull credentials after adoption or an interrupted password change.
 - `source` is the source that the row holds. A Git URL that the provider does not accept reads as `null`, so its text never reaches state.
 - `commit` is the full hash of the commit that a Git build checked out. It is present when Dokploy has recorded the commit on the deployment by the time the rollout succeeds. It says what was cloned, not what the image holds. Switching to a Docker image clears it.
 - `serviceId` is the full id of the Swarm service that the last successful rollout ran on. It is only a hint, and the provider checks it every time it uses it.
@@ -182,6 +184,8 @@ If a create fails with `ApplicationNodeChanged`, the old machine may still run t
 If the retry finds no row for the earlier intent, Dokploy made no application on the old machine for that intent. The retry sends the create to the machine the server registration names now. The provider notes the replaced intent only if state still holds it when the create runs. The engine can clear the earlier intent first.
 
 ## Rollout
+
+This section applies to managed deployments. With [external Docker deployments](application-sources.md#images-deployed-by-ci), CI decides when to apply configuration changes to running containers.
 
 A deploy runs these steps in order:
 

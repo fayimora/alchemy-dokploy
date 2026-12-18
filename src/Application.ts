@@ -82,8 +82,10 @@ import {
   ApplicationInvalidProps,
   checkCredentials,
   checkGit,
+  checkImageRepository,
   checkKnownSource,
   gitRollout,
+  inRepository,
   invalid,
   isBuildSource,
   liveGit,
@@ -317,6 +319,8 @@ export interface ApplicationGitHubSource extends ApplicationBuildSource {
 /** A Docker image, optionally pulled with the application's own credentials. */
 export interface ApplicationDockerSource {
   type: "docker";
+  /** `managed`, the default: this resource writes the image and deploys it. */
+  deployment?: "managed";
   image: string;
   /**
    * Credentials for a private image. Dokploy logs the whole server in to
@@ -331,9 +335,30 @@ export interface ApplicationDockerSource {
   };
 }
 
+/**
+ * A Docker image that CI writes and deploys. This resource manages the
+ * rest of the application, but never writes its image or starts a rollout.
+ * CI must deploy configuration changes, twice for a published port move.
+ * The stored image must belong to `repository` or be unset before CI's
+ * first deploy. Otherwise the provider refuses the next write with
+ * `ApplicationImageOutsideRepository`.
+ */
+export interface ApplicationExternalDockerSource {
+  type: "docker";
+  deployment: "external";
+  /**
+   * The repository CI deploys from, such as `ghcr.io/acme/web`, with no
+   * tag or digest: CI picks those.
+   */
+  repository: string;
+  /** Pull credentials for a private repository, as {@link ApplicationDockerSource} takes them. */
+  credentials?: ApplicationDockerSource["credentials"];
+}
+
 /** A Docker image, or a repository Dokploy builds. */
 export type ApplicationSourceProps =
   | ApplicationDockerSource
+  | ApplicationExternalDockerSource
   | ApplicationGitSource
   | ApplicationGiteaSource
   | ApplicationGitLabSource
@@ -415,7 +440,8 @@ export interface ApplicationProps {
    * A Docker image, with pull credentials for a private one, or a
    * repository Dokploy builds: by Git URL, over SSH with a key, or through
    * a Gitea, GitLab or GitHub connection. A change of source clears the
-   * ids and credentials the old one set.
+   * ids and credentials the old one set. With `deployment: "external"`,
+   * CI writes and deploys the image, and this resource never does.
    */
   source: ApplicationSourceProps;
   /**
@@ -573,8 +599,20 @@ export interface ApplicationAttributes {
    * for an application on the Dokploy host.
    */
   nodeId?: string;
-  /** The image the application row holds. */
+  /** The image the application row holds; see `external`. */
   image: string | null;
+  /**
+   * Present while CI deploys the image: the repository its image must come
+   * from. `image` then holds the row's image only when it is one of that
+   * repository, and `rollout`, `deploymentId` and `serviceId` are absent.
+   */
+  external?: {
+    readonly repository: string;
+    /** A webhook still needs disabling, for example after marker-only adoption. */
+    readonly autoDeploy?: true;
+    /** A pull password may have changed during an unfinished update. */
+    readonly credentialsPending?: true;
+  };
   /** The source the application row holds. */
   source: ApplicationSource;
   /** Whether a Dockerfile build writes the env to a `.env` file. */
@@ -995,7 +1033,8 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
     | "buildServerId"
     | "createEnvFile"
     | "patches"
-    | "placement";
+    | "placement"
+    | "mounts";
 }> {
   override get message() {
     const what = {
@@ -1014,8 +1053,27 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
       patches: "has enabled patches, which change the checkout before the build",
       placement:
         "has mounts, whose data stays on the node that holds it, and the next deploy would run its tasks under another placement than the service has, from the props or saved in Dokploy",
+      mounts:
+        "has mounts this resource manages, whose volumes only its own deploys check, and its source says CI deploys the image (remove them with mounts: {} under a managed source first)",
     }[this.field];
     return `Dokploy application ${this.applicationId} ${what}, which this provider does not support, so nothing was written.`;
+  }
+}
+
+/**
+ * The application row holds an image outside the repository its source
+ * says CI deploys from. The image is never quoted or recorded, and
+ * nothing was written.
+ */
+export class ApplicationImageOutsideRepository extends Data.TaggedError(
+  "Dokploy.ApplicationImageOutsideRepository",
+)<{
+  readonly applicationId: string;
+  /** The declared repository. */
+  readonly repository: string;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} has an image outside ${this.repository}. Set an image from that repository in CI or change source.repository, then try again.`;
   }
 }
 
@@ -1668,12 +1726,37 @@ export const checkProps = Effect.fn(function* (props: ApplicationProps) {
   let image = "";
   let credentials: DesiredCredentials | undefined;
   let git: DesiredGit | undefined;
-  if (source?.type === "docker") {
+  let external: DesiredApplication["external"];
+  if (source?.type === "docker" && source.deployment === "external") {
+    // CI picks the image, so the props name only its repository.
+    if (source.image !== undefined) {
+      return yield* invalid("source.image", "must be left out: CI writes the image");
+    }
+    const repository = yield* checkImageRepository(source.repository);
+    credentials = yield* checkCredentials(repository, source.credentials);
+    external = { repository };
+    if (props.mounts !== undefined) {
+      return yield* invalid(
+        "mounts",
+        "must be left out when CI deploys the image: only this resource's own deploys check the volumes",
+      );
+    }
+  } else if (source?.type === "docker") {
+    if (source.deployment !== undefined && source.deployment !== "managed") {
+      return yield* invalid("source.deployment", "must be managed or external");
+    }
+    // Without `deployment: "external"` this resource deploys the image, so a
+    // repository alone is never read as an image CI deploys.
+    if (source.repository !== undefined) {
+      return yield* invalid("source.repository", 'is only for deployment: "external"');
+    }
     if (typeof source.image !== "string" || source.image === "" || /\s/.test(source.image)) {
       return yield* invalid("source.image", "must be an image name with no whitespace");
     }
     image = source.image;
     credentials = yield* checkCredentials(image, source.credentials);
+  }
+  if (source?.type === "docker") {
     if (source.push !== undefined) {
       return yield* invalid(
         "source.push",
@@ -1681,6 +1764,9 @@ export const checkProps = Effect.fn(function* (props: ApplicationProps) {
       );
     }
   } else if (isBuildSource(source?.type)) {
+    if (source!.deployment !== undefined) {
+      return yield* invalid("source.deployment", "is only for a Docker image");
+    }
     git = yield* checkGit(source!);
   } else {
     return yield* invalid("source.type", "must be docker, git, gitea, gitlab or github");
@@ -1746,6 +1832,7 @@ export const checkProps = Effect.fn(function* (props: ApplicationProps) {
     image,
     credentials,
     git,
+    ...(external === undefined ? {} : { external }),
     mounts: yield* checkMounts(props.mounts),
     envFile: props.envFile,
     command: props.command === undefined ? null : props.command.join(" "),
@@ -1899,9 +1986,12 @@ const currentOwner = Effect.fn(function* (logicalId: string) {
  * The `appName` this resource sends to `application.create`. Dokploy adds
  * `-` and six characters, so the service name stays within Docker's 63.
  */
-export const appNameBase = Effect.fn(function* (id: string, instanceId: string) {
+export const appNameBase = Effect.fn(function* (id: string, instanceId: string, external = false) {
   const name = yield* createPhysicalName({ id, instanceId, lowercase: true, maxLength: 48 });
-  return name.replaceAll(/[^a-z0-9-]/g, "-");
+  const base = name.replaceAll(/[^a-z0-9-]/g, "-");
+  // Dokploy hides these service names. Until CI deploys, we need a reliable
+  // absence check on every update, not just when the application is created.
+  return external && base.startsWith("dokploy-") ? `x-${base}` : base;
 });
 
 const findApplication = (applicationId: string) =>
@@ -2004,6 +2094,7 @@ type Bookkeeping = Pick<
   | "labelsUnsettled"
   | "markerValue"
   | "sourceRefs"
+  | "external"
   | "target"
   | "adopted"
   | "claimed"
@@ -2030,10 +2121,46 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   labelsUnsettled: attributes.labelsUnsettled,
   markerValue: attributes.markerValue,
   sourceRefs: attributes.sourceRefs,
+  external: attributes.external,
   target: attributes.target,
   adopted: attributes.adopted,
   claimed: attributes.claimed,
 });
+
+/**
+ * The image of `live` that state may record: for an image CI deploys from
+ * `external`, only one of that repository, so another never reaches state.
+ */
+const recordedImage = (
+  live: Pick<ApplicationApi.ApplicationDetail, "dockerImage">,
+  external: Bookkeeping["external"],
+) =>
+  external === undefined ||
+  live.dockerImage === null ||
+  inRepository(live.dockerImage, external.repository)
+    ? live.dockerImage
+    : null;
+
+/**
+ * Fail with {@link ApplicationImageOutsideRepository} unless the row holds
+ * no image or one of `external`'s repository. A stale image counts under
+ * any source type: a deploy started in the dashboard would run it.
+ */
+const refuseForeignImage = (
+  live: Pick<ApplicationApi.ApplicationDetail, "applicationId" | "dockerImage">,
+  external: Bookkeeping["external"],
+) =>
+  external === undefined ||
+  live.dockerImage === null ||
+  live.dockerImage === "" ||
+  inRepository(live.dockerImage, external.repository)
+    ? Effect.void
+    : Effect.fail(
+        new ApplicationImageOutsideRepository({
+          applicationId: live.applicationId,
+          repository: external.repository,
+        }),
+      );
 
 /**
  * The values a declaration sets, which state may record as the row holds
@@ -2065,7 +2192,7 @@ const toAttributes = (
   environmentId: live.environmentId,
   projectId: live.environment.projectId,
   ...(live.serverId === null ? {} : { serverId: live.serverId }),
-  image: live.dockerImage,
+  image: recordedImage(live, book.external),
   source: liveSource(live),
   envFile: live.createEnvFile,
   command: verifiedSet(live.command, declared.command),
@@ -2085,6 +2212,15 @@ const toAttributes = (
     ),
   ),
   ...book,
+  ...(book.external === undefined
+    ? {}
+    : {
+        external: {
+          repository: book.external.repository,
+          ...(book.external.credentialsPending ? { credentialsPending: true } : {}),
+          ...(live.autoDeploy === true ? { autoDeploy: true } : {}),
+        },
+      }),
 });
 
 /**
@@ -2415,12 +2551,13 @@ const findInterrupted = Effect.fn(function* (input: {
   readonly name: string | undefined;
   readonly owner: Owner;
   readonly stamp: TargetStamp;
+  readonly external?: Bookkeeping["external"];
   /** The server and node the create was sent for, as state records them before it. */
   readonly intent: CreateIntent | undefined;
 }) {
   if (typeof input.environmentId !== "string") return undefined;
   if (input.serverId !== undefined && typeof input.serverId !== "string") return undefined;
-  const base = yield* appNameBase(input.id, input.instanceId);
+  const base = yield* appNameBase(input.id, input.instanceId, input.external !== undefined);
   const name = input.name ?? base;
   const entries = (yield* environmentApplications(input.environmentId)).filter(
     (entry) => entry.name === name && matchesBase(entry.appName, base),
@@ -2453,6 +2590,7 @@ const findInterrupted = Effect.fn(function* (input: {
   }
   return toAttributes(live, {
     ...(intent === undefined ? {} : { nodeId: intent.nodeId }),
+    external: input.external,
     ports: [],
     markerValue: markerLabel(live.labelsSwarm),
     target: input.stamp,
@@ -2508,6 +2646,8 @@ interface Authorizing {
   readonly admission: Admission;
   /** Where the application runs: on a server, its Swarm is read again. */
   readonly placement: DockerApi.Placement;
+  /** For an image CI deploys, the repository the row's image must still come from. */
+  readonly external?: Bookkeeping["external"];
 }
 
 /**
@@ -2534,6 +2674,7 @@ const guardWitness = Effect.fn(function* (
   yield* onServer(live, serverId);
   if (authorizing !== undefined) {
     yield* checkSupported(live, authorizing.admission, authorizing.allowed);
+    yield* refuseForeignImage(live, authorizing.external);
     const { placement } = authorizing;
     if (placement._tag === "Server") yield* serverPlacement(placement.serverId, placement.nodeId);
   }
@@ -2574,6 +2715,8 @@ const claim = Effect.fn(function* (input: Converge) {
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
   yield* checkSupported(live, "claimed", [refsOf(input.desired)]);
+  const { external } = input.desired;
+  yield* refuseForeignImage(live, external);
   const placement = yield* placementOf(live, news.serverId ?? null, undefined);
   const reading = readMarker(markerLabel(live.labelsSwarm), live.applicationId, owner);
   if (reading.kind === "foreign") {
@@ -2658,6 +2801,7 @@ const claim = Effect.fn(function* (input: Converge) {
       allowed: [refsOf(input.desired)],
       admission: "claimed",
       placement,
+      external,
     });
     yield* refuseServiceAttempt(fresh);
     yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], fresh.labelsSwarm);
@@ -2676,21 +2820,25 @@ const claim = Effect.fn(function* (input: Converge) {
   // A Git source counts as built at the declared revision, and the managed
   // Swarm settings as running what the row holds. A command or args the
   // props do not name may hold a token, so it counts only as its revision.
+  // What CI deployed is never this resource's rollout.
   const git = liveGit(live);
   const swarmKeys = managedKeys(input.desired.swarm);
-  const rollout = fingerprintOf(
-    {
-      image: live.sourceType === "docker" ? (live.dockerImage ?? "") : "",
-      command: verifiedSet(live.command, input.desired.command),
-      args: verifiedSet(live.args, input.desired.args),
-      replicas: live.replicas,
-      resources: limitsOf(live),
-    },
-    envRevision ?? "unmanaged",
-    [],
-    git && gitRollout(git, live.createEnvFile, input.desired.git?.revision ?? null),
-    swarmComponent(swarmOf(live, swarmKeys), undefined, undefined),
-  );
+  const rollout =
+    external === undefined
+      ? fingerprintOf(
+          {
+            image: live.sourceType === "docker" ? (live.dockerImage ?? "") : "",
+            command: verifiedSet(live.command, input.desired.command),
+            args: verifiedSet(live.args, input.desired.args),
+            replicas: live.replicas,
+            resources: limitsOf(live),
+          },
+          envRevision ?? "unmanaged",
+          [],
+          git && gitRollout(git, live.createEnvFile, input.desired.git?.revision ?? null),
+          swarmComponent(swarmOf(live, swarmKeys), undefined, undefined),
+        )
+      : undefined;
   return toAttributes(
     live,
     {
@@ -2698,6 +2846,12 @@ const claim = Effect.fn(function* (input: Converge) {
       envRevision,
       ports: [],
       rollout,
+      // Adoption writes only the marker. A password already on the row
+      // cannot be compared with the one in the declaration.
+      external:
+        external && input.desired.credentials
+          ? { ...external, credentialsPending: true }
+          : external,
       markerValue: value,
       target: stamp,
       adopted: current.adopted,
@@ -2745,6 +2899,22 @@ const converge = Effect.fn(function* (input: Converge) {
   // source write below clears when the props no longer set them.
   const ownRefs = refsOf(desired);
   yield* checkSupported(live, admission, [ownRefs, ...(current.sourceRefs ?? [])]);
+  // CI deploys the image of an external deployment: this reconcile writes
+  // the config, never the image, and deploys nothing. Only this resource's
+  // own rollouts check managed volumes, so it must manage none.
+  const { external } = desired;
+  yield* refuseForeignImage(live, external);
+  if (
+    external !== undefined &&
+    [
+      current.mounts,
+      current.mountsUnsettled,
+      current.volumesVerified,
+      current.volumesDetached,
+    ].some((recorded) => (recorded ?? []).length > 0)
+  ) {
+    return yield* new ApplicationUnsupported({ applicationId, field: "mounts" });
+  }
   const envFile = desired.envFile ?? (current.adopted ? live.createEnvFile : false);
   if (desired.git !== undefined) {
     yield* checkGitTarget(applicationId, desired.git, envFile, placement);
@@ -2831,12 +3001,12 @@ const converge = Effect.fn(function* (input: Converge) {
     ...(live.replicas === desired.replicas ? {} : { replicas: desired.replicas }),
     ...changedLimits(limitsOf(live), desired.resources),
     ...sourceChange(live, desired, envFile),
-    // A password cannot be read back, so the credentials are written
-    // whenever the props change them, and on every reconcile while a
-    // rollout is unfinished, since the row may hold others an unfinished
-    // one wrote. The deploy that follows pulls with them.
+    // Dokploy does not return the password. Reapply credentials after an
+    // interrupted write even if the props reverted to their previous value.
     ...(desired.credentials !== undefined &&
-    (current.rolloutPending === true || !sameCredentials(input.olds?.source, desired.credentials))
+    (current.rolloutPending === true ||
+      current.external?.credentialsPending === true ||
+      !sameCredentials(input.olds?.source, desired.credentials))
       ? { ...desired.credentials }
       : {}),
     ...changedSwarm(swarmOf(live, swarmKeys), desired.swarm),
@@ -2937,15 +3107,17 @@ const converge = Effect.fn(function* (input: Converge) {
   const wroteInputs = Object.keys(inputs).length > 0 || wroteLabels || wroteMounts || filesChanged;
   const writes = relabel || Object.keys(config).length > 0 || wrotePorts || wroteMounts;
   const rollouts = (serviceExists: boolean) =>
-    rolloutCount({
-      desired: fingerprint,
-      previous: current.rollout,
-      wroteInputs,
-      wrotePorts,
-      pending: current.rolloutPending === true,
-      portsPending: current.portsPending === true,
-      serviceExists,
-    });
+    external !== undefined
+      ? 0
+      : rolloutCount({
+          desired: fingerprint,
+          previous: current.rollout,
+          wroteInputs,
+          wrotePorts,
+          pending: current.rolloutPending === true,
+          portsPending: current.portsPending === true,
+          serviceExists,
+        });
   // The service is found, or shown absent, before anything is written: it
   // must be the application's own, and it decides how many deploys a port
   // move takes.
@@ -2956,7 +3128,8 @@ const converge = Effect.fn(function* (input: Converge) {
             applicationId,
             appName: live.appName,
             serviceId: current.serviceId,
-            neverDeployed: current.neverDeployed === true,
+            // CI may have deployed an external one since.
+            neverDeployed: external === undefined && current.neverDeployed === true,
           },
           "writes",
           placement,
@@ -3030,11 +3203,23 @@ const converge = Effect.fn(function* (input: Converge) {
       : undefined;
 
   // State records the marker the row carries now; the new one only once
-  // the row is seen to carry it.
+  // the row is seen to carry it. An external deployment records no rollout
+  // of this resource, as CI's runs: so the next managed reconcile deploys.
   let book: Bookkeeping = {
     ...bookkeeping(current),
     ...nodeOf(placement),
     markerValue: liveMarker,
+    external,
+    ...(external === undefined
+      ? {}
+      : {
+          rollout: undefined,
+          deploymentId: undefined,
+          serviceId: undefined,
+          rolloutPending: undefined,
+          portsPending: undefined,
+          neverDeployed: undefined,
+        }),
   };
   // Every write and deploy goes out only while the row still carries it.
   let witness = liveMarker;
@@ -3044,6 +3229,7 @@ const converge = Effect.fn(function* (input: Converge) {
       allowed,
       admission,
       placement,
+      external,
     }),
   );
   if (writes || deploying > 0) {
@@ -3054,8 +3240,21 @@ const converge = Effect.fn(function* (input: Converge) {
     // writes only the name, description or label deploys nothing, then or
     // next time. The port keys it creates or removes stay unsettled until
     // then too.
-    if (deploying > 0) {
-      const settling = [...new Set([...removedPorts, ...portPlan.create.map(portKey)])];
+    const settling = [...new Set([...removedPorts, ...portPlan.create.map(portKey)])];
+    if (external !== undefined) {
+      // No rollout follows, but a port create whose answer is lost must
+      // still fail the next reconcile, as it does after a deploy.
+      book = {
+        ...book,
+        portsUnsettled: nonEmpty(settling),
+        // Dokploy reports only the presence of a password. A retry must
+        // rewrite it even if the caller reverted to the last applied props.
+        external:
+          "password" in config && desired.credentials
+            ? { ...external, credentialsPending: true }
+            : external,
+      };
+    } else if (deploying > 0) {
       const settlingMounts = [
         ...new Set([
           ...removedMounts,
@@ -3323,11 +3522,12 @@ const converge = Effect.fn(function* (input: Converge) {
   );
   return attributes(after, {
     ...book,
+    external,
     envRevision,
     ports,
-    rollout: deployed === undefined ? current.rollout : fingerprintWith(keptComponent),
-    deploymentId: deployed?.deploymentId ?? current.deploymentId,
-    serviceId: deployed?.serviceId ?? current.serviceId,
+    rollout: deployed === undefined ? book.rollout : fingerprintWith(keptComponent),
+    deploymentId: deployed?.deploymentId ?? book.deploymentId,
+    serviceId: deployed?.serviceId ?? book.serviceId,
     commit:
       desired.git === undefined
         ? undefined
@@ -4080,17 +4280,20 @@ export const ApplicationProvider = () =>
           ));
       const envFile = desired.envFile ?? (output.adopted ? output.envFile : false);
       // A managed Swarm setting changed when the row holds another value,
-      // or the last rollout deployed another one.
+      // or the last rollout deployed another one. CI deploys an external
+      // image, so there only the row counts.
+      const { external } = desired;
       const swarmChanged =
         SWARM_KEYS.some(
           (key) =>
             desired.swarm[key] !== undefined &&
             canonical(desired.swarm[key]) !== canonical(output.swarm?.[key]),
         ) ||
-        !sameJson(
-          swarmComponent(desired.swarm, desired.labels, output.rollout?.swarm),
-          output.rollout?.swarm,
-        );
+        (external === undefined &&
+          !sameJson(
+            swarmComponent(desired.swarm, desired.labels, output.rollout?.swarm),
+            output.rollout?.swarm,
+          ));
       // Managed labels changed when the row holds another value of a listed
       // one, or still holds one the props drop.
       const labels = desired.labels;
@@ -4101,6 +4304,10 @@ export const ApplicationProvider = () =>
             (key) => !Object.hasOwn(labels, key) && output.labels?.[key] !== undefined,
           ));
       const changed =
+        // Switching to or from an external deployment, or its repository.
+        output.external?.repository !== external?.repository ||
+        output.external?.credentialsPending === true ||
+        output.external?.autoDeploy === true ||
         (news.name !== undefined && news.name !== output.name) ||
         (news.description !== undefined && news.description !== output.description) ||
         sourceChanged(
@@ -4161,6 +4368,12 @@ export const ApplicationProvider = () =>
       if (olds === undefined) return undefined;
       yield* checkSecrets(olds);
       const owner = yield* currentOwner(fqn);
+      // A recovered row can already hold an image set by CI. Do not put a
+      // foreign image in state, even when the create lost its answer.
+      const external =
+        olds.source?.type === "docker" && olds.source.deployment === "external"
+          ? { repository: yield* checkImageRepository(olds.source.repository) }
+          : undefined;
 
       if (olds.applicationId !== undefined) {
         // A replacement never takes over an existing application, not even
@@ -4198,6 +4411,7 @@ export const ApplicationProvider = () =>
             target: stamp,
             adopted: reading.origin === "adopted",
             claimed: true,
+            external,
           });
         }
         // Anything else is a candidate, unless this provider cannot manage
@@ -4210,7 +4424,7 @@ export const ApplicationProvider = () =>
           Option.isSome(declared) ? [refsOf(declared.value)] : [],
         );
         yield* refuseServiceAttempt(live);
-        return Unowned(toAttributes(live, unmanaged(stamp, true)));
+        return Unowned(toAttributes(live, { ...unmanaged(stamp, true), external }));
       }
 
       return yield* findInterrupted({
@@ -4221,6 +4435,7 @@ export const ApplicationProvider = () =>
         name: olds.name,
         owner,
         stamp,
+        external,
         intent: yield* recordedIntent(fqn, instanceId),
       });
     }),
@@ -4345,6 +4560,7 @@ export const ApplicationProvider = () =>
           name: news.name,
           owner,
           stamp,
+          external: desired.external,
           intent: yield* recordedIntent(fqn, instanceId),
         });
       }
@@ -4366,7 +4582,7 @@ export const ApplicationProvider = () =>
           yield* checkSingleNode(undefined, placement);
         }
         yield* admitSource(undefined, desired, stamp, news.serverId);
-        const base = yield* appNameBase(id, instanceId);
+        const base = yield* appNameBase(id, instanceId, desired.external !== undefined);
         // A create whose answer is lost may still have made the
         // application. State records the server and node checked above
         // before the create is sent, and a later process recovers it only
@@ -4432,6 +4648,7 @@ export const ApplicationProvider = () =>
                   name: news.name,
                   owner,
                   stamp,
+                  external: desired.external,
                   intent,
                 }),
                 (found) =>
@@ -4445,6 +4662,7 @@ export const ApplicationProvider = () =>
         yield* onServer(live, news.serverId ?? null);
         current = toAttributes(live, {
           ...nodeOf(placement),
+          external: desired.external,
           ports: [],
           target: stamp,
           adopted: false,
@@ -4495,6 +4713,7 @@ export const ApplicationProvider = () =>
           const owner = yield* currentOwner(fqn);
           const left = workloadMarker(owner, "adopted", live.applicationId);
           if (markerLabel(live.labelsSwarm) === left) {
+            yield* refuseForeignImage(live, output.external);
             yield* onServer(live, output.serverId ?? null);
             yield* target.assertDeletable;
             yield* ApplicationApi.update({
@@ -4512,6 +4731,7 @@ export const ApplicationProvider = () =>
           // resource wrote.
           if (markerLabel(live.labelsSwarm) === undefined) return;
           yield* checkWitness(live, output.markerValue);
+          yield* refuseForeignImage(live, output.external);
           yield* onServer(live, output.serverId ?? null);
           yield* target.assertDeletable;
           yield* ApplicationApi.update({
@@ -4544,11 +4764,17 @@ export const ApplicationProvider = () =>
           }
           yield* checkWitness(live, expected);
           witness = expected;
-        } else if (!matchesBase(live.appName, yield* appNameBase(id, instanceId))) {
+        } else if (
+          !matchesBase(
+            live.appName,
+            yield* appNameBase(id, instanceId, output.external !== undefined),
+          )
+        ) {
           // A create interrupted before its label leaves no witness but the
           // generated name.
           return yield* new ApplicationOwnershipChanged({ applicationId: live.applicationId });
         }
+        yield* refuseForeignImage(live, output.external);
         // Its Docker reads go to the server it runs on, which must still be
         // the machine recorded.
         const placement = yield* placementOf(live, output.serverId ?? null, output.nodeId);
@@ -4560,6 +4786,7 @@ export const ApplicationProvider = () =>
           applicationId: live.applicationId,
         }).pipe(
           Effect.andThen(guardWitness(live.applicationId, witness, output.serverId ?? null)),
+          Effect.flatMap((fresh) => refuseForeignImage(fresh, output.external)),
           Effect.as(true),
           Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
         );
@@ -4581,6 +4808,11 @@ export const ApplicationProvider = () =>
           "delete",
           placement,
         );
+        // CI may have changed the application during the Swarm reads.
+        if (output.external !== undefined) {
+          const fresh = yield* guardWitness(live.applicationId, witness, output.serverId ?? null);
+          yield* refuseForeignImage(fresh, output.external);
+        }
         yield* ApplicationApi.remove(live.applicationId).pipe(
           Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
         );

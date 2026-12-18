@@ -16,7 +16,8 @@ import type { ApplicationBuildProps } from "../Application.ts";
 // application's own pull credentials. The provider writes every column of
 // a source together, clears the ids and credentials another source left,
 // and compares them the same way. The props are checked here too, into
-// that form.
+// that form. An image CI deploys keeps only the source type and the
+// pull credentials here: CI writes the image, and the provider never does.
 
 /** A build as Dokploy stores it in the application row. */
 export interface ApplicationBuild {
@@ -123,12 +124,17 @@ export interface DesiredCredentials {
 
 /** The source the props name: a Docker image, or a build source with an empty image. */
 export interface DesiredSource {
-  /** The Docker image, or `""` for a build source. */
+  /** The Docker image, or `""` for a build source or an image CI deploys. */
   readonly image: string;
   /** The image's pull credentials, or `undefined`. */
   readonly credentials: DesiredCredentials | undefined;
   /** The build source, or `undefined` for a Docker image. */
   readonly git: DesiredGit | undefined;
+  /**
+   * For an image CI writes and deploys, the repository the image must come
+   * from; `undefined` when this resource writes and deploys the image.
+   */
+  readonly external?: { readonly repository: string };
 }
 
 interface LiveBuild {
@@ -439,11 +445,72 @@ const checkRegistryUrl = (value: unknown) =>
     ? Effect.succeed(value)
     : Effect.fail(invalid("source.credentials.registryUrl", REGISTRY_URL_REASON));
 
-/** The registry host Docker pulls `image` from. */
-const imageHost = (image: string) => {
+/** The registry host Docker pulls `image` from, and the rest of its name. */
+const splitImage = (image: string) => {
   const slash = image.indexOf("/");
   const first = slash < 0 ? "" : image.slice(0, slash);
-  return first.includes(".") || first.includes(":") || first === "localhost" ? first : "docker.io";
+  return first.includes(".") || first.includes(":") || first === "localhost"
+    ? { host: first, path: image.slice(slash + 1) }
+    : { host: "docker.io", path: image };
+};
+
+/** The registry host Docker pulls `image` from. */
+const imageHost = (image: string) => splitImage(image).host;
+
+// Docker's grammar for a repository's path components, a tag and a digest.
+const PATH_COMPONENT = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
+const REPOSITORY_PATH = new RegExp(`^${PATH_COMPONENT}(?:/${PATH_COMPONENT})*$`);
+const TAG = /^\w[\w.-]{0,127}$/;
+const DIGEST = /^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[a-fA-F0-9]{32,}$/;
+
+/** `repository` as Docker resolves it: Docker Hub's spellings of one repository are one. */
+const normalRepository = (repository: string) => {
+  const { host, path } = splitImage(repository);
+  if (host !== "docker.io" && host !== "index.docker.io") return `${host}/${path}`;
+  return `docker.io/${path.includes("/") ? path : `library/${path}`}`;
+};
+
+/**
+ * Fail unless `value` is a repository with no tag or digest: an optional
+ * registry host, then lowercase path components. CI picks the tag, and
+ * the form has no room for a scheme or a credential.
+ */
+export const checkImageRepository = (value: unknown) => {
+  const field = "source.repository";
+  if (typeof value !== "string") {
+    return Effect.fail(invalid(field, "must be a repository such as ghcr.io/acme/web"));
+  }
+  if (value.includes("@")) {
+    return Effect.fail(invalid(field, "must have no digest or user info: CI picks the image"));
+  }
+  const { host, path } = splitImage(value);
+  if (path.includes(":")) {
+    return Effect.fail(invalid(field, "must have no tag: CI picks the image"));
+  }
+  return REGISTRY_HOST.test(host) && REPOSITORY_PATH.test(path)
+    ? Effect.succeed(value)
+    : Effect.fail(
+        invalid(
+          field,
+          "must be a repository such as ghcr.io/acme/web: an optional registry host, then lowercase path components, with no scheme",
+        ),
+      );
+};
+
+/**
+ * Whether `image` names an image of `repository`: the repository itself,
+ * with a tag, a digest or both. Docker Hub's spellings of one repository
+ * match each other; anything else must match exactly.
+ */
+export const inRepository = (image: string, repository: string) => {
+  const at = image.indexOf("@");
+  if (at >= 0 && !DIGEST.test(image.slice(at + 1))) return false;
+  const named = at < 0 ? image : image.slice(0, at);
+  const colon = named.lastIndexOf(":");
+  const tagged = colon > named.lastIndexOf("/");
+  if (tagged && !TAG.test(named.slice(colon + 1))) return false;
+  const name = tagged ? named.slice(0, colon) : named;
+  return name !== "" && normalRepository(name) === normalRepository(repository);
 };
 
 /**
@@ -485,12 +552,16 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
  * Fail on the first value of the source props, among those known
  * already, that could put a credential in the plan or state in clear: a
  * pull password that is not `Redacted`, a registry URL that is not a
- * host, or a Git URL that is neither an accepted https URL nor an SSH URL
- * with no password. A value not known yet is checked once it is.
+ * host, a repository that is not one, or a Git URL that is neither an
+ * accepted https URL nor an SSH URL with no password. A value not known
+ * yet is checked once it is.
  */
 export const checkKnownSource = Effect.fn(function* (source: unknown) {
   if (!isRecord(source)) return;
-  const { credentials, url } = source;
+  const { credentials, url, repository } = source;
+  if (source.type === "docker" && repository !== undefined && isResolved(repository)) {
+    yield* checkImageRepository(repository);
+  }
   if (isRecord(credentials)) {
     if (isResolved(credentials.password)) yield* checkPassword(credentials.password);
     if (credentials.registryUrl !== undefined && isResolved(credentials.registryUrl)) {
@@ -849,6 +920,12 @@ export const sourceChange = (
   // `autoDeploy` is on, as it is for a new row, so it is kept off.
   const autoDeploy = live.autoDeploy === false ? {} : { autoDeploy: false };
   const { git } = desired;
+  // CI writes the image of an external deployment, so it is never written
+  // here, not even as `null` or the value the row holds.
+  if (desired.external !== undefined) {
+    const type = live.sourceType === "docker" ? {} : { sourceType: "docker" as const };
+    return { ...type, ...autoDeploy, ...refs };
+  }
   if (git === undefined) {
     const image =
       live.sourceType === "docker" && live.dockerImage === desired.image
@@ -878,7 +955,8 @@ export const sourceChange = (
 /**
  * Whether a deploy must write the source or roll it out again: state holds
  * another source, or, for a build source, the last rollout built another
- * one or with another env-file setting.
+ * one or with another env-file setting. For an image CI deploys, only the
+ * source type and the pull credentials count: the image is CI's.
  */
 export const sourceChanged = (
   state: {
@@ -888,8 +966,15 @@ export const sourceChanged = (
   },
   desired: DesiredSource,
   envFile: boolean,
-) =>
-  desired.git === undefined
-    ? desired.image !== state.image || !sameJson(state.source, dockerSourceOf(desired.credentials))
-    : !sameJson(state.source, sourceOf(desired.git)) ||
-      !sameJson(state.rollout, gitRollout(desired.git, envFile, desired.git.revision));
+) => {
+  if (desired.git !== undefined) {
+    return (
+      !sameJson(state.source, sourceOf(desired.git)) ||
+      !sameJson(state.rollout, gitRollout(desired.git, envFile, desired.git.revision))
+    );
+  }
+  return (
+    (desired.external === undefined && desired.image !== state.image) ||
+    !sameJson(state.source, dockerSourceOf(desired.credentials))
+  );
+};

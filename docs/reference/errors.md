@@ -96,7 +96,7 @@ These refusals keep a deploy from changing something that is not the stack's to 
 | An unfinished adoption that the declaration no longer names. | `TagAdoptionWithdrawn`, `ProjectAdoptionWithdrawn`, `EnvironmentAdoptionWithdrawn`, `ApplicationAdoptionWithdrawn`, `DomainAdoptionWithdrawn` |
 | An unfinished adoption whose tag was renamed in Dokploy. | `TagChangedDuringAdoption` |
 | An adoption of something that another resource manages. | `ProjectOwnedElsewhere`, `EnvironmentManagedElsewhere`, `ApplicationOwnedElsewhere`, `ApplicationManagedElsewhere`, `DomainManagedElsewhere` |
-| An application, port, label, or domain that the provider cannot prove it may change. | `ApplicationOwnershipChanged`, `ApplicationUnsupported`, `ApplicationSingleNodeRequired`, `ApplicationLiveSettingOverridesProps`, `PortConflict`, `ApplicationLabelConflict`, `DomainConflict` |
+| An application, port, label, or domain that the provider cannot prove it may change. | `ApplicationOwnershipChanged`, `ApplicationImageOutsideRepository`, `ApplicationUnsupported`, `ApplicationSingleNodeRequired`, `ApplicationLiveSettingOverridesProps`, `PortConflict`, `ApplicationLabelConflict`, `DomainConflict` |
 
 An application's sources add `ApplicationSshBuildsConcurrency` and `ApplicationConnectionNotConfigured`. See [Application sources](resources/application-sources.md).
 

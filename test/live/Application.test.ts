@@ -107,6 +107,45 @@ const web = (change: Partial<ApplicationProps> = {}) => {
   });
 };
 
+test.provider(
+  "leaves the Docker image and deployments to CI while updating the application",
+  (stack) =>
+    Effect.gen(function* () {
+      const external = (replicas: number) =>
+        web({
+          source: { type: "docker", deployment: "external", repository: "traefik/whoami" },
+          replicas,
+        });
+      const created = yield* stack.deploy(external(1));
+      const { applicationId } = created;
+      expect(yield* ApplicationApi.one(applicationId)).toMatchObject({
+        sourceType: "docker",
+        dockerImage: null,
+        autoDeploy: false,
+      });
+      expect(yield* deploymentCount(applicationId)).toBe(0);
+
+      // CI selects an image. A later configuration change must not overwrite it.
+      yield* ApplicationApi.update({ applicationId, dockerImage: WHOAMI });
+      expect((yield* stack.plan(external(1))).resources.Web?.action).toBe("noop");
+      const updated = yield* stack.deploy(external(2));
+      expect(updated.applicationId).toBe(applicationId);
+      expect(updated.deploymentId).toBeUndefined();
+      expect(yield* ApplicationApi.one(applicationId)).toMatchObject({
+        dockerImage: WHOAMI,
+        replicas: 2,
+      });
+      expect(
+        (yield* DeploymentApi.queue()).some((job) => job.data.applicationId === applicationId),
+      ).toBe(false);
+      expect(yield* deploymentCount(applicationId)).toBe(0);
+      expect(yield* serviceListed(created.appName)).toBe(false);
+      yield* stack.destroy();
+      expect(yield* findApplication(applicationId)).toBeUndefined();
+    }),
+  LIVE_TIMEOUT,
+);
+
 const WHOAMI_GIT = "https://github.com/traefik/whoami.git";
 // A Git build clones and builds on the server, so it takes longer than a pull.
 const buildRollout = { ...rollout, timeout: "8 minutes" } as const;

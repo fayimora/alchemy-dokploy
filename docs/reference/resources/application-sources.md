@@ -7,6 +7,7 @@ The `source` prop of [`Dokploy.Application`](application.md) selects what the ap
 `source.type` is one of five types.
 
 - `{ type: "docker", image }` runs a Docker image. Add `credentials` for a private image.
+- `{ type: "docker", deployment: "external", repository }` runs an image that your CI sets and deploys. See [Images deployed by CI](#images-deployed-by-ci).
 - `{ type: "git", url, branch, build }` builds a Git repository that Dokploy clones. Add `sshKeyId` for a private repository over SSH.
 - `{ type: "gitea", giteaId, owner, repository, branch, build }` builds a repository of a `Dokploy.GiteaConnection`.
 - `{ type: "gitlab", gitlabId, projectId, pathNamespace, owner, repository }` builds a repository of a `Dokploy.GitLabConnection`. `projectId` is GitLab's numeric project id. `pathNamespace` is the project's full path, such as `group/project`.
@@ -76,6 +77,54 @@ yield* Dokploy.Application("Web", {
 ```
 
 Switching between source types is an ordinary update of the same application. The provider writes the change in one update.
+
+## Images deployed by CI
+
+Use an external deployment when your CI picks the image and deploys it, and Alchemy manages the rest of the application.
+
+```ts
+yield* Dokploy.Application("Web", {
+  environmentId,
+  source: {
+    type: "docker",
+    deployment: "external",
+    repository: "ghcr.io/acme/web", // no tag or digest
+    credentials, // optional, as for a managed image
+  },
+  env: { PORT: "8080" },
+  ports: [{ published: 30080, target: 8080 }],
+});
+```
+
+Alchemy still manages the env, ports, labels, replicas, resources, Swarm settings, pull credentials, and the source type. Declare domains with `Dokploy.Domain` as usual.
+
+The provider never sets the image and never deploys:
+
+- It does not write `dockerImage` on create, adoption, recovery, or update, not even to `null` or the same value.
+- The provider saves configuration changes in Dokploy. CI must deploy to apply them to running containers.
+- When you [move a published ingress port](application.md#ports), have CI deploy twice. Wait for the first deployment to finish before starting the second. Swarm needs the second update to serve the moved port.
+- A new application has no image until CI sets one. The first deploy creates the row, sets the source type to `docker`, and starts nothing.
+- A change of image by CI does not show as drift.
+- The provider disables the deploy webhook with `autoDeploy: false`. Have CI call `application.update` with `applicationId` and `dockerImage`, then `application.deploy` with `applicationId`.
+
+The provider checks that the row's image belongs to `repository`:
+
+- Give a repository path with an optional registry host. Omit the scheme, tag, and digest. The provider rejects invalid values with `ApplicationInvalidProps` on `source.repository` without quoting the value.
+- An image matches when it is the repository, or the repository with a tag, a digest, or both. `nginx`, `library/nginx`, and `docker.io/library/nginx` name the same repository.
+- If the image belongs to a different repository, the provider stops before the next write or deletion. `ApplicationImageOutsideRepository` names the declared repository but not the image. Correct the image in CI or the dashboard, or change `repository`.
+- The `image` attribute records the row's image only when it is inside the repository. Otherwise it is `null`.
+
+Switching modes:
+
+- Only `deployment: "external"` makes a deployment external. A `repository` without it fails with `ApplicationInvalidProps`. `image` with it fails the same way.
+- Switching to external leaves the current image in place. The provider applies any configuration changes and clears its rollout record without deploying.
+- Switching back to `{ type: "docker", image }` starts a deployment, even if CI already set that image.
+- Adoption by `applicationId` checks the repository and writes only the ownership label. Run Alchemy again to disable an existing webhook and apply the other settings.
+
+Not supported:
+
+- `mounts`. The provider checks volumes only after its own deploys. Props with `mounts` fail with `ApplicationInvalidProps`. State that still records mounts, or an unfinished mount change, fails with `ApplicationUnsupported` (field `mounts`). Remove the mounts in managed mode first.
+- `push`, and Git sources. `deployment` is refused on a Git source.
 
 ## Sources on a remote server
 
@@ -286,6 +335,8 @@ After a destroy that was refused part way, the next deploy resumes the applicati
 
 ## What starts a deploy
 
-- A change to the image, the repository, the connection id, the SSH key, or the push registry deploys.
-- A change to the pull credentials writes them and deploys.
+With [external deployments](#images-deployed-by-ci), only CI starts a deployment. For managed deployments:
+
+- A change to the image, the repository, the connection id, the SSH key, or the push registry starts a deployment.
+- A change to the pull credentials writes them and starts a deployment.
 - A connection's token and a key's material are not deploy inputs.
