@@ -1,4 +1,6 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployOrganization from "@distilled.cloud/dokploy/organization";
+import * as DokployPreviewDeployment from "@distilled.cloud/dokploy/preview_deployment";
+import * as DokploySettings from "@distilled.cloud/dokploy/settings";
 import { Data, Effect, Schema } from "effect";
 import { missingApplication } from "../api/application.ts";
 import { query } from "../api/operation.ts";
@@ -28,7 +30,7 @@ const Organizations = Schema.Array(Schema.Struct({ id: Schema.String }));
  * Traefik of the Dokploy server.
  */
 export const organizationCount = () =>
-  Dokploy.organization.listOrganizations({}).pipe(
+  DokployOrganization.listOrganizations({}).pipe(
     query("organization.all", Organizations),
     Effect.map((rows) => rows.length),
   );
@@ -56,7 +58,7 @@ export class PreviewDomainUnlinked extends Data.TaggedError("Dokploy.PreviewDoma
  * none once the application is gone.
  */
 const previewRows = (applicationId: string, serverId: string | null) =>
-  Dokploy.previewDeployment.listPreviewDeployments({ applicationId }).pipe(
+  DokployPreviewDeployment.listPreviewDeployments({ applicationId }).pipe(
     query("previewDeployment.all", Previews, missingApplication(applicationId)),
     Effect.map((rows) => {
       const hosts = rows.flatMap(({ domain }): Array<ServedHost> =>
@@ -78,7 +80,7 @@ const previewHosts = (applicationId: string, serverId: string | null) =>
 const PanelHost = Schema.NullOr(Schema.Struct({ host: Schema.NullOr(Schema.String) }));
 
 const panelHost = () =>
-  Dokploy.settings.getWebServerSettings({}).pipe(query("settings.getWebServerSettings", PanelHost));
+  DokploySettings.getWebServerSettings({}).pipe(query("settings.getWebServerSettings", PanelHost));
 
 /**
  * Every host a Traefik routes for the organization, with the server whose

@@ -1,5 +1,5 @@
 import * as Test from "@alchemy.run/test/Vitest";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployUser from "@distilled.cloud/dokploy/user";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
 import { mutation, query } from "../../src/api/operation.ts";
 import * as UserApi from "../../src/api/user.ts";
@@ -14,7 +14,7 @@ import { secondOrganization, type SecondOrganization } from "./orgFixtures.ts";
 
 /** How many organizations the user belongs to, or `undefined` when Dokploy does not say. */
 const organizationsOf = (userId: string) =>
-  Dokploy.user.checkUserOrganizations({ userId }).pipe(
+  DokployUser.checkUserOrganizations({ userId }).pipe(
     query("user.checkUserOrganizations", Schema.Number),
     Effect.orElseSucceed(() => undefined),
   );
@@ -42,7 +42,7 @@ const removeMadeAccounts = (made: ReadonlySet<string>) =>
         kept.push(userId);
         continue;
       }
-      yield* Dokploy.user.deleteUser({ userId }).pipe(mutation("user.remove", Schema.Unknown));
+      yield* DokployUser.deleteUser({ userId }).pipe(mutation("user.remove", Schema.Unknown));
     }
     const left = (yield* UserApi.all()).filter(
       (row) => made.has(row.userId) && !kept.includes(row.userId),

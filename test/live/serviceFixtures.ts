@@ -1,4 +1,4 @@
-import type * as Dokploy from "@distilled.cloud/dokploy";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Cause, Effect, Exit, Layer } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as DatabaseApi from "../../src/api/database.ts";
@@ -93,7 +93,7 @@ export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     const sent = { uploads: 0, deploys: 0 };
     const mutations: Array<string> = [];
     // Reads made before a remove use the fetch outside this one.
-    const context = yield* Effect.context<Dokploy.DokployOpContext>();
+    const context = yield* Effect.context<DokployOpContext>();
     const result = yield* effect.pipe(
       Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
         const url = input instanceof Request ? input.url : String(input);

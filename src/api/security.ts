@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokploySecurity from "@distilled.cloud/dokploy/security";
 import { Data, Redacted, Schema } from "effect";
 import { Ignored, mutation, onlyDokployDenials, query, whenNotFound } from "./operation.ts";
 
@@ -49,14 +49,15 @@ const missing = (securityId: string) =>
  * leaves the create open.
  */
 export const create = (input: Credentials & { readonly applicationId: string }) =>
-  Dokploy.security
-    .createSecurity({ ...input, password: Redacted.value(input.password) })
-    .pipe(onlyDokployDenials("security.create"), mutation("security.create", Schema.Literal(true)));
+  DokploySecurity.createSecurity(input).pipe(
+    onlyDokployDenials("security.create"),
+    mutation("security.create", Schema.Literal(true)),
+  );
 
 export const one = (securityId: string) =>
-  Dokploy.security
-    .getSecurity({ securityId })
-    .pipe(query("security.one", SecurityRow, missing(securityId)));
+  DokploySecurity.getSecurity({ securityId }).pipe(
+    query("security.one", SecurityRow, missing(securityId)),
+  );
 
 /**
  * Replace a row's username and password. Dokploy removes the old username
@@ -66,18 +67,16 @@ export const one = (securityId: string) =>
  * ({@link onlyDokployDenials}): a proxy's page leaves a rename open.
  */
 export const update = (input: Credentials & { readonly securityId: string }) =>
-  Dokploy.security
-    .updateSecurity({ ...input, password: Redacted.value(input.password) })
-    .pipe(
-      onlyDokployDenials("security.update"),
-      mutation("security.update", Ignored, missing(input.securityId)),
-    );
+  DokploySecurity.updateSecurity(input).pipe(
+    onlyDokployDenials("security.update"),
+    mutation("security.update", Ignored, missing(input.securityId)),
+  );
 
 /**
  * Delete a row and remove its username from the middleware. Dokploy
  * answers the deleted row, password included, so the answer is not read.
  */
 export const remove = (securityId: string) =>
-  Dokploy.security
-    .deleteSecurity({ securityId })
-    .pipe(mutation("security.delete", Ignored, missing(securityId)));
+  DokploySecurity.deleteSecurity({ securityId }).pipe(
+    mutation("security.delete", Ignored, missing(securityId)),
+  );

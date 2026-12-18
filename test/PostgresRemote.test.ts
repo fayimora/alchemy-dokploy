@@ -1,5 +1,5 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { describe, expect, it } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as Drift from "alchemy/Drift";
@@ -986,7 +986,7 @@ describe("Postgres on a remote server", () => {
       });
       server.nodes = [NODE];
       server.up = false;
-      expect(yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none))).toMatchObject({
+      expect(yield* Effect.flip(stack.deploy(declare()).pipe(Retry.none))).toMatchObject({
         _tag: "Dokploy.DatabaseServiceRemains",
         reason: "unverifiable",
       });
@@ -1025,10 +1025,10 @@ describe("Postgres on a remote server", () => {
       const count = fake.writes().length;
       // Dokploy answers a 500 for the server's nodes while it cannot reach it.
       const error = yield* Effect.flip(
-        stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })).pipe(Dokploy.Retry.none),
+        stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })).pipe(Retry.none),
       );
       expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed" });
-      const destroyed = yield* destroyFailure(stack).pipe(Dokploy.Retry.none);
+      const destroyed = yield* destroyFailure(stack).pipe(Retry.none);
       expect(destroyed).toMatchObject({
         _tag: "Dokploy.DatabaseNodeUnverified",
         databaseId: db.postgresId,
@@ -1240,7 +1240,7 @@ describe("Postgres on a remote server", () => {
           return answer;
         });
         const count = fake.writes().length;
-        const error = yield* destroyFailure(stack).pipe(Dokploy.Retry.none);
+        const error = yield* destroyFailure(stack).pipe(Retry.none);
         expect(error).toMatchObject({
           _tag: "Dokploy.DatabaseNodeUnverified",
           appName: db.appName,
@@ -1661,7 +1661,7 @@ describe("Postgres on a remote server, read", () => {
         olds: props(),
         output,
       } as never),
-    ).pipe(provide(fake), Dokploy.Retry.none);
+    ).pipe(provide(fake), Retry.none);
 
   test.provider(
     "reports the port the service publishes, and none when the service cannot be read",

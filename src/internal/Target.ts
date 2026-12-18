@@ -1,5 +1,4 @@
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
-import type { ConfigError } from "@distilled.cloud/dokploy/Errors";
 import { Config, Context, Data, Duration, Effect, Exit, Layer } from "effect";
 import type { HttpClient } from "effect/http/HttpClient";
 import type { ApiError } from "../api/errors.ts";
@@ -89,7 +88,7 @@ export const checkVersion = (version: string) =>
       : Effect.fail(new UntestedDokployVersion({ version, tested: TESTED_DOKPLOY_VERSIONS })),
   );
 
-export type TargetError = ApiError | InvalidCredentials | ConfigError;
+export type TargetError = ApiError | InvalidCredentials;
 
 const resolveStamp = Effect.gen(function* () {
   const config = yield* yield* Credentials;

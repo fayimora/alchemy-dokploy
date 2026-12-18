@@ -1,4 +1,5 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
+import { CredentialsUnavailable } from "alchemy/Auth/Resolve";
 import { Effect, LogLevel, Redacted, References, Schema, SchemaGetter, SchemaIssue } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
@@ -217,6 +218,8 @@ const finish =
   ): Effect.Effect<A, E | ApiError, R | HttpClient.HttpClient> =>
     finishNarrowed(operation, schema, Effect.succeed<A>, rules)(self);
 
+const isCredentialsUnavailable = Schema.is(CredentialsUnavailable);
+
 const finishNarrowed =
   <A, B, E, E2>(
     operation: string,
@@ -228,7 +231,18 @@ const finishNarrowed =
     self: Effect.Effect<unknown, F, R>,
   ): Effect.Effect<B, E | E2 | ApiError, R | HttpClient.HttpClient> =>
     sdkCall(operation, self).pipe(
-      Effect.mapError((failure) => classify(operation, failure, rules)),
+      Effect.catch((failure) => {
+        // The SDK wraps defects in SdkError. Restore only Alchemy's credential
+        // signal so the engine can ask for credentials even on an SDK-first read.
+        if (
+          failure._tag === "SdkError" &&
+          "cause" in failure &&
+          isCredentialsUnavailable(failure.cause)
+        ) {
+          return Effect.die(failure.cause);
+        }
+        return Effect.fail(classify(operation, failure, rules));
+      }),
       Effect.flatMap(decodeResponse(operation, schema)),
       Effect.flatMap(narrow),
       Effect.withSpan(`Dokploy.${operation}`),
@@ -256,7 +270,7 @@ export const mutation =
     ...rules: Rules
   ) =>
   <F extends SdkFailure, R>(self: Effect.Effect<unknown, F, R>) =>
-    query(operation, schema, ...rules)(self.pipe(Dokploy.Retry.none));
+    query(operation, schema, ...rules)(self.pipe(Retry.none));
 
 /**
  * Finish a read as {@link query} does, then pass the decoded answer to

@@ -18,7 +18,8 @@ import { rmSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
+import { CredentialsFromEnv } from "@distilled.cloud/dokploy/Credentials";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -1471,13 +1472,10 @@ const sdkDrop = async (
   const live = Layer.mergeAll(
     FetchHttpClient.layer,
     Layer.succeed(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Dokploy.CredentialsFromEnv,
-    Dokploy.DokployProtocol,
+    CredentialsFromEnv,
   );
   const exit = await Effect.runPromiseExit(
-    Dokploy.application
-      .dropApplicationDeployment({ applicationId, zip })
-      .pipe(Effect.provide(live)),
+    DokployApplication.dropApplicationDeployment({ applicationId, zip }).pipe(Effect.provide(live)),
   );
   return Exit.isSuccess(exit)
     ? { succeeded: true, value: exit.value, error: undefined }

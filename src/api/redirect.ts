@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployRedirects from "@distilled.cloud/dokploy/redirects";
 import { Data, Schema } from "effect";
 import { mutation, onlyDokployDenials, query, whenNotFound } from "./operation.ts";
 
@@ -53,26 +53,24 @@ const missing = (redirectId: string) =>
  * create open.
  */
 export const create = (input: RedirectTuple & { readonly applicationId: string }) =>
-  Dokploy.redirects
-    .createRedirect(input)
-    .pipe(
-      onlyDokployDenials("redirects.create"),
-      mutation("redirects.create", Schema.Literal(true)),
-    );
+  DokployRedirects.createRedirect(input).pipe(
+    onlyDokployDenials("redirects.create"),
+    mutation("redirects.create", Schema.Literal(true)),
+  );
 
 export const one = (redirectId: string) =>
-  Dokploy.redirects
-    .getRedirect({ redirectId })
-    .pipe(query("redirects.one", RedirectRow, missing(redirectId)));
+  DokployRedirects.getRedirect({ redirectId }).pipe(
+    query("redirects.one", RedirectRow, missing(redirectId)),
+  );
 
 /** Replace a redirect's tuple; Traefik takes it at once. Answers the row. */
 export const update = (input: RedirectTuple & { readonly redirectId: string }) =>
-  Dokploy.redirects
-    .updateRedirect(input)
-    .pipe(mutation("redirects.update", RedirectRow, missing(input.redirectId)));
+  DokployRedirects.updateRedirect(input).pipe(
+    mutation("redirects.update", RedirectRow, missing(input.redirectId)),
+  );
 
 /** Delete a redirect and its middleware. Answers the deleted row. */
 export const remove = (redirectId: string) =>
-  Dokploy.redirects
-    .deleteRedirect({ redirectId })
-    .pipe(mutation("redirects.delete", RedirectRow, missing(redirectId)));
+  DokployRedirects.deleteRedirect({ redirectId }).pipe(
+    mutation("redirects.delete", RedirectRow, missing(redirectId)),
+  );

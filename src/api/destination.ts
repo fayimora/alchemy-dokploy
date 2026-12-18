@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDestination from "@distilled.cloud/dokploy/destination";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
 
@@ -122,15 +122,15 @@ export type DestinationRow = typeof DestinationRow.Type;
 
 /** Read a destination. Another organization's answers `UNAUTHORIZED`, a `RequestFailed`. */
 export const one = (destinationId: string) =>
-  Dokploy.destination
-    .getDestination({ destinationId })
-    .pipe(query("destination.one", DestinationRow, missing(destinationId)));
+  DokployDestination.getDestination({ destinationId }).pipe(
+    query("destination.one", DestinationRow, missing(destinationId)),
+  );
 
 /** Every destination of the caller's organization. */
 export const all = () =>
-  Dokploy.destination
-    .listDestinations({})
-    .pipe(query("destination.all", Schema.Array(DestinationRow)));
+  DokployDestination.listDestinations({}).pipe(
+    query("destination.all", Schema.Array(DestinationRow)),
+  );
 
 /**
  * Create a destination with no extra rclone flags. The keys are unwrapped
@@ -145,19 +145,17 @@ export const create = (input: {
   readonly region: string;
   readonly endpoint: string;
 }) =>
-  Dokploy.destination
-    .createDestination({
-      ...input,
-      accessKey: Redacted.value(input.accessKey),
-      additionalFlags: [],
-    })
-    .pipe(
-      mutation(
-        "destination.create",
-        DestinationRow,
-        whenBadRequest(/^Input validation failed$/, () => new DestinationInputRefused()),
-      ),
-    );
+  DokployDestination.createDestination({
+    ...input,
+    accessKey: Redacted.value(input.accessKey),
+    additionalFlags: [],
+  }).pipe(
+    mutation(
+      "destination.create",
+      DestinationRow,
+      whenBadRequest(/^Input validation failed$/, () => new DestinationInputRefused()),
+    ),
+  );
 
 /**
  * Delete a destination. Dokploy deletes every backup and volume backup
@@ -166,7 +164,7 @@ export const create = (input: {
  * Sent once.
  */
 export const remove = (destinationId: string) =>
-  Dokploy.destination.deleteDestination({ destinationId }).pipe(
+  DokployDestination.deleteDestination({ destinationId }).pipe(
     mutation(
       "destination.remove",
       Schema.Struct({ destinationId: Schema.String }),

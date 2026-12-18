@@ -1,4 +1,4 @@
-import type { DokployOpContext } from "@distilled.cloud/dokploy";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Effect, Layer, Logger, References } from "effect";
 import type { ApiCall } from "./fakeDokploy.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";

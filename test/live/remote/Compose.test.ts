@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { request } from "node:http";
-import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -194,7 +194,7 @@ const containersOf = (attributes: ComposeAttributes) => attributes.containers ??
 /** The names of the Docker volumes on `placement`. */
 const volumeNames = (placement: DockerApi.Placement) =>
   Effect.map(
-    Dokploy.dockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }),
+    DokployDockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }),
     (lines: unknown) =>
       new Set(
         (Array.isArray(lines) ? lines : []).flatMap((line: { readonly Name?: unknown }) =>

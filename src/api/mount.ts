@@ -1,4 +1,5 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
+import * as DokployMounts from "@distilled.cloud/dokploy/mounts";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { missingApplication } from "./application.ts";
 import { Ignored, mutation, query, whenNotFound } from "./operation.ts";
@@ -48,7 +49,7 @@ const ApplicationMounts = Schema.Struct({
 
 /** The mounts of an application, read from `application.one`. */
 export const ofApplication = (applicationId: string) =>
-  Dokploy.application.getApplication({ applicationId }).pipe(
+  DokployApplication.getApplication({ applicationId }).pipe(
     query("application.one", ApplicationMounts, missingApplication(applicationId)),
     Effect.map((row) => row.mounts),
   );
@@ -75,17 +76,15 @@ export const create = (
       }
   ),
 ) =>
-  Dokploy.mounts
-    .createMount({
-      serviceId: input.applicationId,
-      serviceType: "application",
-      type: input.type,
-      mountPath: input.mountPath,
-      ...(input.type === "volume"
-        ? { volumeName: input.volumeName }
-        : { filePath: input.filePath, content: Redacted.value(input.content) }),
-    })
-    .pipe(mutation("mounts.create", CreatedMount));
+  DokployMounts.createMount({
+    serviceId: input.applicationId,
+    serviceType: "application",
+    type: input.type,
+    mountPath: input.mountPath,
+    ...(input.type === "volume"
+      ? { volumeName: input.volumeName }
+      : { filePath: input.filePath, content: Redacted.value(input.content) }),
+  }).pipe(mutation("mounts.create", CreatedMount));
 
 /**
  * Change a mount's path or a file mount's content. Dokploy writes new
@@ -98,30 +97,24 @@ export const update = (input: {
   readonly mountPath?: string;
   readonly content?: Redacted.Redacted<string>;
 }) =>
-  Dokploy.mounts
-    .updateMount({
-      mountId: input.mountId,
-      ...(input.mountPath === undefined ? {} : { mountPath: input.mountPath }),
-      ...(input.content === undefined ? {} : { content: Redacted.value(input.content) }),
-    })
-    .pipe(mutation("mounts.update", Ignored, missing(input.mountId)));
+  DokployMounts.updateMount({
+    mountId: input.mountId,
+    ...(input.mountPath === undefined ? {} : { mountPath: input.mountPath }),
+    ...(input.content === undefined ? {} : { content: Redacted.value(input.content) }),
+  }).pipe(mutation("mounts.update", Ignored, missing(input.mountId)));
 
 /**
  * Delete a mount row. A file mount's file goes at once; a named volume
  * stays. The service drops the mount at the next deploy.
  */
 export const remove = (mountId: string) =>
-  Dokploy.mounts
-    .deleteMount({ mountId })
-    .pipe(mutation("mounts.remove", Ignored, missing(mountId)));
+  DokployMounts.deleteMount({ mountId }).pipe(mutation("mounts.remove", Ignored, missing(mountId)));
 
 /**
  * The content of a file mount as the server's disk holds it, read over SSH
  * for a remote server. Fixture: `extras/mounts.readFileContent.file.json`.
  */
 export const readFileContent = (mountId: string) =>
-  Dokploy.mounts
-    .readMountFileContent({ mountId })
-    .pipe(
-      query("mounts.readFileContent", Schema.RedactedFromValue(Schema.String), missing(mountId)),
-    );
+  DokployMounts.readMountFileContent({ mountId }).pipe(
+    query("mounts.readFileContent", Schema.RedactedFromValue(Schema.String), missing(mountId)),
+  );

@@ -1,4 +1,7 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployCluster from "@distilled.cloud/dokploy/cluster";
+import * as DokployDeployment from "@distilled.cloud/dokploy/deployment";
+import * as DokployDocker from "@distilled.cloud/dokploy/docker";
+import * as DokployServer from "@distilled.cloud/dokploy/server";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { DeploymentRow } from "./deployment.ts";
 import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
@@ -133,7 +136,7 @@ export type ServerRef = typeof ServerRef.Type;
 
 /** Every server of the caller's organization, newest first, as ids and keys. */
 export const all = () =>
-  Dokploy.server.listServers({}).pipe(query("server.all", Schema.Array(ServerRef)));
+  DokployServer.listServers({}).pipe(query("server.all", Schema.Array(ServerRef)));
 
 /**
  * The servers of the caller's organization the API key may see, newest
@@ -144,7 +147,7 @@ export const all = () =>
  * misread.
  */
 export const rows = () =>
-  Dokploy.server.listServers({}).pipe(query("server.all", Schema.Array(ServerRow)));
+  DokployServer.listServers({}).pipe(query("server.all", Schema.Array(ServerRow)));
 
 /**
  * One server by id. Dokploy answers 404 only when no server has the id,
@@ -167,7 +170,7 @@ export const buildsConcurrency = (serverId: string) =>
   );
 
 const readServer = <A>(serverId: string, schema: Schema.Decoder<A>) =>
-  Dokploy.server.getServer({ serverId }).pipe(
+  DokployServer.getServer({ serverId }).pipe(
     query(
       "server.one",
       schema,
@@ -201,7 +204,7 @@ export interface Registration {
  * as `Error creating the server`, which may come after the insert.
  */
 export const create = (input: Registration) =>
-  Dokploy.server.createServer(input).pipe(
+  DokployServer.createServer(input).pipe(
     mutation(
       "server.create",
       ServerRow,
@@ -221,7 +224,7 @@ export const create = (input: Registration) =>
  * never sent here. Never contacts the host. Sent once.
  */
 export const update = (input: Registration & { readonly serverId: string }) =>
-  Dokploy.server.updateServer(input).pipe(
+  DokployServer.updateServer(input).pipe(
     mutation(
       "server.update",
       ServerRow,
@@ -242,7 +245,7 @@ export const update = (input: Registration & { readonly serverId: string }) =>
  * sends it.
  */
 export const remove = (serverId: string) =>
-  Dokploy.server.deleteServer({ serverId }).pipe(
+  DokployServer.deleteServer({ serverId }).pipe(
     mutation(
       "server.remove",
       Schema.Unknown,
@@ -271,7 +274,7 @@ export const SETUP_TITLE = "Setup Server";
  * Dokploy keeps a server's newest five rows.
  */
 export const setupRows = (serverId: string) =>
-  Dokploy.deployment.listDeploymentsByServer({ serverId }).pipe(
+  DokployDeployment.listDeploymentsByServer({ serverId }).pipe(
     query("deployment.allByServer", Schema.Array(DeploymentRow), serverMissing(serverId)),
     Effect.map((rows) => rows.filter((row) => row.title === SETUP_TITLE)),
   );
@@ -285,9 +288,10 @@ export const setupRows = (serverId: string) =>
  * A second run on a set-up host keeps Traefik running. Sent once.
  */
 export const setup = (serverId: string) =>
-  Dokploy.server
-    .setupServer({ serverId })
-    .pipe(mutation("server.setup", Schema.Unknown, serverMissing(serverId)), Effect.asVoid);
+  DokployServer.setupServer({ serverId }).pipe(
+    mutation("server.setup", Schema.Unknown, serverMissing(serverId)),
+    Effect.asVoid,
+  );
 
 const Check = Schema.Struct({ enabled: Schema.Boolean });
 
@@ -315,7 +319,7 @@ export type ValidationReport = typeof ValidationReport.Type;
  * `server.validate.no-ssh-key.json`). It changes nothing on the host.
  */
 export const validate = (serverId: string) =>
-  Dokploy.server.validateServer({ serverId }).pipe(
+  DokployServer.validateServer({ serverId }).pipe(
     query(
       "server.validate",
       ValidationReport,
@@ -345,7 +349,7 @@ const ContainerLine = Schema.Struct({ name: Schema.String, state: Schema.String 
  * `P/services/docker.ts`).
  */
 export const traefikRunning = (serverId: string) =>
-  Dokploy.docker.getDockerContainersByAppNameMatch({ appName: TRAEFIK_CONTAINER, serverId }).pipe(
+  DokployDocker.getDockerContainersByAppNameMatch({ appName: TRAEFIK_CONTAINER, serverId }).pipe(
     query("docker.getContainersByAppNameMatch", Schema.Array(ContainerLine)),
     Effect.map((lines) =>
       lines.some((line) => line.name === TRAEFIK_CONTAINER && line.state === "running"),
@@ -367,6 +371,6 @@ export type ClusterNode = typeof ClusterNode.Type;
  * `utils/servers/remote-docker.ts`).
  */
 export const nodes = (serverId: string) =>
-  Dokploy.cluster
-    .getClusterNodes({ serverId })
-    .pipe(query("cluster.getNodes", Schema.Array(ClusterNode)));
+  DokployCluster.getClusterNodes({ serverId }).pipe(
+    query("cluster.getNodes", Schema.Array(ClusterNode)),
+  );

@@ -1,4 +1,4 @@
-import type { DokployOpContext } from "@distilled.cloud/dokploy";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Clock, Data, Duration, Effect, Redacted } from "effect";
 import * as ApplicationApi from "../api/application.ts";
 import type { DeploymentRow, DeploymentStatus, QueueJob } from "../api/deployment.ts";

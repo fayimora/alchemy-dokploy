@@ -1,5 +1,6 @@
 import { rmSync } from "node:fs";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployNetwork from "@distilled.cloud/dokploy/network";
+import * as DokployProject from "@distilled.cloud/dokploy/project";
 import { Clock, Data, Effect, Schedule, Schema } from "effect";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as DockerApi from "../../src/api/docker.ts";
@@ -132,7 +133,7 @@ const isWorkloadList = (value: unknown): value is ReadonlyArray<Record<string, u
 
 /** A project's name and environments as `project.one` answers them, or `undefined` once it is gone. */
 const readProject = (projectId: string) =>
-  Dokploy.project.getProject({ projectId }).pipe(
+  DokployProject.getProject({ projectId }).pipe(
     query(
       "project.one",
       Schema.Struct({
@@ -226,9 +227,9 @@ const testNetworks = (remote: RemoteLookup) =>
     const server = yield* remote.pipe(Effect.catchTag("NoRemoteServer", () => Effect.undefined));
     if (server === undefined) return local.filter((row) => isTestName(row.name));
     const { serverId } = server;
-    const listed = yield* Dokploy.network
-      .listNetworks({ serverId })
-      .pipe(query("network.all", Schema.Array(NetworkApi.NetworkRow)));
+    const listed = yield* DokployNetwork.listNetworks({ serverId }).pipe(
+      query("network.all", Schema.Array(NetworkApi.NetworkRow)),
+    );
     const misplaced = listed.find((row) => row.serverId !== serverId);
     if (misplaced !== undefined) {
       return yield* new NetworkListingMisplaced({

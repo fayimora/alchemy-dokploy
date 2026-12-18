@@ -1,4 +1,7 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployCompose from "@distilled.cloud/dokploy/compose";
+import * as DokployPatch from "@distilled.cloud/dokploy/patch";
+import * as DokploySchedule from "@distilled.cloud/dokploy/schedule";
+import * as DokployVolumeBackups from "@distilled.cloud/dokploy/volume_backups";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { DomainRef } from "./application.ts";
 import { BackupEntry } from "./database.ts";
@@ -104,23 +107,21 @@ export const create = (input: {
   readonly environmentId: string;
   readonly serverId?: string;
 }) =>
-  Dokploy.compose
-    .createCompose({ ...input, sourceType: "raw", composeType: "docker-compose" })
-    .pipe(
-      mutation(
-        "compose.create",
-        CreatedCompose,
-        whenNotFound(
-          /^Environment not found$/,
-          () => new EnvironmentNotFound({ environmentId: input.environmentId }),
-        ),
+  DokployCompose.createCompose({ ...input, sourceType: "raw", composeType: "docker-compose" }).pipe(
+    mutation(
+      "compose.create",
+      CreatedCompose,
+      whenNotFound(
+        /^Environment not found$/,
+        () => new EnvironmentNotFound({ environmentId: input.environmentId }),
       ),
-    );
+    ),
+  );
 
 export const one = (composeId: string) =>
-  Dokploy.compose
-    .getCompose({ composeId })
-    .pipe(query("compose.one", ComposeDetail, missingCompose(composeId)));
+  DokployCompose.getCompose({ composeId }).pipe(
+    query("compose.one", ComposeDetail, missingCompose(composeId)),
+  );
 
 /**
  * Update the listed fields; omitted fields keep their value
@@ -140,15 +141,13 @@ export const update = ({
   readonly composeType?: "docker-compose";
   readonly autoDeploy?: boolean;
 }) =>
-  Dokploy.compose
-    .updateCompose({
-      ...input,
-      ...(composeFile === undefined ? {} : { composeFile: Redacted.value(composeFile) }),
-    })
-    .pipe(
-      mutation("compose.update", Schema.Unknown, missingCompose(input.composeId)),
-      Effect.asVoid,
-    );
+  DokployCompose.updateCompose({
+    ...input,
+    ...(composeFile === undefined ? {} : { composeFile: Redacted.value(composeFile) }),
+  }).pipe(
+    mutation("compose.update", Schema.Unknown, missingCompose(input.composeId)),
+    Effect.asVoid,
+  );
 
 /**
  * Replace the env and set whether a deploy writes it to `.env`. Answers
@@ -159,12 +158,10 @@ export const saveEnvironment = (input: {
   readonly env: Redacted.Redacted<string>;
   readonly createEnvFile: boolean;
 }) =>
-  Dokploy.compose
-    .saveComposeEnvironment({ ...input, env: Redacted.value(input.env) })
-    .pipe(
-      mutation("compose.saveEnvironment", Schema.Literal(true), missingCompose(input.composeId)),
-      Effect.asVoid,
-    );
+  DokployCompose.saveComposeEnvironment({ ...input, env: Redacted.value(input.env) }).pipe(
+    mutation("compose.saveEnvironment", Schema.Literal(true), missingCompose(input.composeId)),
+    Effect.asVoid,
+  );
 
 /**
  * Queue a deploy. Dokploy answers at once with `{ success, message,
@@ -178,12 +175,10 @@ export const deploy = (input: {
   readonly title: string;
   readonly description: string;
 }) =>
-  Dokploy.compose
-    .deployCompose(input)
-    .pipe(
-      mutation("compose.deploy", Schema.Unknown, missingCompose(input.composeId)),
-      Effect.asVoid,
-    );
+  DokployCompose.deployCompose(input).pipe(
+    mutation("compose.deploy", Schema.Unknown, missingCompose(input.composeId)),
+    Effect.asVoid,
+  );
 
 /**
  * Delete the row, then take the project down and remove its directory.
@@ -193,9 +188,10 @@ export const deploy = (input: {
  * nothing of the answer is kept and it proves nothing about the server.
  */
 export const remove = (composeId: string) =>
-  Dokploy.compose
-    .deleteCompose({ composeId, deleteVolumes: false })
-    .pipe(mutation("compose.delete", Schema.Unknown, missingCompose(composeId)), Effect.asVoid);
+  DokployCompose.deleteCompose({ composeId, deleteVolumes: false }).pipe(
+    mutation("compose.delete", Schema.Unknown, missingCompose(composeId)),
+    Effect.asVoid,
+  );
 
 /**
  * A Compose service's `appName` and its database backup rows, read with
@@ -203,7 +199,7 @@ export const remove = (composeId: string) =>
  * destination's keys out of the rows (`findComposeById`).
  */
 export const backupsOf = (composeId: string) =>
-  Dokploy.compose.getCompose({ composeId }).pipe(
+  DokployCompose.getCompose({ composeId }).pipe(
     query(
       "compose.one",
       Schema.Struct({
@@ -235,9 +231,9 @@ export type ComposeReferences = typeof ComposeReferences.Type;
 
 /** What a Compose service uses: keys, Git connections, servers, and its domains. */
 export const referencesOf = (composeId: string) =>
-  Dokploy.compose
-    .getCompose({ composeId })
-    .pipe(query("compose.one", ComposeReferences, missingCompose(composeId)));
+  DokployCompose.getCompose({ composeId }).pipe(
+    query("compose.one", ComposeReferences, missingCompose(composeId)),
+  );
 
 // The rows that go with a Compose service when it is deleted, by id only:
 // a schedule row holds its command and nests the service's env, a volume
@@ -245,18 +241,18 @@ export const referencesOf = (composeId: string) =>
 
 /** The ids of the volume backups of the service. */
 export const volumeBackupIds = (composeId: string) =>
-  Dokploy.volumeBackups
-    .listVolumeBackups({ id: composeId, volumeBackupType: "compose" })
-    .pipe(query("volumeBackups.list", IdsOf("volumeBackupId"), missingCompose(composeId)));
+  DokployVolumeBackups.listVolumeBackups({ id: composeId, volumeBackupType: "compose" }).pipe(
+    query("volumeBackups.list", IdsOf("volumeBackupId"), missingCompose(composeId)),
+  );
 
 /** The ids of the schedules that run in the service's containers. Fixture: `compose/schedules/schedule.list.compose.json`. */
 export const scheduleIds = (composeId: string) =>
-  Dokploy.schedule
-    .listSchedules({ id: composeId, scheduleType: "compose" })
-    .pipe(query("schedule.list", IdsOf("scheduleId"), missingCompose(composeId)));
+  DokploySchedule.listSchedules({ id: composeId, scheduleType: "compose" }).pipe(
+    query("schedule.list", IdsOf("scheduleId"), missingCompose(composeId)),
+  );
 
 /** The ids of the service's patches. Fixture: `compose/git/patch.byEntityId.compose.json`. */
 export const patchIds = (composeId: string) =>
-  Dokploy.patch
-    .listPatchesByEntityId({ id: composeId, type: "compose" })
-    .pipe(query("patch.byEntityId", IdsOf("patchId"), missingCompose(composeId)));
+  DokployPatch.listPatchesByEntityId({ id: composeId, type: "compose" }).pipe(
+    query("patch.byEntityId", IdsOf("patchId"), missingCompose(composeId)),
+  );

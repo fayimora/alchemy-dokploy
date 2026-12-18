@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployOrganization from "@distilled.cloud/dokploy/organization";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { mutation, query, whenNotFound, type ErrorRule } from "./operation.ts";
 import type { Scope } from "./user.ts";
@@ -90,26 +90,22 @@ const notJoined =
  * self-hosted Dokploy only an owner or an admin may. Sent once.
  */
 export const create = (input: { readonly name: string; readonly logo?: string }) =>
-  Dokploy.organization
-    .createOrganization({
-      name: input.name,
-      ...(input.logo === undefined ? {} : { logo: input.logo }),
-    })
-    .pipe(mutation("organization.create", Organization));
+  DokployOrganization.createOrganization({
+    name: input.name,
+    ...(input.logo === undefined ? {} : { logo: input.logo }),
+  }).pipe(mutation("organization.create", Organization));
 
 /** Every organization the caller's user belongs to, in any role. */
 export const all = () =>
-  Dokploy.organization
-    .listOrganizations({})
-    .pipe(query("organization.all", Schema.Array(OrganizationOfUser)));
+  DokployOrganization.listOrganizations({}).pipe(
+    query("organization.all", Schema.Array(OrganizationOfUser)),
+  );
 
 /** Read an organization the caller's user belongs to. */
 export const one = (organizationId: string) =>
-  Dokploy.organization
-    .getOrganization({ organizationId })
-    .pipe(
-      query("organization.one", Organization, missing(organizationId), notJoined(organizationId)),
-    );
+  DokployOrganization.getOrganization({ organizationId }).pipe(
+    query("organization.one", Organization, missing(organizationId), notJoined(organizationId)),
+  );
 
 /** Fail before any request when `target` is the organization the API key acts in. */
 export const refuseScopeOrganization = (target: string, scope: Scope) =>
@@ -134,14 +130,12 @@ export const update = (
 ) =>
   refuseScopeOrganization(target, scope).pipe(
     Effect.andThen(
-      Dokploy.organization
-        .updateOrganization({
-          organizationId: target,
-          name: fields.name,
-          ...(fields.logo === undefined ? {} : { logo: fields.logo }),
-          ...(fields.defaultRole === undefined ? {} : { defaultRole: fields.defaultRole }),
-        })
-        .pipe(mutation("organization.update", Organization, missing(target))),
+      DokployOrganization.updateOrganization({
+        organizationId: target,
+        name: fields.name,
+        ...(fields.logo === undefined ? {} : { logo: fields.logo }),
+        ...(fields.defaultRole === undefined ? {} : { defaultRole: fields.defaultRole }),
+      }).pipe(mutation("organization.update", Organization, missing(target))),
     ),
   );
 
@@ -211,7 +205,7 @@ export const inviteMember = (input: {
   readonly email: string;
   readonly role: "member" | "admin";
 }) =>
-  Dokploy.organization.inviteOrganizationMember({ email: input.email, role: input.role }).pipe(
+  DokployOrganization.inviteOrganizationMember({ email: input.email, role: input.role }).pipe(
     mutation(
       "organization.inviteMember",
       InvitationWire,
@@ -229,7 +223,7 @@ export const inviteMember = (input: {
 
 /** Every invitation of the caller's organization, in any status. */
 export const allInvitations = () =>
-  Dokploy.organization.listOrganizationInvitations({}).pipe(
+  DokployOrganization.listOrganizationInvitations({}).pipe(
     query("organization.allInvitations", Schema.Array(InvitationWire)),
     Effect.map((rows) => rows.map(toInvitation)),
   );
@@ -248,19 +242,19 @@ export class InvitationNotFound extends Data.TaggedError("Dokploy.InvitationNotF
  * The id is unwrapped only into the request. Sent once.
  */
 export const removeInvitation = (invitationId: Redacted.Redacted<string>) =>
-  Dokploy.organization
-    .removeOrganizationInvitation({ invitationId: Redacted.value(invitationId) })
-    .pipe(
-      mutation(
-        "organization.removeInvitation",
-        Schema.Unknown,
-        whenNotFound(
-          /^Invitation not found$/,
-          () => new InvitationNotFound({ digest: invitationDigest(invitationId) }),
-        ),
+  DokployOrganization.removeOrganizationInvitation({
+    invitationId: Redacted.value(invitationId),
+  }).pipe(
+    mutation(
+      "organization.removeInvitation",
+      Schema.Unknown,
+      whenNotFound(
+        /^Invitation not found$/,
+        () => new InvitationNotFound({ digest: invitationDigest(invitationId) }),
       ),
-      Effect.asVoid,
-    );
+    ),
+    Effect.asVoid,
+  );
 
 /** No member with this member id exists in the caller's organization. */
 export class MemberNotFound extends Data.TaggedError("Dokploy.MemberNotFound")<{
@@ -279,7 +273,7 @@ export const updateMemberRole = (input: {
   readonly memberId: string;
   readonly role: "member" | "admin";
 }) =>
-  Dokploy.organization.updateOrganizationMemberRole(input).pipe(
+  DokployOrganization.updateOrganizationMemberRole(input).pipe(
     mutation(
       "organization.updateMemberRole",
       Schema.Unknown,

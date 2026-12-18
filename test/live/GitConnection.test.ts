@@ -1,5 +1,6 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted, Schedule } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
@@ -79,9 +80,10 @@ const removeLeft = (stack: ScratchStack, left: Left) =>
       }
     }
     if (left.gitea !== undefined) {
-      yield* Dokploy.dockerVolume
-        .removeDockerVolume({ volumeName: dataVolumeOf(left.gitea) })
-        .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }), Effect.ignore);
+      yield* DokployDockerVolume.removeDockerVolume({ volumeName: dataVolumeOf(left.gitea) }).pipe(
+        Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }),
+        Effect.ignore,
+      );
     }
   });
 
@@ -156,7 +158,7 @@ test.provider(
           environmentId: project.defaultEnvironmentId,
         });
         left.applicationId = application.applicationId;
-        yield* Dokploy.application.saveApplicationGiteaProvider({
+        yield* DokployApplication.saveApplicationGiteaProvider({
           applicationId: application.applicationId,
           giteaId: connection.giteaId,
           giteaOwner: "alchemy-test-gitea",

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials, credentials } from "@distilled.cloud/dokploy/Credentials";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Data, Effect, Layer, Redacted } from "effect";
 import * as OrganizationApi from "../../src/api/organization.ts";
 import * as UserApi from "../../src/api/user.ts";
@@ -33,7 +33,7 @@ export interface SecondOrganization {
   readonly apiKeyId: string;
   readonly apiKey: Redacted.Redacted<string>;
   /** The SDK's clients, acting in the second organization through its key. */
-  readonly clients: Layer.Layer<Dokploy.DokployOpContext>;
+  readonly clients: Layer.Layer<DokployOpContext>;
 }
 
 const suffix = () => randomBytes(4).toString("hex");

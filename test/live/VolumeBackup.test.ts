@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
 import { expect } from "@effect/vitest";
 import { Effect, Schedule } from "effect";
 import * as DeploymentApi from "../../src/api/deployment.ts";
@@ -137,9 +137,10 @@ const removeLeft = (left: Leftovers) =>
       left.minio && `${left.minio}_data`,
     ]) {
       if (volume === undefined) continue;
-      yield* Dokploy.dockerVolume
-        .removeDockerVolume({ volumeName: volume })
-        .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }), Effect.ignore);
+      yield* DokployDockerVolume.removeDockerVolume({ volumeName: volume }).pipe(
+        Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }),
+        Effect.ignore,
+      );
     }
   });
 

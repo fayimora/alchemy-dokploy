@@ -87,7 +87,7 @@
     "probes:remote": "sh -c 'node probes/remote.ts \"$@\" && oxfmt probes/fixtures/remote' --"
   },
   "dependencies": {
-    "@distilled.cloud/dokploy": "1.0.0-rc.20",
+    "@distilled.cloud/dokploy": "1.0.0-rc.24",
     "cron-parser": "4.9.0",
     "dotenv": "16.4.5",
     "yaml": "2.9.1"
@@ -114,7 +114,7 @@
   "peerDependencies": {
     "@effect/platform-node": "^4.1.4",
     "alchemy": "2.0.0-beta.87",
-    "effect": "^4.1.4"
+    "effect": "~4.2.0"
   },
   "engines": {
     "node": ">=24"

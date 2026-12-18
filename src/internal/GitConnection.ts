@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
-import type { DokployOpContext } from "@distilled.cloud/dokploy";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
+import * as DokployUser from "@distilled.cloud/dokploy/user";
 import { cached } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
@@ -349,7 +349,7 @@ export const checkOptionalText = (invalid: Invalid, field: string, value: unknow
 
 const Caller = Schema.Struct({ userId: Schema.String, role: Schema.String });
 
-const caller = () => Dokploy.user.getCurrentUser({}).pipe(query("user.get", Caller));
+const caller = () => DokployUser.getCurrentUser({}).pipe(query("user.get", Caller));
 
 // The lifecycle.
 

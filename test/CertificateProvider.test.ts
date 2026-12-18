@@ -1,7 +1,7 @@
 import { createHash, createPrivateKey, randomUUID } from "node:crypto";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Provider from "alchemy/Provider";
@@ -1165,9 +1165,10 @@ describe("Certificate on a remote server", () => {
         server.up = true;
         return reply;
       });
-      expect(
-        yield* Effect.flip(stack.deploy(remote(second)).pipe(Dokploy.Retry.none)),
-      ).toMatchObject({ _tag: "Dokploy.RequestFailed", operation: "certificates.update" });
+      expect(yield* Effect.flip(stack.deploy(remote(second)).pipe(Retry.none))).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        operation: "certificates.update",
+      });
       expect((yield* recorded(stack))!.attr.filesUnverified).toBe(true);
       fake.sent.length = 0;
       yield* stack.deploy(remote(second));
@@ -1195,7 +1196,7 @@ describe("Certificate on a remote server", () => {
         // fails on the server before anything is sent.
         server.up = false;
         fake.sent.length = 0;
-        expect(yield* Effect.flip(stack.deploy(remote()).pipe(Dokploy.Retry.none))).toMatchObject({
+        expect(yield* Effect.flip(stack.deploy(remote()).pipe(Retry.none))).toMatchObject({
           _tag: "Dokploy.RequestFailed",
           operation: "cluster.getNodes",
         });
@@ -1259,7 +1260,7 @@ describe("Certificate on a remote server", () => {
               }
             : real();
         fake.sent.length = 0;
-        const refused: any = yield* Effect.flip(repair(stack).pipe(Dokploy.Retry.none));
+        const refused: any = yield* Effect.flip(repair(stack).pipe(Retry.none));
         expect(refused.cause).toMatchObject({
           _tag: "Dokploy.CertificateRepairNeedsDeploy",
           reason: "write",
@@ -1339,9 +1340,10 @@ describe("Certificate on a remote server", () => {
           status: 500,
           body: { message: "SSH connection error", code: "INTERNAL_SERVER_ERROR" },
         }));
-        expect(
-          yield* Effect.flip(stack.deploy(remote(elsewhere)).pipe(Dokploy.Retry.none)),
-        ).toMatchObject({ _tag: "Dokploy.CertificateCoverageUnknown", reason: "files" });
+        expect(yield* Effect.flip(stack.deploy(remote(elsewhere)).pipe(Retry.none))).toMatchObject({
+          _tag: "Dokploy.CertificateCoverageUnknown",
+          reason: "files",
+        });
         expect(fake.writes()).toEqual([]);
         // Once the host is served elsewhere, the write goes ahead.
         fake.applications.clear();
@@ -1408,7 +1410,7 @@ describe("Certificate on a remote server", () => {
           status: 500,
           body: { message: "SSH connection error", code: "INTERNAL_SERVER_ERROR" },
         }));
-        expect(yield* Effect.flip(stack.plan(remote()).pipe(Dokploy.Retry.none))).toMatchObject({
+        expect(yield* Effect.flip(stack.plan(remote()).pipe(Retry.none))).toMatchObject({
           reason: "unverified",
         });
         server.bare = true;
@@ -1557,7 +1559,7 @@ describe("Certificate on a remote server", () => {
               : real();
         };
         failSecondNodeRead();
-        yield* Effect.flip(stack.deploy(remote()).pipe(Dokploy.Retry.none));
+        yield* Effect.flip(stack.deploy(remote()).pipe(Retry.none));
         delete fake.intercepts["cluster.getNodes"];
         expect(fake.writes()).toEqual([]);
         expect((yield* recorded(stack))?.attr).toMatchObject({ createUnsent: true });
@@ -1567,7 +1569,7 @@ describe("Certificate on a remote server", () => {
         expect((yield* recorded(stack))?.attr.createUnsent).toBeUndefined();
         // A retry stopped before its send leaves the earlier create pending.
         failSecondNodeRead();
-        yield* Effect.flip(stack.deploy(remote()).pipe(Dokploy.Retry.none));
+        yield* Effect.flip(stack.deploy(remote()).pipe(Retry.none));
         delete fake.intercepts["cluster.getNodes"];
         expect((yield* recorded(stack))?.attr.createUnsent).toBeUndefined();
         expect(yield* destroyFailure(stack)).toMatchObject({ reason: "pending" });
@@ -1639,7 +1641,7 @@ describe("Certificate on a remote server", () => {
     Effect.gen(function* () {
       reset();
       fake.addCertificateServer(SERVER, { up: false });
-      const error = yield* Effect.flip(stack.deploy(remote()).pipe(Dokploy.Retry.none));
+      const error = yield* Effect.flip(stack.deploy(remote()).pipe(Retry.none));
       expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", operation: "cluster.getNodes" });
       expect(fake.writes()).toEqual([]);
       expect((yield* recorded(stack))?.attr).toBeUndefined();
@@ -1681,7 +1683,7 @@ describe("Certificate on a remote server", () => {
       yield* stack.deploy(remote());
       server.up = false;
       fake.sent.length = 0;
-      expect(yield* destroyFailure(stack).pipe(Dokploy.Retry.none)).toMatchObject({
+      expect(yield* destroyFailure(stack).pipe(Retry.none)).toMatchObject({
         _tag: "Dokploy.RequestFailed",
         operation: "cluster.getNodes",
       });
@@ -1823,7 +1825,7 @@ describe("Certificate on a remote server", () => {
           server.up = true;
           return reply;
         });
-        expect(yield* Effect.flip(stack.deploy(remote()).pipe(Dokploy.Retry.none))).toMatchObject({
+        expect(yield* Effect.flip(stack.deploy(remote()).pipe(Retry.none))).toMatchObject({
           _tag: "Dokploy.RequestFailed",
           operation: "certificates.create",
         });
@@ -2327,7 +2329,7 @@ describe("Certificate on a remote server", () => {
         const other = fake.addCertificateServer("srv2", { nodes: ["node-b"], up: false });
         yield* stack.deploy(remote());
         fake.addApplication("a1", { serverId: "srv2", domains: [domainRow("d1", HOST)] });
-        expect(yield* destroyFailure(stack).pipe(Dokploy.Retry.none)).toMatchObject({
+        expect(yield* destroyFailure(stack).pipe(Retry.none)).toMatchObject({
           _tag: "Dokploy.RequestFailed",
           operation: "cluster.getNodes",
         });
@@ -2481,7 +2483,7 @@ describe("Certificate on a remote server", () => {
         // So may a server whose node cannot be read.
         other.up = false;
         other.nodes = ["node-b"];
-        const unreachable: any = yield* Effect.flip(stack.destroy().pipe(Dokploy.Retry.none));
+        const unreachable: any = yield* Effect.flip(stack.destroy().pipe(Retry.none));
         expect(Cause.squash(unreachable.failures[0].cause)).toMatchObject({
           _tag: "Dokploy.RequestFailed",
         });
@@ -2627,7 +2629,7 @@ describe("Certificate on a remote server", () => {
         fake.addCertificateServer("srv0", { nodes: ["node-9"], up: false });
         fake.addCertificate("cert8", { certificateData: second.certificate, serverId: "srv0" });
         // With no other cover, the read that failed fails the delete.
-        expect(yield* destroyFailure(stack).pipe(Dokploy.Retry.none)).toMatchObject({
+        expect(yield* destroyFailure(stack).pipe(Retry.none)).toMatchObject({
           _tag: "Dokploy.RequestFailed",
           operation: "cluster.getNodes",
         });
@@ -2636,7 +2638,7 @@ describe("Certificate on a remote server", () => {
         fake.addCertificate("cert9", { certificateData: second.certificate, serverId: SERVER });
         fake.writeCertificateFiles("cert9");
         fake.asked.length = 0;
-        yield* stack.destroy().pipe(Dokploy.Retry.none);
+        yield* stack.destroy().pipe(Retry.none);
         expect(fake.asked).not.toContain("cluster.getNodes srv0");
         expect([...fake.certificates.keys()].sort()).toEqual(["cert8", "cert9"]);
         // One on an alias of its node, listed after the unreadable one,
@@ -2647,7 +2649,7 @@ describe("Certificate on a remote server", () => {
         fake.addCertificate("cert7", { certificateData: second.certificate, serverId: "srv2" });
         fake.writeCertificateFiles("cert7");
         fake.asked.length = 0;
-        yield* stack.destroy().pipe(Dokploy.Retry.none);
+        yield* stack.destroy().pipe(Retry.none);
         expect(fake.asked).toContain("cluster.getNodes srv0");
         expect([...fake.certificates.keys()].sort()).toEqual(["cert7", "cert8"]);
       }),
@@ -2661,7 +2663,7 @@ describe("Certificate on a remote server", () => {
       fake.addCertificateServer("srv2", { nodes: [] });
       fake.addApplication("a2", { serverId: "srv2" });
       instance.previewsFail = true;
-      expect(yield* destroyFailure(stack).pipe(Dokploy.Retry.none)).toMatchObject({
+      expect(yield* destroyFailure(stack).pipe(Retry.none)).toMatchObject({
         _tag: "Dokploy.RequestFailed",
         operation: "previewDeployment.all",
       });
@@ -2682,7 +2684,7 @@ describe("Certificate on a remote server", () => {
         instance.previewsFail = true;
         fake.sent.length = 0;
         fake.asked.length = 0;
-        yield* stack.destroy().pipe(Dokploy.Retry.none);
+        yield* stack.destroy().pipe(Retry.none);
         expect(fake.count("previewDeployment.all")).toBe(1);
         expect(fake.asked.filter((asked) => asked === "cluster.getNodes srv2")).toHaveLength(1);
         expect(fake.certificates.size).toBe(0);

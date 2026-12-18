@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployServer from "@distilled.cloud/dokploy/server";
 import { Data, Effect, Redacted, Schema } from "effect";
 import * as DockerApi from "../api/docker.ts";
 import * as NetworkApi from "../api/network.ts";
@@ -286,7 +286,7 @@ class ServerInventoryDenied extends Data.TaggedError("Dokploy.ServerInventoryDen
  * API key the `server.read` permission it asks (`R/server.ts` `all`).
  * Only Dokploy's own JSON denial of this procedure counts as one.
  */
-const visibleServers = Dokploy.server.listServers({}).pipe(
+const visibleServers = DokployServer.listServers({}).pipe(
   onlyDokployDenials("server.all"),
   query("server.all", Schema.Array(ServerApi.ServerRef), (failure) =>
     failure._tag === "Unauthorized" || failure._tag === "Forbidden"

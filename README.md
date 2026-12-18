@@ -7,7 +7,7 @@ A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), bu
 The package is early.
 
 - The provider is tested against Dokploy v0.31.4. It refuses to write to another release unless you set `DOKPLOY_ALLOW_UNTESTED_VERSION=1`.
-- `alchemy` 2.0.0-beta.87, `effect` 4, and `@effect/platform-node` 4 are peer dependencies.
+- `alchemy` 2.0.0-beta.87, `effect` 4.2, and `@effect/platform-node` 4 are peer dependencies.
 
 Read the [limitations](docs/reference/limitations.md) before you manage an instance that matters.
 
@@ -20,7 +20,7 @@ You need a Dokploy instance, an API key of its owner or an admin, Node.js 24 or 
    ```sh
    mkdir hello && cd hello
    pnpm init
-   pnpm add alchemy-dokploy alchemy@2.0.0-beta.87 effect @effect/platform-node
+   pnpm add alchemy-dokploy alchemy@2.0.0-beta.87 effect@~4.2.0 @effect/platform-node@~4.2.0
    ```
 
 2. Save the credentials in an Alchemy profile. The CLI asks for the URL of the instance, without `/api`, and the API key.

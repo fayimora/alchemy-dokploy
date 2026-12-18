@@ -1,4 +1,5 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployCertificates from "@distilled.cloud/dokploy/certificates";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { Data, Effect, Redacted, Schema } from "effect";
 import {
   certificateDataSha256,
@@ -110,30 +111,26 @@ export const create = (input: {
   readonly organizationId: string;
   readonly serverId?: string;
 }) =>
-  Dokploy.certificates
-    .createCertificate({ ...input, privateKey: Redacted.value(input.privateKey), autoRenew: false })
-    .pipe(
-      Dokploy.Retry.none,
-      row(
-        "certificates.create",
-        whenBadRequest(/^Input validation failed$/, () => new CertificateInputRefused()),
-      ),
-    );
+  DokployCertificates.createCertificate({ ...input, autoRenew: false }).pipe(
+    Retry.none,
+    row(
+      "certificates.create",
+      whenBadRequest(/^Input validation failed$/, () => new CertificateInputRefused()),
+    ),
+  );
 
 export const one = (certificateId: string) =>
-  Dokploy.certificates
-    .getCertificate({ certificateId })
-    .pipe(row("certificates.one", missing(certificateId)));
+  DokployCertificates.getCertificate({ certificateId }).pipe(
+    row("certificates.one", missing(certificateId)),
+  );
 
 /** Every certificate of the caller's organization. */
 export const all = () =>
-  Dokploy.certificates
-    .listCertificates({})
-    .pipe(
-      queryNarrowed("certificates.all", Schema.Array(AnsweredRow), (rows) =>
-        Effect.succeed(rows.map(rowOf)),
-      ),
-    );
+  DokployCertificates.listCertificates({}).pipe(
+    queryNarrowed("certificates.all", Schema.Array(AnsweredRow), (rows) =>
+      Effect.succeed(rows.map(rowOf)),
+    ),
+  );
 
 /**
  * Write the name and the pair. Dokploy rewrites the files only when the
@@ -146,15 +143,14 @@ export const update = (input: {
   readonly certificateData: string;
   readonly privateKey: Redacted.Redacted<string>;
 }) =>
-  Dokploy.certificates
-    .updateCertificate({ ...input, privateKey: Redacted.value(input.privateKey) })
-    .pipe(Dokploy.Retry.none, row("certificates.update", missing(input.certificateId)));
+  DokployCertificates.updateCertificate(input).pipe(
+    Retry.none,
+    row("certificates.update", missing(input.certificateId)),
+  );
 
 /** Delete the files, then the row. Answers `true` (`certificates.remove.json`). Sent once. */
 export const remove = (certificateId: string) =>
-  Dokploy.certificates
-    .deleteCertificate({ certificateId })
-    .pipe(
-      mutation("certificates.remove", Schema.Literal(true), missing(certificateId)),
-      Effect.asVoid,
-    );
+  DokployCertificates.deleteCertificate({ certificateId }).pipe(
+    mutation("certificates.remove", Schema.Literal(true), missing(certificateId)),
+    Effect.asVoid,
+  );

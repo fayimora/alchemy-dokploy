@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployNetwork from "@distilled.cloud/dokploy/network";
 import { Data, Effect, Schema } from "effect";
 import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
 
@@ -97,7 +97,7 @@ export const create = (input: {
   readonly enableIPv6: boolean;
   readonly serverId?: string;
 }) =>
-  Dokploy.network.createNetwork(input).pipe(
+  DokployNetwork.createNetwork(input).pipe(
     mutation(
       "network.create",
       NetworkRow,
@@ -113,9 +113,9 @@ export const create = (input: {
   );
 
 export const one = (networkId: string) =>
-  Dokploy.network
-    .getNetwork({ networkId })
-    .pipe(query("network.one", NetworkRow, missing(networkId)));
+  DokployNetwork.getNetwork({ networkId }).pipe(
+    query("network.one", NetworkRow, missing(networkId)),
+  );
 
 /**
  * The organization's rows on the Dokploy server itself, with no remote
@@ -124,9 +124,9 @@ export const one = (networkId: string) =>
  * its database, so it answers while it cannot reach the server.
  */
 export const all = (serverId?: string) =>
-  Dokploy.network
-    .listNetworks(serverId === undefined ? {} : { serverId })
-    .pipe(query("network.all", Schema.Array(NetworkRow)));
+  DokployNetwork.listNetworks(serverId === undefined ? {} : { serverId }).pipe(
+    query("network.all", Schema.Array(NetworkRow)),
+  );
 
 const ToSync = Schema.Struct({
   importable: Schema.Array(Schema.Struct({ name: Schema.String })),
@@ -145,9 +145,9 @@ const ToSync = Schema.Struct({
  * only when a row there has that name.
  */
 export const toSync = (serverId?: string) =>
-  Dokploy.network
-    .getNetworksToSync(serverId === undefined ? {} : { serverId })
-    .pipe(query("network.networksToSync", ToSync));
+  DokployNetwork.getNetworksToSync(serverId === undefined ? {} : { serverId }).pipe(
+    query("network.networksToSync", ToSync),
+  );
 
 /**
  * Whether Docker on `serverId`, or on the Dokploy server without one, has
@@ -182,7 +182,7 @@ export const dockerHas = (names: ReadonlyArray<string>, serverId?: string) =>
  * comes back as a 400 quoting it, in the form of the create's 409.
  */
 export const inspect = (networkId: string) =>
-  Dokploy.network.inspectNetwork({ networkId }).pipe(
+  DokployNetwork.inspectNetwork({ networkId }).pipe(
     query(
       "network.inspect",
       DockerNetwork,
@@ -197,7 +197,7 @@ export const inspect = (networkId: string) =>
  * is a 400 and the row stays (`docker/network.remove.in-use.json`).
  */
 export const remove = (networkId: string) =>
-  Dokploy.network.deleteNetwork({ networkId }).pipe(
+  DokployNetwork.deleteNetwork({ networkId }).pipe(
     mutation(
       "network.remove",
       Schema.Struct({ networkId: Schema.String }),

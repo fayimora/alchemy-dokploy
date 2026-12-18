@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployVolumeBackups from "@distilled.cloud/dokploy/volume_backups";
 import { Data, Effect, Schema } from "effect";
 import { missingApplication } from "./application.ts";
 import { ServiceRef } from "./backup.ts";
@@ -152,31 +152,29 @@ const fixed = { serviceType: "compose", turnOff: false, keepLatestCount: null } 
 
 /** Create a volume backup of a Compose's volume. Answers the row. Sent once, never retried. */
 export const create = (composeId: string, write: VolumeBackupWrite) =>
-  Dokploy.volumeBackups
-    .createVolumeBackup({ ...write, ...fixed, composeId })
-    .pipe(
-      mutation(
-        "volumeBackups.create",
-        VolumeBackupRow,
-        missingCompose(composeId),
-        refusedInput,
-        refusedTarget,
-        (failure) =>
-          failure._tag === "Unauthorized" &&
-          /^This volume does not belong to the service\.$/.test(failure.message)
-            ? new VolumeNotOwnedByService({ volumeName: write.volumeName })
-            : undefined,
-      ),
-    );
+  DokployVolumeBackups.createVolumeBackup({ ...write, ...fixed, composeId }).pipe(
+    mutation(
+      "volumeBackups.create",
+      VolumeBackupRow,
+      missingCompose(composeId),
+      refusedInput,
+      refusedTarget,
+      (failure) =>
+        failure._tag === "Unauthorized" &&
+        /^This volume does not belong to the service\.$/.test(failure.message)
+          ? new VolumeNotOwnedByService({ volumeName: write.volumeName })
+          : undefined,
+    ),
+  );
 
 /**
  * Read a volume backup. The Compose it nests, env and file included, and
  * its destination are dropped.
  */
 export const one = (volumeBackupId: string) =>
-  Dokploy.volumeBackups
-    .getVolumeBackup({ volumeBackupId })
-    .pipe(query("volumeBackups.one", VolumeBackupRow, missing(volumeBackupId)));
+  DokployVolumeBackups.getVolumeBackup({ volumeBackupId }).pipe(
+    query("volumeBackups.one", VolumeBackupRow, missing(volumeBackupId)),
+  );
 
 /**
  * A volume backup row with the Compose it belongs to, by its id and the
@@ -196,9 +194,9 @@ export type PlacedVolumeBackupRow = typeof PlacedVolumeBackupRow.Type;
  * Compose it nests, env and file included, and its destination are dropped.
  */
 export const placed = (volumeBackupId: string) =>
-  Dokploy.volumeBackups
-    .getVolumeBackup({ volumeBackupId })
-    .pipe(query("volumeBackups.one", PlacedVolumeBackupRow, missing(volumeBackupId)));
+  DokployVolumeBackups.getVolumeBackup({ volumeBackupId }).pipe(
+    query("volumeBackups.one", PlacedVolumeBackupRow, missing(volumeBackupId)),
+  );
 
 /**
  * Write the whole volume backup: Dokploy validates an update as a create
@@ -207,17 +205,15 @@ export const placed = (volumeBackupId: string) =>
  * row is enabled. Answers the row. Sent once.
  */
 export const update = (volumeBackupId: string, write: VolumeBackupWrite) =>
-  Dokploy.volumeBackups
-    .updateVolumeBackup({ ...write, ...fixed, volumeBackupId })
-    .pipe(
-      mutation(
-        "volumeBackups.update",
-        VolumeBackupRow,
-        missing(volumeBackupId),
-        refusedInput,
-        refusedTarget,
-      ),
-    );
+  DokployVolumeBackups.updateVolumeBackup({ ...write, ...fixed, volumeBackupId }).pipe(
+    mutation(
+      "volumeBackups.update",
+      VolumeBackupRow,
+      missing(volumeBackupId),
+      refusedInput,
+      refusedTarget,
+    ),
+  );
 
 /**
  * Delete the row (wire `volumeBackups.delete`). Dokploy never cancels the
@@ -226,9 +222,10 @@ export const update = (volumeBackupId: string, write: VolumeBackupWrite) =>
  * (`volume/volumeBackups.delete.enabled.json`). Sent once.
  */
 export const remove = (volumeBackupId: string) =>
-  Dokploy.volumeBackups
-    .deleteVolumeBackup({ volumeBackupId })
-    .pipe(mutation("volumeBackups.delete", Schema.Unknown, missing(volumeBackupId)), Effect.asVoid);
+  DokployVolumeBackups.deleteVolumeBackup({ volumeBackupId }).pipe(
+    mutation("volumeBackups.delete", Schema.Unknown, missing(volumeBackupId)),
+    Effect.asVoid,
+  );
 
 /**
  * Tar the volume and upload it now, once (wire `volumeBackups.runManually`),
@@ -251,19 +248,19 @@ export const remove = (volumeBackupId: string) =>
 const RunAnswer = Schema.Union([Schema.Record(Schema.String, Schema.Never), Schema.Literal(false)]);
 
 export const runManually = (volumeBackupId: string) =>
-  Dokploy.volumeBackups.runVolumeBackupManually({ volumeBackupId }).pipe(
+  DokployVolumeBackups.runVolumeBackupManually({ volumeBackupId }).pipe(
     mutation("volumeBackups.runManually", RunAnswer, missing(volumeBackupId)),
     Effect.map((answer) => answer !== false),
   );
 
 /** The volume backups of one service, newest first. */
 export const list = (kind: VolumeBackupKind, id: string) =>
-  Dokploy.volumeBackups
-    .listVolumeBackups({ id, volumeBackupType: kind })
-    .pipe(query("volumeBackups.list", Schema.Array(ListedVolumeBackup), missingService(kind, id)));
+  DokployVolumeBackups.listVolumeBackups({ id, volumeBackupType: kind }).pipe(
+    query("volumeBackups.list", Schema.Array(ListedVolumeBackup), missingService(kind, id)),
+  );
 
 /** The ids of the volume backups of one service, and nothing else of them. */
 export const idsOf = (kind: VolumeBackupKind, id: string) =>
-  Dokploy.volumeBackups
-    .listVolumeBackups({ id, volumeBackupType: kind })
-    .pipe(query("volumeBackups.list", IdsOf("volumeBackupId"), missingService(kind, id)));
+  DokployVolumeBackups.listVolumeBackups({ id, volumeBackupType: kind }).pipe(
+    query("volumeBackups.list", IdsOf("volumeBackupId"), missingService(kind, id)),
+  );

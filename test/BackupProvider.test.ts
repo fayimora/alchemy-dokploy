@@ -1,6 +1,6 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Output from "alchemy/Output";
@@ -1348,7 +1348,7 @@ describe("Backup of a database on a remote server", () => {
       onServer("postgres", "pg1");
       fake.servers.get("srv1")!.up = false;
       // Dokploy answers a 500 for the server's nodes while it cannot reach it.
-      expect(yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none))).toMatchObject({
+      expect(yield* Effect.flip(stack.deploy(declare()).pipe(Retry.none))).toMatchObject({
         _tag: "Dokploy.RequestFailed",
       });
       expect(fake.writes()).toEqual([]);
@@ -1550,7 +1550,7 @@ describe("Backup of a database on a remote server", () => {
           yield* stack.deploy(declare());
           change();
           const before = fake.writes();
-          const error = yield* Effect.flip(drift(stack).pipe(Dokploy.Retry.none));
+          const error = yield* Effect.flip(drift(stack).pipe(Retry.none));
           expect(error).toMatchObject({ _tag: "DriftResourceError", operation: "read" });
           const cause = (error as { readonly cause: unknown }).cause;
           expect(Cause.isCause(cause) ? Cause.squash(cause) : cause).toMatchObject(failure);
@@ -1627,7 +1627,7 @@ describe("Backup of a database on a remote server", () => {
           fake.jobs.delete(backup.backupId);
           return reply;
         });
-        const error = yield* Effect.flip(detect(stack).pipe(Dokploy.Retry.none));
+        const error = yield* Effect.flip(detect(stack).pipe(Retry.none));
         expect(readFailure(error)).toMatchObject({
           _tag: "Dokploy.BackupDatabaseMoved",
           recorded: "srv1",
@@ -1652,7 +1652,7 @@ describe("Backup of a database on a remote server", () => {
         onServer("postgres", "pg1");
         yield* stack.deploy(declare());
         once("backup.one", () => refusal("backup.one", 404, "Backup not found"));
-        const error = yield* Effect.flip(detect(stack).pipe(Dokploy.Retry.none));
+        const error = yield* Effect.flip(detect(stack).pipe(Retry.none));
         expect(readFailure(error)).toMatchObject({
           _tag: "Dokploy.AbsenceNotConfirmed",
           object: "backup",
@@ -1670,7 +1670,7 @@ describe("Backup of a database on a remote server", () => {
           fake.jobs.add(backup.backupId);
           fake.servers.get("srv1")!.up = false;
           const before = nodeReads().length;
-          const error = yield* Effect.flip(detect(stack).pipe(Dokploy.Retry.none));
+          const error = yield* Effect.flip(detect(stack).pipe(Retry.none));
           expect(readFailure(error)).toMatchObject({ _tag: "Dokploy.RequestFailed" });
           expect(nodeReads().length).toBeGreaterThan(before);
         }),
@@ -1684,7 +1684,7 @@ describe("Backup of a database on a remote server", () => {
           fake.backups.get(backup.backupId)!.enabled = true;
           fake.jobs.add(backup.backupId);
           moveTo("postgres", "pg1", "srv2");
-          const error = yield* Effect.flip(detect(stack).pipe(Dokploy.Retry.none));
+          const error = yield* Effect.flip(detect(stack).pipe(Retry.none));
           expect(readFailure(error)).toMatchObject({
             _tag: "Dokploy.BackupDatabaseMoved",
             live: "srv2",

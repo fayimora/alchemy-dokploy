@@ -566,7 +566,7 @@ describe("InstanceMaintenancePolicy writer address", () => {
   );
 
   for (const [title, reply, expected] of [
-    ["missing", ok(null), { _tag: "Dokploy.UnexpectedResponse", path: "$.id" }],
+    ["missing", ok(null), { _tag: "Dokploy.UnexpectedResponse", path: "$" }],
     [
       "unauthorized",
       { status: 401, body: { message: "Unauthorized", code: "UNAUTHORIZED" } },

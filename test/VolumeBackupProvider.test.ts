@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Output from "alchemy/Output";
@@ -933,7 +933,7 @@ describe("VolumeBackup drift repair", () => {
           remote();
           yield* stack.deploy(declare());
           change();
-          const error: any = yield* Effect.flip(repair(stack).pipe(Dokploy.Retry.none));
+          const error: any = yield* Effect.flip(repair(stack).pipe(Retry.none));
           expect(error).toMatchObject({ _tag: "DriftResourceError" });
           const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause;
           expect(cause).toMatchObject(failure);
@@ -954,7 +954,7 @@ describe("VolumeBackup drift repair", () => {
             fake.rows.get("cmp1")!.serverId = "srv2";
             return real();
           });
-          const error: any = yield* Effect.flip(repair(stack).pipe(Dokploy.Retry.none));
+          const error: any = yield* Effect.flip(repair(stack).pipe(Retry.none));
           const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause;
           expect(cause).toMatchObject({
             _tag: "Dokploy.VolumeBackupServerChanged",
@@ -1819,7 +1819,7 @@ describe("VolumeBackup on a remote server", () => {
       Effect.gen(function* () {
         remote();
         fake.intercepts["docker.getConfig"] = () => answer;
-        const error = yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none));
+        const error = yield* Effect.flip(stack.deploy(declare()).pipe(Retry.none));
         expect(error).toMatchObject({
           _tag: "Dokploy.VolumeBackupMountUnverifiable",
           composeId: "cmp1",
@@ -1829,7 +1829,7 @@ describe("VolumeBackup on a remote server", () => {
         // On the Dokploy server, the failure is reported as it is.
         reset();
         fake.intercepts["docker.getConfig"] = () => answer;
-        const local = yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none));
+        const local = yield* Effect.flip(stack.deploy(declare()).pipe(Retry.none));
         expect(local._tag).not.toBe("Dokploy.VolumeBackupMountUnverifiable");
         expect(fake.writes()).toEqual([]);
       }),

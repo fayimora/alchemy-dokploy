@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { expect } from "@effect/vitest";
 import { Effect, Exit, Option, Redacted, Schedule, Schema } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
@@ -71,7 +72,7 @@ interface Ownership {
  * that names some volume was read from Docker and can show {@link VOLUME}
  * `absent`. An empty one is `unwitnessed`; a failed read fails.
  */
-const volumeInventory = Dokploy.dockerVolume.getDockerVolumes({}).pipe(
+const volumeInventory = DokployDockerVolume.getDockerVolumes({}).pipe(
   query("dockerVolume.getVolumes", Schema.Array(Schema.Struct({ Name: Schema.String }))),
   Effect.map((lines): "listed" | "absent" | "unwitnessed" => {
     if (lines.some((line) => line.Name === VOLUME)) return "listed";
@@ -123,8 +124,8 @@ const removeOwnVolume = (owned: Ownership, destroyed: boolean) =>
       Effect.orElseSucceed(() => false),
     );
     if (!unused) return yield* keep(`a container of ${appName} may still use it`);
-    const removed = yield* Dokploy.dockerVolume.removeDockerVolume({ volumeName: VOLUME }).pipe(
-      Dokploy.Retry.none,
+    const removed = yield* DokployDockerVolume.removeDockerVolume({ volumeName: VOLUME }).pipe(
+      Retry.none,
       Effect.as(true),
       Effect.orElseSucceed(() => false),
     );

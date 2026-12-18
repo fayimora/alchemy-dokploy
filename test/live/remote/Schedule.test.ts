@@ -1,5 +1,5 @@
 import { request } from "node:http";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDeployment from "@distilled.cloud/dokploy/deployment";
 import { expect } from "@effect/vitest";
 import { Effect } from "effect";
 import * as DockerApi from "../../../src/api/docker.ts";
@@ -86,7 +86,7 @@ const ticks = Effect.promise(
 /** The deployment rows Dokploy made for the schedule's runs, newest first. */
 const runsOf = (scheduleId: string) =>
   Effect.map(
-    Dokploy.deployment.listDeploymentsByType({ id: scheduleId, type: "schedule" }),
+    DokployDeployment.listDeploymentsByType({ id: scheduleId, type: "schedule" }),
     (rows) => rows as ReadonlyArray<Run>,
   );
 

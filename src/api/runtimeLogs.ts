@@ -1,4 +1,6 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
+import * as DokployCompose from "@distilled.cloud/dokploy/compose";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { Schema, SchemaGetter } from "effect";
 import { missingApplication } from "./application.ts";
 import { missingCompose } from "./compose.ts";
@@ -45,15 +47,15 @@ export type ComposeLogTarget = typeof ComposeLogTarget.Type;
 
 /** The application narrowed to {@link ApplicationLogTarget}. */
 export const applicationTarget = (applicationId: string) =>
-  Dokploy.application
-    .getApplication({ applicationId })
-    .pipe(query("application.one", ApplicationLogTarget, missingApplication(applicationId)));
+  DokployApplication.getApplication({ applicationId }).pipe(
+    query("application.one", ApplicationLogTarget, missingApplication(applicationId)),
+  );
 
 /** The Compose service narrowed to {@link ComposeLogTarget}. */
 export const composeTarget = (composeId: string) =>
-  Dokploy.compose
-    .getCompose({ composeId })
-    .pipe(query("compose.one", ComposeLogTarget, missingCompose(composeId)));
+  DokployCompose.getCompose({ composeId }).pipe(
+    query("compose.one", ComposeLogTarget, missingCompose(composeId)),
+  );
 
 // An empty body, which the SDK reads as `{}`, is no output.
 const NoText = Schema.Record(Schema.String, Schema.Never).pipe(
@@ -78,21 +80,19 @@ export const LogText = Schema.RedactedFromValue(Schema.Union([Schema.String, NoT
  * on a remote server, and calling the action again repeats its checks.
  */
 export const applicationLogs = (applicationId: string, tail: number) =>
-  Dokploy.application
-    .readApplicationLogs({ applicationId, tail })
-    .pipe(
-      Dokploy.Retry.none,
-      query(
-        "application.readLogs",
-        LogText,
-        missingApplication(applicationId),
-        whenKnown(
-          "InternalServerError",
-          /^No container or service found for: /,
-          "the application has no container and no Swarm service on its Docker",
-        ),
+  DokployApplication.readApplicationLogs({ applicationId, tail }).pipe(
+    Retry.none,
+    query(
+      "application.readLogs",
+      LogText,
+      missingApplication(applicationId),
+      whenKnown(
+        "InternalServerError",
+        /^No container or service found for: /,
+        "the application has no container and no Swarm service on its Docker",
       ),
-    );
+    ),
+  );
 
 /**
  * The last `tail` lines the container `containerId` of the Compose
@@ -103,18 +103,16 @@ export const applicationLogs = (applicationId: string, tail: number) =>
  * of it with its stderr merged in. Sent once, as {@link applicationLogs}.
  */
 export const composeLogs = (composeId: string, containerId: string, tail: number) =>
-  Dokploy.compose
-    .readComposeLogs({ composeId, containerId, tail })
-    .pipe(
-      Dokploy.Retry.none,
-      query(
-        "compose.readLogs",
-        LogText,
-        missingCompose(composeId),
-        whenKnown(
-          "Unauthorized",
-          /^Container does not belong to this compose$/,
-          "Dokploy did not show the container to be one of the Compose's",
-        ),
+  DokployCompose.readComposeLogs({ composeId, containerId, tail }).pipe(
+    Retry.none,
+    query(
+      "compose.readLogs",
+      LogText,
+      missingCompose(composeId),
+      whenKnown(
+        "Unauthorized",
+        /^Container does not belong to this compose$/,
+        "Dokploy did not show the container to be one of the Compose's",
       ),
-    );
+    ),
+  );

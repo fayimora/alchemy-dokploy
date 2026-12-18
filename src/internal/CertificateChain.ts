@@ -1,5 +1,5 @@
 import { createHash, X509Certificate } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployCertificates from "@distilled.cloud/dokploy/certificates";
 import { Effect, Redacted, Schema } from "effect";
 import { queryNarrowed } from "../api/operation.ts";
 
@@ -139,7 +139,7 @@ export interface ServedRow {
  * provider may hold a private key there.
  */
 export const served = () =>
-  Dokploy.certificates.listCertificates({}).pipe(
+  DokployCertificates.listCertificates({}).pipe(
     queryNarrowed("certificates.all", Schema.Array(LiveRow), (rows) =>
       Effect.succeed(
         rows.map(({ certificateData, ...row }): ServedRow => {

@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
 import { expect } from "@effect/vitest";
 import { Effect } from "effect";
 import * as DatabaseApi from "../../../src/api/database.ts";
@@ -96,7 +96,7 @@ export function remoteMysqlLiveTest(engine: MysqlEngine) {
               _tag: "Dokploy.DatabaseNotFound",
             });
             expect(yield* resolved(placement, service)).toBe("Absent");
-            const files = yield* Dokploy.dockerVolume.listDockerVolumeFiles({
+            const files = yield* DokployDockerVolume.listDockerVolumeFiles({
               volumeName: `${database.appName}-data`,
               path: "/",
               serverId: remote.serverId,

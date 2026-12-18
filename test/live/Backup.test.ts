@@ -1,5 +1,6 @@
 import { gunzipSync } from "node:zlib";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
+import * as DokployPostgres from "@distilled.cloud/dokploy/postgres";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted, Schedule } from "effect";
 import { MongoClient } from "mongodb";
@@ -78,9 +79,10 @@ const removeLeft = (left: Leftovers) =>
       }).pipe(Effect.ignore);
     }
     if (left.minio !== undefined) {
-      yield* Dokploy.dockerVolume
-        .removeDockerVolume({ volumeName: `${left.minio}_data` })
-        .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }), Effect.ignore);
+      yield* DokployDockerVolume.removeDockerVolume({ volumeName: `${left.minio}_data` }).pipe(
+        Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }),
+        Effect.ignore,
+      );
     }
   });
 
@@ -239,7 +241,7 @@ test.provider(
         });
         const refused = yield* failure(stack.destroy());
         expect(refused).toMatchObject({ _tag: "Dokploy.DatabaseHasDependents" });
-        const foreign = yield* Dokploy.postgres.getPostgres({ postgresId: pg.postgresId });
+        const foreign = yield* DokployPostgres.getPostgres({ postgresId: pg.postgresId });
         for (const backup of (foreign as { readonly backups: ReadonlyArray<{ backupId: string }> })
           .backups) {
           yield* BackupApi.remove(backup.backupId);

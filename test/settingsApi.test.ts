@@ -76,7 +76,7 @@ describe("maintenance settings reads", () => {
       fake.state.cloud = true;
       expect(yield* Effect.flip(run(SettingsApi.readMaintenance()))).toMatchObject({
         _tag: "Dokploy.UnexpectedResponse",
-        path: "$.id",
+        path: "$",
       });
       fake.reset();
       fake.intercepts["settings.getWebServerSettings"] = () => ({

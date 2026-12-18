@@ -1,4 +1,5 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDocker from "@distilled.cloud/dokploy/docker";
+import * as DokployProject from "@distilled.cloud/dokploy/project";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Logger, Redacted, References } from "effect";
 import * as DockerApi from "../src/api/docker.ts";
@@ -461,7 +462,7 @@ describe("logging", () => {
       );
 
       // The same call straight through the SDK logs the env, so the capture works.
-      yield* Dokploy.project.getProject({ projectId: "p" }).pipe(Effect.provide(debug));
+      yield* DokployProject.getProject({ projectId: "p" }).pipe(Effect.provide(debug));
       expect(logged.some((line) => line.includes(canary))).toBe(true);
 
       logged.length = 0;
@@ -481,12 +482,10 @@ describe("tracing", () => {
       // The same call straight through the SDK ends a span with the text, so the capture works.
       const raw = recordingTracer();
       yield* Effect.exit(
-        Dokploy.project
-          .updateProject({ projectId: "p", name: "n" })
-          .pipe(
-            Effect.withTracer(raw.tracer),
-            Effect.provide(fakeDokploy({ "project.update": reply }).layer),
-          ),
+        DokployProject.updateProject({ projectId: "p", name: "n" }).pipe(
+          Effect.withTracer(raw.tracer),
+          Effect.provide(fakeDokploy({ "project.update": reply }).layer),
+        ),
       );
       expect(raw.spans.some((span) => exported(span).includes(canary))).toBe(true);
 
@@ -534,9 +533,10 @@ describe("service inspection", () => {
 
       // The same call straight through the SDK logs and traces the env, so the captures work.
       const raw = recordingTracer();
-      yield* Dokploy.docker
-        .getDockerConfig({ containerId: appName })
-        .pipe(Effect.withTracer(raw.tracer), Effect.provide(debug));
+      yield* DokployDocker.getDockerConfig({ containerId: appName }).pipe(
+        Effect.withTracer(raw.tracer),
+        Effect.provide(debug),
+      );
       expect(logged.some((line) => line.includes(canary))).toBe(true);
 
       logged.length = 0;

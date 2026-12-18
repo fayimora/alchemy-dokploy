@@ -1,7 +1,8 @@
 import { defaultStage } from "@alchemy.run/test/Core";
 import * as Test from "@alchemy.run/test/Vitest";
-import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
+import * as DokployDockerImage from "@distilled.cloud/dokploy/docker_image";
+import * as DokployRegistry from "@distilled.cloud/dokploy/registry";
 import { DestroyError } from "alchemy/Apply";
 import * as State from "alchemy/State";
 import { Cause, Effect, Exit, Redacted, Schedule, Schema } from "effect";
@@ -121,7 +122,7 @@ const removeTag = (tagId: string) =>
 
 /** Remove a registry row; Dokploy then logs the server out of its host. */
 const removeRegistry = (registryId: string) =>
-  Dokploy.registry.deleteRegistry({ registryId }).pipe(
+  DokployRegistry.deleteRegistry({ registryId }).pipe(
     mutation(
       "registry.remove",
       Schema.Struct({ registryId: Schema.String }),
@@ -353,17 +354,19 @@ const ImageLine = Schema.Struct({
  */
 export const removeBuiltImage = (appName: string) =>
   Effect.gen(function* () {
-    const images = yield* Dokploy.dockerImage
-      .getDockerImages({})
-      .pipe(query("dockerImage.getImages", Schema.Array(ImageLine)));
+    const images = yield* DokployDockerImage.getDockerImages({}).pipe(
+      query("dockerImage.getImages", Schema.Array(ImageLine)),
+    );
     const built = images.filter((line) => line.Repository === appName && line.Tag === "latest");
     yield* Effect.forEach(built, (line) =>
-      Dokploy.dockerImage
-        .removeDockerImage({ repository: line.Repository, tag: line.Tag, id: line.ID })
-        .pipe(
-          mutation("dockerImage.removeImage", Schema.Unknown),
-          Effect.retry({ schedule: Schedule.spaced("2 seconds"), times: 30 }),
-        ),
+      DokployDockerImage.removeDockerImage({
+        repository: line.Repository,
+        tag: line.Tag,
+        id: line.ID,
+      }).pipe(
+        mutation("dockerImage.removeImage", Schema.Unknown),
+        Effect.retry({ schedule: Schedule.spaced("2 seconds"), times: 30 }),
+      ),
     );
     return built.length;
   });

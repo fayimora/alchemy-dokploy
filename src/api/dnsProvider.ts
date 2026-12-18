@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDnsProvider from "@distilled.cloud/dokploy/dns_provider";
 import { Data, Effect, Schema } from "effect";
 import {
   DNS_CONFIGS,
@@ -93,7 +93,7 @@ const configBody = (config: DeclaredConfig) =>
   requestConfig(
     DNS_CONFIGS,
     config,
-  ) as unknown as Dokploy.dnsProvider.CreateDnsProviderRequest["config"];
+  ) as unknown as DokployDnsProvider.CreateDnsProviderRequest["config"];
 
 /**
  * Create a DNS provider. `name` takes letters, digits, `-` and `_`, at
@@ -101,19 +101,17 @@ const configBody = (config: DeclaredConfig) =>
  * request. Answers the row. Sent once.
  */
 export const create = (input: { readonly name: string; readonly config: DeclaredConfig }) =>
-  Dokploy.dnsProvider
-    .createDnsProvider({
-      name: input.name,
-      config: configBody(input.config),
-    })
-    .pipe(
-      mutation("dnsProvider.create", Row, ...nameTaken),
-      Effect.flatMap(toRow("dnsProvider.create", "$")),
-    );
+  DokployDnsProvider.createDnsProvider({
+    name: input.name,
+    config: configBody(input.config),
+  }).pipe(
+    mutation("dnsProvider.create", Row, ...nameTaken),
+    Effect.flatMap(toRow("dnsProvider.create", "$")),
+  );
 
 /** Every DNS provider of the caller's organization. */
 export const all = () =>
-  Dokploy.dnsProvider.listDnsProviders({}).pipe(
+  DokployDnsProvider.listDnsProviders({}).pipe(
     query("dnsProvider.all", Schema.Array(Row)),
     Effect.flatMap((rows) =>
       Effect.forEach(rows, (row, index) => toRow("dnsProvider.all", `$[${index}]`)(row)),
@@ -122,12 +120,10 @@ export const all = () =>
 
 /** Read one DNS provider. */
 export const one = (dnsProviderId: string) =>
-  Dokploy.dnsProvider
-    .getDnsProvider({ dnsProviderId })
-    .pipe(
-      query("dnsProvider.one", Row, missing(dnsProviderId), foreign(dnsProviderId)),
-      Effect.flatMap(toRow("dnsProvider.one", "$")),
-    );
+  DokployDnsProvider.getDnsProvider({ dnsProviderId }).pipe(
+    query("dnsProvider.one", Row, missing(dnsProviderId), foreign(dnsProviderId)),
+    Effect.flatMap(toRow("dnsProvider.one", "$")),
+  );
 
 /**
  * Write the name and the whole config, every secret included, so Dokploy
@@ -137,33 +133,24 @@ export const update = (
   dnsProviderId: string,
   input: { readonly name: string; readonly config: DeclaredConfig },
 ) =>
-  Dokploy.dnsProvider
-    .updateDnsProvider({
-      dnsProviderId,
-      name: input.name,
-      config: configBody(input.config),
-    })
-    .pipe(
-      mutation(
-        "dnsProvider.update",
-        Row,
-        missing(dnsProviderId),
-        foreign(dnsProviderId),
-        ...nameTaken,
-      ),
-      Effect.flatMap(toRow("dnsProvider.update", "$")),
-    );
+  DokployDnsProvider.updateDnsProvider({
+    dnsProviderId,
+    name: input.name,
+    config: configBody(input.config),
+  }).pipe(
+    mutation(
+      "dnsProvider.update",
+      Row,
+      missing(dnsProviderId),
+      foreign(dnsProviderId),
+      ...nameTaken,
+    ),
+    Effect.flatMap(toRow("dnsProvider.update", "$")),
+  );
 
 /** Delete a DNS provider. Records made through it stay in the zone. Sent once. */
 export const remove = (dnsProviderId: string) =>
-  Dokploy.dnsProvider
-    .deleteDnsProvider({ dnsProviderId })
-    .pipe(
-      mutation(
-        "dnsProvider.remove",
-        Schema.Boolean,
-        missing(dnsProviderId),
-        foreign(dnsProviderId),
-      ),
-      Effect.asVoid,
-    );
+  DokployDnsProvider.deleteDnsProvider({ dnsProviderId }).pipe(
+    mutation("dnsProvider.remove", Schema.Boolean, missing(dnsProviderId), foreign(dnsProviderId)),
+    Effect.asVoid,
+  );

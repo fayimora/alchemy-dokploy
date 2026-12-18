@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployPort from "@distilled.cloud/dokploy/port";
 import { Data, Schema } from "effect";
 import { mutation, whenBadRequest, whenNotFound } from "./operation.ts";
 
@@ -66,7 +66,7 @@ const missing = (portId: string) =>
  * Sent once, never retried: Dokploy has no unique constraint on the tuple.
  */
 export const create = (input: PortTuple & { readonly applicationId: string }) =>
-  Dokploy.port.createPort(input).pipe(
+  DokployPort.createPort(input).pipe(
     mutation(
       "port.create",
       PortRow,
@@ -84,8 +84,8 @@ export const create = (input: PortTuple & { readonly applicationId: string }) =>
 
 /** Replace a port's tuple. Takes effect at the next deploy. */
 export const update = (input: PortTuple & { readonly portId: string }) =>
-  Dokploy.port.updatePort(input).pipe(mutation("port.update", PortRow, missing(input.portId)));
+  DokployPort.updatePort(input).pipe(mutation("port.update", PortRow, missing(input.portId)));
 
 /** Delete a port row. Takes effect at the next deploy. */
 export const remove = (portId: string) =>
-  Dokploy.port.deletePort({ portId }).pipe(mutation("port.delete", PortRow, missing(portId)));
+  DokployPort.deletePort({ portId }).pipe(mutation("port.delete", PortRow, missing(portId)));

@@ -1,4 +1,4 @@
-import type { DokployOpContext } from "@distilled.cloud/dokploy";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Data, Duration, Effect, Result } from "effect";
 import * as ComposeApi from "../api/compose.ts";
 import type { ComposeNotFound } from "../api/compose.ts";

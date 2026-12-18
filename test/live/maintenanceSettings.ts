@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployServer from "@distilled.cloud/dokploy/server";
 import CronParser from "cron-parser";
 import { Data, Effect, Schema } from "effect";
 import { issuePath, query } from "../../src/api/operation.ts";
@@ -357,14 +357,9 @@ export const withRestore = <A, E, R>(
 
 /** The Dokploy host's clock and time zone (`server.getServerTime.json`). */
 export const serverTime = () =>
-  Dokploy.server
-    .getServerTime({})
-    .pipe(
-      query(
-        "server.getServerTime",
-        Schema.Struct({ time: Schema.String, timezone: Schema.String }),
-      ),
-    );
+  DokployServer.getServerTime({}).pipe(
+    query("server.getServerTime", Schema.Struct({ time: Schema.String, timezone: Schema.String })),
+  );
 
 /** Minutes since midnight of `time` in `timezone`. */
 export const minuteOfDay = (time: Date, timezone: string) => {

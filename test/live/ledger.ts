@@ -10,7 +10,17 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
+import * as DokployDockerImage from "@distilled.cloud/dokploy/docker_image";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
+import * as DokployMariadb from "@distilled.cloud/dokploy/mariadb";
+import * as DokployMongo from "@distilled.cloud/dokploy/mongo";
+import * as DokployMysql from "@distilled.cloud/dokploy/mysql";
+import * as DokployPostgres from "@distilled.cloud/dokploy/postgres";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
+import * as DokployRedis from "@distilled.cloud/dokploy/redis";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
+import * as DokployVolumeBackups from "@distilled.cloud/dokploy/volume_backups";
 import { unzipFiles } from "alchemy/Util/zip";
 import {
   Cause,
@@ -1201,7 +1211,7 @@ const stillPlanned = (
 
 /** An application's place, read right before its delete; `undefined` once its row is gone. */
 const applicationNow = (applicationId: string) =>
-  Dokploy.application.getApplication({ applicationId }).pipe(
+  DokployApplication.getApplication({ applicationId }).pipe(
     query(
       "application.one",
       Schema.Struct(IdentityFields),
@@ -1530,7 +1540,7 @@ const nodeStill = (placement: DockerApi.Placement) =>
   placement._tag === "Local"
     ? Effect.void
     : DockerApi.clusterNodes(placement).pipe(
-        Dokploy.Retry.none,
+        Retry.none,
         Effect.option,
         Effect.flatMap((nodes) => {
           const [node, ...others] = Option.getOrElse(nodes, (): Array<DockerApi.ClusterNode> => []);
@@ -1551,9 +1561,9 @@ const nodeStill = (placement: DockerApi.Placement) =>
 
 /** The volumes Docker lists where `placement` says, read once, as Dokploy answers. */
 const listVolumes = (placement: DockerApi.Placement) =>
-  Dokploy.dockerVolume
-    .getDockerVolumes({ ...DockerApi.serverField(placement) })
-    .pipe(query("dockerVolume.getVolumes", Schema.Array(VolumeLine)));
+  DokployDockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }).pipe(
+    query("dockerVolume.getVolumes", Schema.Array(VolumeLine)),
+  );
 
 /**
  * Run `use` on the names of the volumes Docker lists where `placement`
@@ -1656,7 +1666,7 @@ export class WitnessRemoveRefused extends Data.TaggedError("WitnessRemoveRefused
 const removeVolume = (volumeName: string, placement: DockerApi.Placement, row: string) =>
   Effect.gen(function* () {
     if (volumeName === REMOTE_VOLUME_WITNESS) return yield* new WitnessRemoveRefused({ row });
-    yield* Dokploy.dockerVolume.removeDockerVolume({
+    yield* DokployDockerVolume.removeDockerVolume({
       volumeName,
       ...DockerApi.serverField(placement),
     });
@@ -1962,7 +1972,7 @@ const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement, jou
     yield* journal.consume(entry.databaseId);
     // Sent once: its answer only says whether to look, and the list decides.
     yield* removeVolume(entry.volume, placement, entry.databaseId).pipe(
-      Dokploy.Retry.none,
+      Retry.none,
       Effect.catchIf(
         (error) => !(error instanceof WitnessRemoveRefused),
         () => Effect.void,
@@ -2087,13 +2097,13 @@ export const withheldRemove = (
 /** Each engine's `one`, read for a database's place and deploy status only. */
 const DATABASE_READS: Record<
   DatabaseApi.Engine,
-  (id: string) => Effect.Effect<unknown, SdkFailure, Dokploy.DokployOpContext>
+  (id: string) => Effect.Effect<unknown, SdkFailure, DokployOpContext>
 > = {
-  postgres: (postgresId) => Dokploy.postgres.getPostgres({ postgresId }),
-  mysql: (mysqlId) => Dokploy.mysql.getMysql({ mysqlId }),
-  mariadb: (mariadbId) => Dokploy.mariadb.getMariadb({ mariadbId }),
-  mongo: (mongoId) => Dokploy.mongo.getMongo({ mongoId }),
-  redis: (redisId) => Dokploy.redis.getRedis({ redisId }),
+  postgres: (postgresId) => DokployPostgres.getPostgres({ postgresId }),
+  mysql: (mysqlId) => DokployMysql.getMysql({ mysqlId }),
+  mariadb: (mariadbId) => DokployMariadb.getMariadb({ mariadbId }),
+  mongo: (mongoId) => DokployMongo.getMongo({ mongoId }),
+  redis: (redisId) => DokployRedis.getRedis({ redisId }),
 };
 
 const DatabaseNow = Schema.Struct({ ...IdentityFields, applicationStatus: Schema.String });
@@ -2443,9 +2453,10 @@ const removeVolumes = (path: string, entry: LedgerCompose, placement: DockerApi.
       const attempt = observeVolumes(placement, (names) =>
         Effect.gen(function* () {
           if (!names.has(volume)) return "gone" as const;
-          const inspected = yield* Dokploy.dockerVolume
-            .getDockerVolumeConfig({ volumeName: volume, ...field })
-            .pipe(query("dockerVolume.getVolumeConfig", VolumeInspect));
+          const inspected = yield* DokployDockerVolume.getDockerVolumeConfig({
+            volumeName: volume,
+            ...field,
+          }).pipe(query("dockerVolume.getVolumeConfig", VolumeInspect));
           if (
             entry.run === undefined ||
             inspected.Name !== volume ||
@@ -2573,7 +2584,7 @@ const volumeBackupOrNone = (volumeBackupId: string) =>
 
 /** The volume backups of a Compose by id, each with its `name`; none once the Compose is gone. */
 const composeVolumeBackupNames = (composeId: string) =>
-  Dokploy.volumeBackups.listVolumeBackups({ id: composeId, volumeBackupType: "compose" }).pipe(
+  DokployVolumeBackups.listVolumeBackups({ id: composeId, volumeBackupType: "compose" }).pipe(
     query(
       "volumeBackups.list",
       Schema.Array(
@@ -2833,9 +2844,9 @@ type ImageLine = typeof ImageLine.Type;
 
 /** The images on `placement`, as `docker images` lists them. */
 const listImages = (placement: DockerApi.Placement) =>
-  Dokploy.dockerImage
-    .getDockerImages({ ...DockerApi.serverField(placement) })
-    .pipe(query("dockerImage.getImages", Schema.Array(ImageLine)));
+  DokployDockerImage.getDockerImages({ ...DockerApi.serverField(placement) }).pipe(
+    query("dockerImage.getImages", Schema.Array(ImageLine)),
+  );
 
 const DANGLING = "<none>";
 
@@ -2904,14 +2915,15 @@ const ImageInspect = Schema.Struct({
  * v0.31.4), so a failure says nothing about the image.
  */
 const inspectImage = (placement: DockerApi.Placement, ref: string) =>
-  Dokploy.dockerImage
-    .getDockerImageConfig({ imageRef: ref, ...DockerApi.serverField(placement) })
-    .pipe(
-      Dokploy.Retry.none,
-      query("dockerImage.getImageConfig", ImageInspect),
-      Effect.option,
-      Effect.map(Option.getOrUndefined),
-    );
+  DokployDockerImage.getDockerImageConfig({
+    imageRef: ref,
+    ...DockerApi.serverField(placement),
+  }).pipe(
+    Retry.none,
+    query("dockerImage.getImageConfig", ImageInspect),
+    Effect.option,
+    Effect.map(Option.getOrUndefined),
+  );
 
 /** Whether two image ids are the same full id, with or without `sha256:`. */
 const sameFullImage = (left: string, right: string) =>
@@ -3011,9 +3023,10 @@ const removeImagesOn = (placement: DockerApi.Placement, images: ReadonlyArray<Le
           yield* nodeStill(placement);
           sent = true;
           const result = yield* Effect.result(
-            Dokploy.dockerImage
-              .removeDockerImage({ ...next.request, ...DockerApi.serverField(placement) })
-              .pipe(mutation("dockerImage.removeImage", Schema.Unknown)),
+            DokployDockerImage.removeDockerImage({
+              ...next.request,
+              ...DockerApi.serverField(placement),
+            }).pipe(mutation("dockerImage.removeImage", Schema.Unknown)),
           );
           if (result._tag === "Success") return true;
           yield* Effect.sleep("2 seconds");

@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import { expect } from "@effect/vitest";
 import * as State from "alchemy/State";
 import { Effect, Redacted } from "effect";
@@ -71,7 +71,7 @@ test.provider(
         environmentId: environment.environmentId,
       });
       made.applicationId = application.applicationId;
-      yield* Dokploy.application.saveApplicationGitProvider({
+      yield* DokployApplication.saveApplicationGitProvider({
         applicationId: application.applicationId,
         customGitUrl: "git@git.invalid:alchemy-test/repo.git",
         customGitBranch: "main",

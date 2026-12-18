@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployOrganization from "@distilled.cloud/dokploy/organization";
 import { Effect, Schema } from "effect";
 import { mutation, whenNotFound } from "../../src/api/operation.ts";
 import * as OrganizationApi from "../../src/api/organization.ts";
@@ -24,7 +24,7 @@ export const fixturesInUse = new Set<string>();
 export const deleteOrganization = (organizationId: string) =>
   Effect.gen(function* () {
     yield* OrganizationApi.refuseScopeOrganization(organizationId, yield* UserApi.scope());
-    yield* Dokploy.organization.deleteOrganization({ organizationId }).pipe(
+    yield* DokployOrganization.deleteOrganization({ organizationId }).pipe(
       mutation(
         "organization.delete",
         Schema.Unknown,

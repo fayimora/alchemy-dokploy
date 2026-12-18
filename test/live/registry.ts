@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
+import * as DokployRegistry from "@distilled.cloud/dokploy/registry";
 import type { Input } from "alchemy/Input";
 import { Effect, Redacted, Schedule, Schema } from "effect";
 import { mutation, whenNotFound } from "../../src/api/operation.ts";
@@ -124,23 +125,21 @@ export const createRegistryRow = (
   password: Redacted.Redacted<string>,
   imagePrefix: string | null = null,
 ) =>
-  Dokploy.registry
-    .createRegistry({
-      registryName: `${TEST_PREFIX}registry-${randomBytes(4).toString("hex")}`,
-      username: REGISTRY_USER,
-      password,
-      registryUrl: REGISTRY_URL,
-      registryType: "cloud",
-      imagePrefix,
-    })
-    .pipe(mutation("registry.create", RegistryRow));
+  DokployRegistry.createRegistry({
+    registryName: `${TEST_PREFIX}registry-${randomBytes(4).toString("hex")}`,
+    username: REGISTRY_USER,
+    password,
+    registryUrl: REGISTRY_URL,
+    registryType: "cloud",
+    imagePrefix,
+  }).pipe(mutation("registry.create", RegistryRow));
 
 /**
  * Remove a registry row; one already gone counts as removed. Dokploy logs
  * the server out of the registry's host after the delete. Sent once.
  */
 export const removeRegistryRow = (registryId: string) =>
-  Dokploy.registry.deleteRegistry({ registryId }).pipe(
+  DokployRegistry.deleteRegistry({ registryId }).pipe(
     mutation(
       "registry.remove",
       Schema.Struct({ registryId: Schema.String }),
@@ -153,7 +152,8 @@ export const removeRegistryRow = (registryId: string) =>
 /** Remove the Compose's named volumes, which its destroy keeps, retrying while a container holds them. */
 export const removeRegistryVolumes = (volumes: ReadonlyArray<string>) =>
   Effect.forEach(volumes, (volumeName) =>
-    Dokploy.dockerVolume
-      .removeDockerVolume({ volumeName })
-      .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }), Effect.ignore),
+    DokployDockerVolume.removeDockerVolume({ volumeName }).pipe(
+      Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }),
+      Effect.ignore,
+    ),
   );

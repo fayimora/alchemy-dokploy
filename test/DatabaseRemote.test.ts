@@ -1,5 +1,5 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { describe, expect, it } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as Output from "alchemy/Output";
@@ -1508,10 +1508,10 @@ const remoteDatabase = (spec: RemoteEngine) => {
         server.up = false;
         const count = fake.writes().length;
         const error = yield* Effect.flip(
-          stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })).pipe(Dokploy.Retry.none),
+          stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })).pipe(Retry.none),
         );
         expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed" });
-        expect(yield* destroyFailure(stack).pipe(Dokploy.Retry.none)).toMatchObject({
+        expect(yield* destroyFailure(stack).pipe(Retry.none)).toMatchObject({
           _tag: "Dokploy.DatabaseNodeUnverified",
           databaseId: db[idField],
           serverId: SERVER,
@@ -1596,7 +1596,7 @@ const remoteDatabase = (spec: RemoteEngine) => {
         });
         server.nodes = [NODE];
         server.up = false;
-        expect(yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none))).toMatchObject({
+        expect(yield* Effect.flip(stack.deploy(declare()).pipe(Retry.none))).toMatchObject({
           _tag: "Dokploy.DatabaseServiceRemains",
           reason: "unverifiable",
         });
@@ -2015,7 +2015,7 @@ describe("Redis on a remote server, its own rules", () => {
         return real();
       });
       const rotated = redis.declare({ password: Redacted.make(NEW_PASSWORD) });
-      yield* Effect.flip(stack.deploy(rotated).pipe(Dokploy.Retry.none));
+      yield* Effect.flip(stack.deploy(rotated).pipe(Retry.none));
       expect(redis.fake.rows.get(db.redisId)!.databasePassword).toBe(NEW_PASSWORD);
       expect(argsOf(db.appName).at(-1)).not.toContain(NEW_PASSWORD);
       server.up = true;

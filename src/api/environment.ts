@@ -1,4 +1,5 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployEnvironment from "@distilled.cloud/dokploy/environment";
+import * as DokployProject from "@distilled.cloud/dokploy/project";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
 
@@ -140,7 +141,7 @@ export const create = (input: {
   readonly name: string;
   readonly description?: string;
 }) =>
-  Dokploy.environment.createEnvironment(input).pipe(
+  DokployEnvironment.createEnvironment(input).pipe(
     mutation(
       "environment.create",
       EnvironmentRow,
@@ -152,9 +153,9 @@ export const create = (input: {
   );
 
 export const one = (environmentId: string) =>
-  Dokploy.environment
-    .getEnvironment({ environmentId })
-    .pipe(query("environment.one", EnvironmentDetail, missing(environmentId)));
+  DokployEnvironment.getEnvironment({ environmentId }).pipe(
+    query("environment.one", EnvironmentDetail, missing(environmentId)),
+  );
 
 /**
  * Read an environment with its organization and service lists. For a key
@@ -162,9 +163,9 @@ export const one = (environmentId: string) =>
  * cannot see.
  */
 export const tree = (environmentId: string) =>
-  Dokploy.environment
-    .getEnvironment({ environmentId })
-    .pipe(query("environment.one", EnvironmentTree, missing(environmentId)));
+  DokployEnvironment.getEnvironment({ environmentId }).pipe(
+    query("environment.one", EnvironmentTree, missing(environmentId)),
+  );
 
 /** An application as an environment lists it: its ids and nothing else. */
 export const ApplicationEntry = Schema.Struct({
@@ -189,7 +190,7 @@ export const listed = <K extends WorkloadList, A>(
 ) =>
   Effect.gen(function* () {
     const environment = yield* one(environmentId);
-    const project = yield* Dokploy.project.getProject({ projectId: environment.projectId }).pipe(
+    const project = yield* DokployProject.getProject({ projectId: environment.projectId }).pipe(
       query(
         "project.one",
         Schema.Struct({
@@ -228,9 +229,9 @@ export const composes = (environmentId: string) => listed(environmentId, "compos
 
 /** The environments of a project. An unknown project id gives an empty list. */
 export const byProjectId = (projectId: string) =>
-  Dokploy.environment
-    .listEnvironmentsByProjectId({ projectId })
-    .pipe(query("environment.byProjectId", Schema.Array(EnvironmentSummary)));
+  DokployEnvironment.listEnvironmentsByProjectId({ projectId }).pipe(
+    query("environment.byProjectId", Schema.Array(EnvironmentSummary)),
+  );
 
 /**
  * Update an environment. `env` is unwrapped only for the request. Dokploy
@@ -247,34 +248,35 @@ export const update = ({
   readonly description?: string;
   readonly env?: Redacted.Redacted<string>;
 }) =>
-  Dokploy.environment
-    .updateEnvironment({ ...input, ...(env === undefined ? {} : { env: Redacted.value(env) }) })
-    .pipe(
-      mutation(
-        "environment.update",
-        EnvironmentRow,
-        whenKnown(
-          "BadRequest",
-          /^Error updating the environment: Environment not found$/,
-          "Dokploy found no such environment",
-        ),
-        whenBadRequest(
-          /^Error updating the environment: You cannot rename the default environment$/,
-          () =>
-            new DefaultEnvironmentProtected({
-              environmentId: input.environmentId,
-              change: "rename",
-            }),
-        ),
+  DokployEnvironment.updateEnvironment({
+    ...input,
+    ...(env === undefined ? {} : { env: Redacted.value(env) }),
+  }).pipe(
+    mutation(
+      "environment.update",
+      EnvironmentRow,
+      whenKnown(
+        "BadRequest",
+        /^Error updating the environment: Environment not found$/,
+        "Dokploy found no such environment",
       ),
-    );
+      whenBadRequest(
+        /^Error updating the environment: You cannot rename the default environment$/,
+        () =>
+          new DefaultEnvironmentProtected({
+            environmentId: input.environmentId,
+            change: "rename",
+          }),
+      ),
+    ),
+  );
 
 /**
  * Remove an environment. The default environment goes only with its
  * project, and Dokploy refuses an environment that still holds services.
  */
 export const remove = (environmentId: string) =>
-  Dokploy.environment.deleteEnvironment({ environmentId }).pipe(
+  DokployEnvironment.deleteEnvironment({ environmentId }).pipe(
     mutation(
       "environment.remove",
       EnvironmentRow,

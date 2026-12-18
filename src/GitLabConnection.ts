@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployGitlab from "@distilled.cloud/dokploy/gitlab";
 import { isResolved } from "alchemy/Diff";
 import { Resource } from "alchemy/Resource";
 import { Effect, Schema, type Redacted } from "effect";
@@ -139,7 +139,7 @@ const GitLabTokenRow = Schema.Struct({
 type GitLabTokenRow = typeof GitLabTokenRow.Type;
 
 const oneGitLab = (gitlabId: string) =>
-  Dokploy.gitlab.getGitlab({ gitlabId }).pipe(
+  DokployGitlab.getGitlab({ gitlabId }).pipe(
     query(
       "gitlab.one",
       GitLabTokenRow,

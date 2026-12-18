@@ -1,4 +1,4 @@
-import type { DokployOpContext } from "@distilled.cloud/dokploy";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Clock, Data, Duration, Effect, Option, Redacted, Semaphore } from "effect";
 import { DatabaseDeployStepFailed, type DatabaseKind } from "../api/database.ts";
 import * as DockerApi from "../api/docker.ts";

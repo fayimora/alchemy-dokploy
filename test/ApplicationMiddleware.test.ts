@@ -608,9 +608,13 @@ describe("redirect and security API", () => {
     }
     expect(routers(["redirect-to-https"])).toEqual([]);
     expect(routers({ r: "redirect-to-https" })).toEqual([{ middlewares: [], httpRedirect: false }]);
-    // No domain, no router: nothing is left unprotected.
-    expect(MiddlewareApi.routerMiddlewaresIn({})).toEqual([]);
+    // No domain, no router: nothing is left unprotected. Dokploy answers
+    // `null` for no file; any other answer that is not text is unreadable.
+    expect(MiddlewareApi.routerMiddlewaresIn(null)).toEqual([]);
     expect(MiddlewareApi.routerMiddlewaresIn(stringify({ http: {} }))).toEqual([]);
+    expect(MiddlewareApi.routerMiddlewaresIn({})).toBe("unreadable");
+    expect(MiddlewareApi.authUsersIn(null, "auth-app")).toEqual([]);
+    expect(MiddlewareApi.authUsersIn({}, "auth-app")).toBe("unreadable");
   });
 });
 

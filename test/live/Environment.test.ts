@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as State from "alchemy/State";
@@ -484,13 +484,11 @@ test.provider("refuses to delete an environment that holds a service", (stack) =
       Environment("Busy", { projectId: project.projectId, name: `${TEST_PREFIX}env-busy` }),
     );
     // A made-up application record; nothing is deployed for it.
-    const application = yield* Dokploy.application
-      .createApplication({
-        name: `${TEST_PREFIX}app`,
-        appName: `${TEST_PREFIX}app`,
-        environmentId: created.environmentId,
-      })
-      .pipe(mutation("application.create", Schema.Struct({ applicationId: Schema.String })));
+    const application = yield* DokployApplication.createApplication({
+      name: `${TEST_PREFIX}app`,
+      appName: `${TEST_PREFIX}app`,
+      environmentId: created.environmentId,
+    }).pipe(mutation("application.create", Schema.Struct({ applicationId: Schema.String })));
 
     const refused = yield* failure(stack.destroy());
     expect(refused).toMatchObject({
@@ -502,9 +500,9 @@ test.provider("refuses to delete an environment that holds a service", (stack) =
       created.environmentId,
     );
 
-    yield* Dokploy.application
-      .deleteApplication({ applicationId: application.applicationId })
-      .pipe(mutation("application.delete", Schema.Unknown));
+    yield* DokployApplication.deleteApplication({ applicationId: application.applicationId }).pipe(
+      mutation("application.delete", Schema.Unknown),
+    );
     yield* stack.destroy();
     expect(yield* findEnvironment(created.environmentId)).toBe(undefined);
     yield* ProjectApi.remove(project.projectId);

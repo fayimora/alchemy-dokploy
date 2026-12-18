@@ -1,4 +1,14 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
+import * as DokployCompose from "@distilled.cloud/dokploy/compose";
+import * as DokployEnvironment from "@distilled.cloud/dokploy/environment";
+import * as DokployLibsql from "@distilled.cloud/dokploy/libsql";
+import * as DokployMariadb from "@distilled.cloud/dokploy/mariadb";
+import * as DokployMongo from "@distilled.cloud/dokploy/mongo";
+import * as DokployMysql from "@distilled.cloud/dokploy/mysql";
+import * as DokployPostgres from "@distilled.cloud/dokploy/postgres";
+import * as DokployProject from "@distilled.cloud/dokploy/project";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
+import * as DokployRedis from "@distilled.cloud/dokploy/redis";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { missingApplication } from "../api/application.ts";
 import { missingCompose } from "../api/compose.ts";
@@ -111,21 +121,21 @@ const ApplicationEnv = Schema.Struct({
 const DATABASE_READS: {
   readonly [K in DatabaseKind]: (
     id: string,
-  ) => Effect.Effect<unknown, SdkFailure, Dokploy.DokployOpContext>;
+  ) => Effect.Effect<unknown, SdkFailure, DokployOpContext>;
 } = {
-  postgres: (postgresId) => Dokploy.postgres.getPostgres({ postgresId }),
-  mysql: (mysqlId) => Dokploy.mysql.getMysql({ mysqlId }),
-  mariadb: (mariadbId) => Dokploy.mariadb.getMariadb({ mariadbId }),
-  mongo: (mongoId) => Dokploy.mongo.getMongo({ mongoId }),
-  redis: (redisId) => Dokploy.redis.getRedis({ redisId }),
-  libsql: (libsqlId) => Dokploy.libsql.getLibsql({ libsqlId }),
+  postgres: (postgresId) => DokployPostgres.getPostgres({ postgresId }),
+  mysql: (mysqlId) => DokployMysql.getMysql({ mysqlId }),
+  mariadb: (mariadbId) => DokployMariadb.getMariadb({ mariadbId }),
+  mongo: (mongoId) => DokployMongo.getMongo({ mongoId }),
+  redis: (redisId) => DokployRedis.getRedis({ redisId }),
+  libsql: (libsqlId) => DokployLibsql.getLibsql({ libsqlId }),
 };
 
 // A row deleted after `project.all` listed it names nothing.
 const none = () => Effect.succeed(undefined);
 
 const environmentEnv = (environmentId: string) =>
-  Dokploy.environment.getEnvironment({ environmentId }).pipe(
+  DokployEnvironment.getEnvironment({ environmentId }).pipe(
     query(
       "environment.one",
       EnvOnly,
@@ -135,20 +145,16 @@ const environmentEnv = (environmentId: string) =>
   );
 
 const applicationEnv = (applicationId: string) =>
-  Dokploy.application
-    .getApplication({ applicationId })
-    .pipe(
-      query("application.one", ApplicationEnv, missingApplication(applicationId)),
-      Effect.catchTag("Dokploy.ApplicationNotFound", none),
-    );
+  DokployApplication.getApplication({ applicationId }).pipe(
+    query("application.one", ApplicationEnv, missingApplication(applicationId)),
+    Effect.catchTag("Dokploy.ApplicationNotFound", none),
+  );
 
 const composeEnv = (composeId: string) =>
-  Dokploy.compose
-    .getCompose({ composeId })
-    .pipe(
-      query("compose.one", EnvOnly, missingCompose(composeId)),
-      Effect.catchTag("Dokploy.ComposeNotFound", none),
-    );
+  DokployCompose.getCompose({ composeId }).pipe(
+    query("compose.one", EnvOnly, missingCompose(composeId)),
+    Effect.catchTag("Dokploy.ComposeNotFound", none),
+  );
 
 const databaseEnv = (kind: DatabaseKind, databaseId: string) =>
   DATABASE_READS[kind](databaseId).pipe(
@@ -184,7 +190,7 @@ export const vaultUsers = Effect.fn("Dokploy.VaultReferences")(function* (
   const names = (kind: VaultUser["kind"], id: string, found: ReadonlyArray<string>) => {
     if (found.includes(name)) users.push({ kind, id });
   };
-  const projects = yield* Dokploy.project.listProjects({}).pipe(query("project.all", Projects));
+  const projects = yield* DokployProject.listProjects({}).pipe(query("project.all", Projects));
   for (const project of projects) {
     const environments = project.environments.filter((environment) =>
       within(project.projectId, environment.environmentId),

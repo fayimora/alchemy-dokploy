@@ -1,4 +1,10 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployLibsql from "@distilled.cloud/dokploy/libsql";
+import * as DokployMariadb from "@distilled.cloud/dokploy/mariadb";
+import * as DokployMongo from "@distilled.cloud/dokploy/mongo";
+import * as DokployMysql from "@distilled.cloud/dokploy/mysql";
+import * as DokployPostgres from "@distilled.cloud/dokploy/postgres";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
+import * as DokployRedis from "@distilled.cloud/dokploy/redis";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { Present, SwarmColumn, SwarmMode } from "./application.ts";
 import { EnvironmentNotFound, listed } from "./environment.ts";
@@ -301,7 +307,7 @@ const toUpdate = ({ env, password, labelsSwarm, ...fields }: UpdateFields) => ({
   ...(password === undefined ? {} : { databasePassword: password }),
 });
 
-type SdkCall = Effect.Effect<unknown, SdkFailure, Dokploy.DokployOpContext>;
+type SdkCall = Effect.Effect<unknown, SdkFailure, DokployOpContext>;
 
 /** One engine's SDK procedures, each given its id field. */
 interface Procedures<E extends Engine> {
@@ -325,69 +331,68 @@ const common = (input: CreateInput) => ({
 
 const PROCEDURES: { readonly [E in Engine]: Procedures<E> } = {
   postgres: {
-    one: (postgresId) => Dokploy.postgres.getPostgres({ postgresId }),
+    one: (postgresId) => DokployPostgres.getPostgres({ postgresId }),
     create: (input) =>
-      Dokploy.postgres.createPostgres({
+      DokployPostgres.createPostgres({
         ...common(input),
         databaseName: input.databaseName,
         databaseUser: input.databaseUser,
       }),
     update: (postgresId, fields) =>
-      Dokploy.postgres.updatePostgres({ postgresId, ...toUpdate(fields) }),
-    deploy: (postgresId) => Dokploy.postgres.deployPostgres({ postgresId }),
-    remove: (postgresId) => Dokploy.postgres.deletePostgres({ postgresId }),
+      DokployPostgres.updatePostgres({ postgresId, ...toUpdate(fields) }),
+    deploy: (postgresId) => DokployPostgres.deployPostgres({ postgresId }),
+    remove: (postgresId) => DokployPostgres.deletePostgres({ postgresId }),
     saveExternalPort: (postgresId, externalPort) =>
-      Dokploy.postgres.savePostgresExternalPort({ postgresId, externalPort }),
+      DokployPostgres.savePostgresExternalPort({ postgresId, externalPort }),
   },
   mysql: {
-    one: (mysqlId) => Dokploy.mysql.getMysql({ mysqlId }),
+    one: (mysqlId) => DokployMysql.getMysql({ mysqlId }),
     create: (input) =>
-      Dokploy.mysql.createMysql({
+      DokployMysql.createMysql({
         ...common(input),
         databaseName: input.databaseName,
         databaseUser: input.databaseUser,
         databaseRootPassword: input.rootPassword,
       }),
-    update: (mysqlId, fields) => Dokploy.mysql.updateMysql({ mysqlId, ...toUpdate(fields) }),
-    deploy: (mysqlId) => Dokploy.mysql.deployMysql({ mysqlId }),
-    remove: (mysqlId) => Dokploy.mysql.deleteMysql({ mysqlId }),
+    update: (mysqlId, fields) => DokployMysql.updateMysql({ mysqlId, ...toUpdate(fields) }),
+    deploy: (mysqlId) => DokployMysql.deployMysql({ mysqlId }),
+    remove: (mysqlId) => DokployMysql.deleteMysql({ mysqlId }),
     saveExternalPort: (mysqlId, externalPort) =>
-      Dokploy.mysql.saveMysqlExternalPort({ mysqlId, externalPort }),
+      DokployMysql.saveMysqlExternalPort({ mysqlId, externalPort }),
   },
   mariadb: {
-    one: (mariadbId) => Dokploy.mariadb.getMariadb({ mariadbId }),
+    one: (mariadbId) => DokployMariadb.getMariadb({ mariadbId }),
     create: (input) =>
-      Dokploy.mariadb.createMariadb({
+      DokployMariadb.createMariadb({
         ...common(input),
         databaseName: input.databaseName,
         databaseUser: input.databaseUser,
         databaseRootPassword: input.rootPassword,
       }),
-    update: (mariadbId, fields) =>
-      Dokploy.mariadb.updateMariadb({ mariadbId, ...toUpdate(fields) }),
-    deploy: (mariadbId) => Dokploy.mariadb.deployMariadb({ mariadbId }),
-    remove: (mariadbId) => Dokploy.mariadb.deleteMariadb({ mariadbId }),
+    update: (mariadbId, fields) => DokployMariadb.updateMariadb({ mariadbId, ...toUpdate(fields) }),
+    deploy: (mariadbId) => DokployMariadb.deployMariadb({ mariadbId }),
+    remove: (mariadbId) => DokployMariadb.deleteMariadb({ mariadbId }),
     saveExternalPort: (mariadbId, externalPort) =>
-      Dokploy.mariadb.saveMariadbExternalPort({ mariadbId, externalPort }),
+      DokployMariadb.saveMariadbExternalPort({ mariadbId, externalPort }),
   },
   mongo: {
-    one: (mongoId) => Dokploy.mongo.getMongo({ mongoId }),
+    one: (mongoId) => DokployMongo.getMongo({ mongoId }),
     create: (input) =>
-      Dokploy.mongo.createMongo({ ...common(input), databaseUser: input.databaseUser }),
-    update: (mongoId, fields) => Dokploy.mongo.updateMongo({ mongoId, ...toUpdate(fields) }),
-    deploy: (mongoId) => Dokploy.mongo.deployMongo({ mongoId }),
-    remove: (mongoId) => Dokploy.mongo.deleteMongo({ mongoId }),
+      DokployMongo.createMongo({ ...common(input), databaseUser: input.databaseUser }),
+    update: (mongoId, fields) => DokployMongo.updateMongo({ mongoId, ...toUpdate(fields) }),
+    deploy: (mongoId) => DokployMongo.deployMongo({ mongoId }),
+    remove: (mongoId) => DokployMongo.deleteMongo({ mongoId }),
     saveExternalPort: (mongoId, externalPort) =>
-      Dokploy.mongo.saveMongoExternalPort({ mongoId, externalPort }),
+      DokployMongo.saveMongoExternalPort({ mongoId, externalPort }),
   },
   redis: {
-    one: (redisId) => Dokploy.redis.getRedis({ redisId }),
-    create: (input) => Dokploy.redis.createRedis(common(input)),
-    update: (redisId, fields) => Dokploy.redis.updateRedis({ redisId, ...toUpdate(fields) }),
-    deploy: (redisId) => Dokploy.redis.deployRedis({ redisId }),
-    remove: (redisId) => Dokploy.redis.deleteRedis({ redisId }),
+    one: (redisId) => DokployRedis.getRedis({ redisId }),
+    create: (input) => DokployRedis.createRedis(common(input)),
+    update: (redisId, fields) => DokployRedis.updateRedis({ redisId, ...toUpdate(fields) }),
+    deploy: (redisId) => DokployRedis.deployRedis({ redisId }),
+    remove: (redisId) => DokployRedis.deleteRedis({ redisId }),
     saveExternalPort: (redisId, externalPort) =>
-      Dokploy.redis.saveRedisExternalPort({ redisId, externalPort }),
+      DokployRedis.saveRedisExternalPort({ redisId, externalPort }),
   },
 };
 
@@ -398,12 +403,12 @@ const PASSWORD_CHANGES: Record<
   (id: string, password: Redacted.Redacted<string>) => SdkCall
 > = {
   postgres: (postgresId, password) =>
-    Dokploy.postgres.changePostgresPassword({ postgresId, password }),
+    DokployPostgres.changePostgresPassword({ postgresId, password }),
   mysql: (mysqlId, password) =>
-    Dokploy.mysql.changeMysqlPassword({ mysqlId, password, type: "user" }),
+    DokployMysql.changeMysqlPassword({ mysqlId, password, type: "user" }),
   mariadb: (mariadbId, password) =>
-    Dokploy.mariadb.changeMariadbPassword({ mariadbId, password, type: "user" }),
-  mongo: (mongoId, password) => Dokploy.mongo.changeMongoPassword({ mongoId, password }),
+    DokployMariadb.changeMariadbPassword({ mariadbId, password, type: "user" }),
+  mongo: (mongoId, password) => DokployMongo.changeMongoPassword({ mongoId, password }),
 };
 
 const DETAILS = {
@@ -434,7 +439,7 @@ export const missingDatabase = (engine: DatabaseKind, databaseId: string) =>
 export const one = (
   engine: Engine,
   databaseId: string,
-): Effect.Effect<DatabaseDetail, DatabaseNotFound | ApiError, Dokploy.DokployOpContext> =>
+): Effect.Effect<DatabaseDetail, DatabaseNotFound | ApiError, DokployOpContext> =>
   PROCEDURES[engine]
     .one(databaseId)
     .pipe(query(`${engine}.one`, DETAILS[engine], missingDatabase(engine, databaseId)));
@@ -450,7 +455,7 @@ export const one = (
 export const create = <E extends Engine>(
   engine: E,
   input: CreateInput & Credentials[E],
-): Effect.Effect<DatabaseRow, EnvironmentNotFound | ApiError, Dokploy.DokployOpContext> =>
+): Effect.Effect<DatabaseRow, EnvironmentNotFound | ApiError, DokployOpContext> =>
   (PROCEDURES[engine] as Procedures<E>).create(input).pipe(
     mutation(
       `${engine}.create`,
@@ -608,11 +613,7 @@ export interface DatabaseEntry {
 export const inEnvironment = (
   environmentId: string,
   engine: Engine,
-): Effect.Effect<
-  ReadonlyArray<DatabaseEntry>,
-  EnvironmentNotFound | ApiError,
-  Dokploy.DokployOpContext
-> =>
+): Effect.Effect<ReadonlyArray<DatabaseEntry>, EnvironmentNotFound | ApiError, DokployOpContext> =>
   listed(
     environmentId,
     engine,
@@ -674,9 +675,9 @@ const BackupsOf = (idField: string) =>
 export const backupsOf = (
   engine: EngineWithBackups,
   databaseId: string,
-): Effect.Effect<DatabaseBackups, DatabaseNotFound | ApiError, Dokploy.DokployOpContext> =>
+): Effect.Effect<DatabaseBackups, DatabaseNotFound | ApiError, DokployOpContext> =>
   (engine === "libsql"
-    ? (Dokploy.libsql.getLibsql({ libsqlId: databaseId }) as SdkCall)
+    ? (DokployLibsql.getLibsql({ libsqlId: databaseId }) as SdkCall)
     : PROCEDURES[engine].one(databaseId)
   ).pipe(
     query(

@@ -13,7 +13,8 @@
  * appear in it leaves this module.
  */
 import { readFileSync } from "node:fs";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import { CredentialsFromEnv } from "@distilled.cloud/dokploy/Credentials";
+import * as DokployProject from "@distilled.cloud/dokploy/project";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -84,14 +85,13 @@ const readProject = async (
   });
   const live = Layer.mergeAll(
     FetchHttpClient.layer,
-    Dokploy.CredentialsFromEnv,
-    Dokploy.DokployProtocol,
+    CredentialsFromEnv,
     Logger.layer([collector]),
     Layer.succeed(References.MinimumLogLevel, "Debug"),
     debugLayer,
   );
   const exit = await Effect.runPromiseExit(
-    Dokploy.project.getProject({ projectId }).pipe(Effect.provide(live)),
+    DokployProject.getProject({ projectId }).pipe(Effect.provide(live)),
   );
   return {
     succeeded: Exit.isSuccess(exit),

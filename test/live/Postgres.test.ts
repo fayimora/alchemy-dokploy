@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted, Schedule } from "effect";
 import postgres from "postgres";
@@ -108,7 +108,7 @@ test.provider(
           _tag: "Dokploy.DatabaseNotFound",
         });
         // Dokploy keeps the data volume, and the files in it.
-        const files = yield* Dokploy.dockerVolume.listDockerVolumeFiles({
+        const files = yield* DokployDockerVolume.listDockerVolumeFiles({
           volumeName: `${database.appName}-data`,
           path: "/",
         });

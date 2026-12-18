@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployVaultProvider from "@distilled.cloud/dokploy/vault_provider";
 import { Data, Effect, Schema } from "effect";
 import {
   plainConfig,
@@ -156,7 +156,7 @@ const configBody = (config: DeclaredConfig) =>
   requestConfig(
     VAULT_CONFIGS,
     config,
-  ) as unknown as Dokploy.vaultProvider.CreateVaultProviderRequest["config"];
+  ) as unknown as DokployVaultProvider.CreateVaultProviderRequest["config"];
 
 /** What every vault write sends; secrets are unwrapped only into the request. */
 export interface VaultFields {
@@ -174,20 +174,18 @@ const assignmentsBody = (assignments: ReadonlyArray<Assignment>) =>
 
 /** Create a vault provider. Answers the row. Sent once. */
 export const create = (fields: VaultFields) =>
-  Dokploy.vaultProvider
-    .createVaultProvider({
-      name: fields.name,
-      config: configBody(fields.config),
-      assignments: assignmentsBody(fields.assignments),
-    })
-    .pipe(
-      mutation("vaultProvider.create", Row, ...assignmentRefused, ...nameTaken),
-      Effect.flatMap(toRow("vaultProvider.create", "$")),
-    );
+  DokployVaultProvider.createVaultProvider({
+    name: fields.name,
+    config: configBody(fields.config),
+    assignments: assignmentsBody(fields.assignments),
+  }).pipe(
+    mutation("vaultProvider.create", Row, ...assignmentRefused, ...nameTaken),
+    Effect.flatMap(toRow("vaultProvider.create", "$")),
+  );
 
 /** Every vault provider of the caller's organization. */
 export const all = () =>
-  Dokploy.vaultProvider.listVaultProviders({}).pipe(
+  DokployVaultProvider.listVaultProviders({}).pipe(
     query("vaultProvider.all", Schema.Array(Row)),
     Effect.flatMap((rows) =>
       Effect.forEach(rows, (row, index) => toRow("vaultProvider.all", `$[${index}]`)(row)),
@@ -196,50 +194,44 @@ export const all = () =>
 
 /** Read one vault provider. */
 export const one = (vaultProviderId: string) =>
-  Dokploy.vaultProvider
-    .getVaultProvider({ vaultProviderId })
-    .pipe(
-      query("vaultProvider.one", Row, missing(vaultProviderId), foreign(vaultProviderId)),
-      Effect.flatMap(toRow("vaultProvider.one", "$")),
-    );
+  DokployVaultProvider.getVaultProvider({ vaultProviderId }).pipe(
+    query("vaultProvider.one", Row, missing(vaultProviderId), foreign(vaultProviderId)),
+    Effect.flatMap(toRow("vaultProvider.one", "$")),
+  );
 
 /**
  * Write the name, the whole config with every secret, and the assignments.
  * Answers the row. Sent once.
  */
 export const update = (vaultProviderId: string, fields: VaultFields) =>
-  Dokploy.vaultProvider
-    .updateVaultProvider({
-      vaultProviderId,
-      name: fields.name,
-      config: configBody(fields.config),
-      assignments: assignmentsBody(fields.assignments),
-    })
-    .pipe(
-      mutation(
-        "vaultProvider.update",
-        Row,
-        missing(vaultProviderId),
-        foreign(vaultProviderId),
-        ...assignmentRefused,
-        ...nameTaken,
-      ),
-      Effect.flatMap(toRow("vaultProvider.update", "$")),
-    );
+  DokployVaultProvider.updateVaultProvider({
+    vaultProviderId,
+    name: fields.name,
+    config: configBody(fields.config),
+    assignments: assignmentsBody(fields.assignments),
+  }).pipe(
+    mutation(
+      "vaultProvider.update",
+      Row,
+      missing(vaultProviderId),
+      foreign(vaultProviderId),
+      ...assignmentRefused,
+      ...nameTaken,
+    ),
+    Effect.flatMap(toRow("vaultProvider.update", "$")),
+  );
 
 /**
  * Delete a vault provider. Dokploy does not check references to it: they
  * stay in the env and the next deploy that resolves one fails. Sent once.
  */
 export const remove = (vaultProviderId: string) =>
-  Dokploy.vaultProvider
-    .deleteVaultProvider({ vaultProviderId })
-    .pipe(
-      mutation(
-        "vaultProvider.remove",
-        Schema.Boolean,
-        missing(vaultProviderId),
-        foreign(vaultProviderId),
-      ),
-      Effect.asVoid,
-    );
+  DokployVaultProvider.deleteVaultProvider({ vaultProviderId }).pipe(
+    mutation(
+      "vaultProvider.remove",
+      Schema.Boolean,
+      missing(vaultProviderId),
+      foreign(vaultProviderId),
+    ),
+    Effect.asVoid,
+  );

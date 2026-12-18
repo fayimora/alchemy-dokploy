@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployTag from "@distilled.cloud/dokploy/tag";
 import { Data, Schema } from "effect";
 import { NotFoundOrNotPermitted } from "./errors.ts";
 import { Success, mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
@@ -71,7 +71,7 @@ const missingOrForbidden = (operation: string, tagId: string) =>
  * {@link TagNameTaken} and the message is dropped.
  */
 export const create = (input: { readonly name: string; readonly color?: string }) =>
-  Dokploy.tag.createTag(input).pipe(
+  DokployTag.createTag(input).pipe(
     mutation(
       "tag.create",
       TagRow,
@@ -83,25 +83,25 @@ export const create = (input: { readonly name: string; readonly color?: string }
   );
 
 export const one = (tagId: string) =>
-  Dokploy.tag.getTag({ tagId }).pipe(query("tag.one", TagRow, missing(tagId)));
+  DokployTag.getTag({ tagId }).pipe(query("tag.one", TagRow, missing(tagId)));
 
 /** Every tag in the caller's organization. */
-export const all = () => Dokploy.tag.listTags({}).pipe(query("tag.all", Schema.Array(TagRow)));
+export const all = () => DokployTag.listTags({}).pipe(query("tag.all", Schema.Array(TagRow)));
 
 export const update = (input: {
   readonly tagId: string;
   readonly name?: string;
   readonly color?: string;
 }) =>
-  Dokploy.tag
-    .updateTag(input)
-    .pipe(mutation("tag.update", TagRow, missingOrForbidden("tag.update", input.tagId)));
+  DokployTag.updateTag(input).pipe(
+    mutation("tag.update", TagRow, missingOrForbidden("tag.update", input.tagId)),
+  );
 
 /** Remove a tag (`tag.remove.json`). */
 export const remove = (tagId: string) =>
-  Dokploy.tag
-    .deleteTag({ tagId })
-    .pipe(mutation("tag.remove", Success, missingOrForbidden("tag.remove", tagId)));
+  DokployTag.deleteTag({ tagId }).pipe(
+    mutation("tag.remove", Success, missingOrForbidden("tag.remove", tagId)),
+  );
 
 // `tag.assignToProject` and `tag.removeFromProject` answer a project or tag
 // outside the caller's organization with a 404 whose message starts "Project
@@ -126,7 +126,7 @@ const linkTargetMissing = (
  * insert becomes {@link TagAlreadyAssigned}.
  */
 export const assignToProject = (input: { readonly projectId: string; readonly tagId: string }) =>
-  Dokploy.tag.assignTagToProject(input).pipe(
+  DokployTag.assignTagToProject(input).pipe(
     mutation(
       "tag.assignToProject",
       ProjectTagRow,
@@ -143,12 +143,10 @@ export const assignToProject = (input: { readonly projectId: string; readonly ta
  * not linked is a success.
  */
 export const removeFromProject = (input: { readonly projectId: string; readonly tagId: string }) =>
-  Dokploy.tag
-    .removeTagFromProject(input)
-    .pipe(
-      mutation(
-        "tag.removeFromProject",
-        Success,
-        ...linkTargetMissing("tag.removeFromProject", input),
-      ),
-    );
+  DokployTag.removeTagFromProject(input).pipe(
+    mutation(
+      "tag.removeFromProject",
+      Success,
+      ...linkTargetMissing("tag.removeFromProject", input),
+    ),
+  );

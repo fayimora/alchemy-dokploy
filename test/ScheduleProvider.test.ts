@@ -1,6 +1,6 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Output from "alchemy/Output";
@@ -705,7 +705,7 @@ describe("Schedule refusals before any write", () => {
       fake.applications.set("app1", { serverId: "srv1", env: "", marker: managed("app1") });
       // Without the SDK's retries of a failed read, which take seconds.
       const error = yield* Effect.flip(
-        stack.deploy(declare({ workload: { applicationId: "app1" } })).pipe(Dokploy.Retry.none),
+        stack.deploy(declare({ workload: { applicationId: "app1" } })).pipe(Retry.none),
       );
       expect(error).toMatchObject({
         _tag: "Dokploy.RequestFailed",
@@ -1358,7 +1358,7 @@ describe("Schedule on a remote server", () => {
         yield* stack.deploy(declare({ workload: APPLICATION }));
         fake.servers.get("srv1")!.nodes = undefined;
         // Without the SDK's retries of a failed read, which take seconds.
-        const error = yield* Effect.flip(stack.destroy().pipe(Dokploy.Retry.none));
+        const error = yield* Effect.flip(stack.destroy().pipe(Retry.none));
         expect(JSON.stringify(error)).toContain("cluster.getNodes");
         expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
         expect(fake.schedules.has("sch1")).toBe(true);

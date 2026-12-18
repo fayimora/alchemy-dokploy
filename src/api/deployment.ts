@@ -1,4 +1,5 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDeployment from "@distilled.cloud/dokploy/deployment";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { Schema, SchemaGetter } from "effect";
 import { missingApplication } from "./application.ts";
 import { BackupNotFound } from "./backup.ts";
@@ -82,9 +83,9 @@ export type QueueJob = typeof QueueJob.Type;
  * (`deploy/deployment.all.not-found.json`).
  */
 export const all = (applicationId: string) =>
-  Dokploy.deployment
-    .listDeployments({ applicationId })
-    .pipe(query("deployment.all", Schema.Array(DeploymentRow), missingApplication(applicationId)));
+  DokployDeployment.listDeployments({ applicationId }).pipe(
+    query("deployment.all", Schema.Array(DeploymentRow), missingApplication(applicationId)),
+  );
 
 /**
  * The deployment rows of a Compose service, newest first. `deployment.all`
@@ -92,9 +93,9 @@ export const all = (applicationId: string) =>
  * missing service is a 404 (`compose/deploy/deployment.allByCompose.not-found.json`).
  */
 export const allByCompose = (composeId: string) =>
-  Dokploy.deployment
-    .listDeploymentsByCompose({ composeId })
-    .pipe(query("deployment.allByCompose", Schema.Array(DeploymentRow), missingCompose(composeId)));
+  DokployDeployment.listDeploymentsByCompose({ composeId }).pipe(
+    query("deployment.allByCompose", Schema.Array(DeploymentRow), missingCompose(composeId)),
+  );
 
 /**
  * The run rows of a backup or a volume backup, newest first. Each run, manual
@@ -106,27 +107,25 @@ export const allByCompose = (composeId: string) =>
  * see the rows as they were at one moment.
  */
 export const allByType = (type: "backup" | "volumeBackup", id: string, once = false) =>
-  Dokploy.deployment
-    .listDeploymentsByType({ id, type })
-    .pipe(
-      (call) => (once ? Dokploy.Retry.none(call) : call),
-      query(
-        "deployment.allByType",
-        Schema.Array(DeploymentRow),
-        type === "backup"
-          ? whenNotFound(/^Backup not found$/, () => new BackupNotFound({ backupId: id }))
-          : whenNotFound(
-              /^Volume backup not found$/,
-              () => new VolumeBackupNotFound({ volumeBackupId: id }),
-            ),
-      ),
-    );
+  DokployDeployment.listDeploymentsByType({ id, type }).pipe(
+    (call) => (once ? Retry.none(call) : call),
+    query(
+      "deployment.allByType",
+      Schema.Array(DeploymentRow),
+      type === "backup"
+        ? whenNotFound(/^Backup not found$/, () => new BackupNotFound({ backupId: id }))
+        : whenNotFound(
+            /^Volume backup not found$/,
+            () => new VolumeBackupNotFound({ volumeBackupId: id }),
+          ),
+    ),
+  );
 
 /** Every job in the server's deploy queue, for every service; callers filter. */
 export const queue = () =>
-  Dokploy.deployment
-    .getDeploymentQueueList({})
-    .pipe(query("deployment.queueList", Schema.Array(QueueJob)));
+  DokployDeployment.getDeploymentQueueList({}).pipe(
+    query("deployment.queueList", Schema.Array(QueueJob)),
+  );
 
 /**
  * The last `tail` lines of a deployment's log, as one string. Dokploy
@@ -138,6 +137,6 @@ export const queue = () =>
  * never keep, log or return it.
  */
 export const readLogs = (deploymentId: string, tail: number) =>
-  Dokploy.deployment
-    .readDeploymentLogs({ deploymentId, tail })
-    .pipe(query("deployment.readLogs", Schema.String));
+  DokployDeployment.readDeploymentLogs({ deploymentId, tail }).pipe(
+    query("deployment.readLogs", Schema.String),
+  );

@@ -1,4 +1,5 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployLibsql from "@distilled.cloud/dokploy/libsql";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Effect, Redacted, Schema } from "effect";
 import { Present, SwarmColumn, SwarmMode } from "./application.ts";
 import { deployStep, missingDatabase, type DatabaseNotFound } from "./database.ts";
@@ -131,10 +132,10 @@ export type LibSQLDetail = typeof Detail.Type;
 /** Read a LibSQL database. */
 export const one = (
   databaseId: string,
-): Effect.Effect<LibSQLDetail, DatabaseNotFound | ApiError, Dokploy.DokployOpContext> =>
-  Dokploy.libsql
-    .getLibsql({ libsqlId: databaseId })
-    .pipe(query("libsql.one", Detail, missingDatabase("libsql", databaseId)));
+): Effect.Effect<LibSQLDetail, DatabaseNotFound | ApiError, DokployOpContext> =>
+  DokployLibsql.getLibsql({ libsqlId: databaseId }).pipe(
+    query("libsql.one", Detail, missingDatabase("libsql", databaseId)),
+  );
 
 /** What the provider creates a LibSQL database with. */
 export interface CreateInput {
@@ -156,33 +157,31 @@ export interface CreateInput {
  */
 export const create = (
   input: CreateInput,
-): Effect.Effect<void, EnvironmentNotFound | ApiError, Dokploy.DokployOpContext> =>
-  Dokploy.libsql
-    .createLibsql({
-      name: input.name,
-      appName: input.appName,
-      environmentId: input.environmentId,
-      dockerImage: LIBSQL_IMAGE,
-      description: input.description,
-      databaseUser: input.databaseUser,
-      databasePassword: input.password,
-      sqldNode: "primary",
-      sqldPrimaryUrl: null,
-      enableNamespaces: input.enableNamespaces,
-      // `null` is the Dokploy host; an empty string fails the insert.
-      serverId: null,
-    })
-    .pipe(
-      mutation(
-        "libsql.create",
-        Schema.Literal(true),
-        whenNotFound(
-          /^Environment not found$/,
-          () => new EnvironmentNotFound({ environmentId: input.environmentId }),
-        ),
+): Effect.Effect<void, EnvironmentNotFound | ApiError, DokployOpContext> =>
+  DokployLibsql.createLibsql({
+    name: input.name,
+    appName: input.appName,
+    environmentId: input.environmentId,
+    dockerImage: LIBSQL_IMAGE,
+    description: input.description,
+    databaseUser: input.databaseUser,
+    databasePassword: input.password,
+    sqldNode: "primary",
+    sqldPrimaryUrl: null,
+    enableNamespaces: input.enableNamespaces,
+    // `null` is the Dokploy host; an empty string fails the insert.
+    serverId: null,
+  }).pipe(
+    mutation(
+      "libsql.create",
+      Schema.Literal(true),
+      whenNotFound(
+        /^Environment not found$/,
+        () => new EnvironmentNotFound({ environmentId: input.environmentId }),
       ),
-      Effect.asVoid,
-    );
+    ),
+    Effect.asVoid,
+  );
 
 /**
  * The columns an update writes. `dockerImage` and `enableNamespaces` are
@@ -201,16 +200,14 @@ export interface UpdateFields {
 
 /** Update the given columns. Answers `true` (`libsql.update.libsql-omit.json`). */
 export const update = (databaseId: string, { labelsSwarm, ...fields }: UpdateFields) =>
-  Dokploy.libsql
-    .updateLibsql({
-      libsqlId: databaseId,
-      ...fields,
-      ...(labelsSwarm === undefined ? {} : { labelsSwarm: labelsSwarm && { ...labelsSwarm } }),
-    })
-    .pipe(
-      mutation("libsql.update", Schema.Literal(true), missingDatabase("libsql", databaseId)),
-      Effect.asVoid,
-    );
+  DokployLibsql.updateLibsql({
+    libsqlId: databaseId,
+    ...fields,
+    ...(labelsSwarm === undefined ? {} : { labelsSwarm: labelsSwarm && { ...labelsSwarm } }),
+  }).pipe(
+    mutation("libsql.update", Schema.Literal(true), missingDatabase("libsql", databaseId)),
+    Effect.asVoid,
+  );
 
 /**
  * Deploy the database: pull the row's image, then update or create its
@@ -220,18 +217,16 @@ export const update = (databaseId: string, { labelsSwarm, ...fields }: UpdateFie
  * procedure. Sent once.
  */
 export const deploy = (databaseId: string) =>
-  Dokploy.libsql
-    .deployLibsql({ libsqlId: databaseId })
-    .pipe(
-      onlyDokployDenials("libsql.deploy"),
-      mutation(
-        "libsql.deploy",
-        Ignored,
-        missingDatabase("libsql", databaseId),
-        deployStep("libsql", databaseId),
-      ),
-      Effect.asVoid,
-    );
+  DokployLibsql.deployLibsql({ libsqlId: databaseId }).pipe(
+    onlyDokployDenials("libsql.deploy"),
+    mutation(
+      "libsql.deploy",
+      Ignored,
+      missingDatabase("libsql", databaseId),
+      deployStep("libsql", databaseId),
+    ),
+    Effect.asVoid,
+  );
 
 /**
  * Remove the database's service and row; its data volume stays
@@ -239,17 +234,15 @@ export const deploy = (databaseId: string) =>
  * answer are kept. Sent once.
  */
 export const remove = (databaseId: string) =>
-  Dokploy.libsql
-    .deleteLibsql({ libsqlId: databaseId })
-    .pipe(
-      mutation(
-        "libsql.remove",
-        Schema.Struct({ databaseId: Schema.String, appName: Schema.String }).pipe(
-          Schema.encodeKeys({ databaseId: "libsqlId" }),
-        ),
-        missingDatabase("libsql", databaseId),
+  DokployLibsql.deleteLibsql({ libsqlId: databaseId }).pipe(
+    mutation(
+      "libsql.remove",
+      Schema.Struct({ databaseId: Schema.String, appName: Schema.String }).pipe(
+        Schema.encodeKeys({ databaseId: "libsqlId" }),
       ),
-    );
+      missingDatabase("libsql", databaseId),
+    ),
+  );
 
 /** A LibSQL database as its environment lists it. */
 export interface LibSQLEntry {
@@ -261,11 +254,7 @@ export interface LibSQLEntry {
 /** The LibSQL databases of an environment, with their `appName`. */
 export const inEnvironment = (
   environmentId: string,
-): Effect.Effect<
-  ReadonlyArray<LibSQLEntry>,
-  EnvironmentNotFound | ApiError,
-  Dokploy.DokployOpContext
-> =>
+): Effect.Effect<ReadonlyArray<LibSQLEntry>, EnvironmentNotFound | ApiError, DokployOpContext> =>
   listed(
     environmentId,
     "libsql",

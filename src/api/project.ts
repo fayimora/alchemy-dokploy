@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployProject from "@distilled.cloud/dokploy/project";
 import { Data, Effect, Redacted, Schema } from "effect";
 import {
   EnvironmentRow,
@@ -99,21 +99,21 @@ export const create = ({
   readonly description?: string | null;
   readonly env?: Redacted.Redacted<string>;
 }) =>
-  Dokploy.project
-    .createProject(withEnv(input, env))
-    .pipe(mutation("project.create", CreatedProject));
+  DokployProject.createProject(withEnv(input, env)).pipe(
+    mutation("project.create", CreatedProject),
+  );
 
 export const one = (projectId: string) =>
-  Dokploy.project
-    .getProject({ projectId })
-    .pipe(query("project.one", ProjectDetail, missing(projectId)));
+  DokployProject.getProject({ projectId }).pipe(
+    query("project.one", ProjectDetail, missing(projectId)),
+  );
 
 /**
  * The ids of a project's environments. Dokploy answers a missing project
  * with a 404 and another organization's with a 401.
  */
 export const environmentIds = (projectId: string) =>
-  Dokploy.project.getProject({ projectId }).pipe(
+  DokployProject.getProject({ projectId }).pipe(
     query(
       "project.one",
       Schema.Struct({ environments: IdsOf("environmentId") }),
@@ -129,7 +129,7 @@ export const environmentIds = (projectId: string) =>
 
 /** Every project in the caller's organization. */
 export const all = () =>
-  Dokploy.project.listProjects({}).pipe(query("project.all", Schema.Array(ProjectDetail)));
+  DokployProject.listProjects({}).pipe(query("project.all", Schema.Array(ProjectDetail)));
 
 /** The id field of each service list's entries. */
 const LIST_IDS: Record<WorkloadList, string> = {
@@ -160,7 +160,7 @@ const ServiceIdsOf = Schema.Struct(
  * Fixture: `project.all.json` records the lists by type.
  */
 export const serviceIds = () =>
-  Dokploy.project.listProjects({}).pipe(
+  DokployProject.listProjects({}).pipe(
     query("project.all", Schema.Array(Schema.Struct({ environments: Schema.Array(ServiceIdsOf) }))),
     Effect.map((projects): ReadonlyArray<ServiceIds> =>
       projects.flatMap((project) => project.environments),
@@ -177,15 +177,15 @@ export const update = ({
   readonly description?: string | null;
   readonly env?: Redacted.Redacted<string>;
 }) =>
-  Dokploy.project
-    .updateProject(withEnv(input, env))
-    .pipe(mutation("project.update", ProjectRow, missing(input.projectId)));
+  DokployProject.updateProject(withEnv(input, env)).pipe(
+    mutation("project.update", ProjectRow, missing(input.projectId)),
+  );
 
 /** Remove a project with everything in it. */
 export const remove = (projectId: string) =>
-  Dokploy.project
-    .deleteProject({ projectId })
-    .pipe(mutation("project.remove", ProjectRow, missing(projectId)));
+  DokployProject.deleteProject({ projectId }).pipe(
+    mutation("project.remove", ProjectRow, missing(projectId)),
+  );
 
 /**
  * Copy a project from one of its environments into a new project. Dokploy
@@ -197,6 +197,8 @@ export const duplicate = (input: {
   readonly name: string;
   readonly description?: string;
 }) =>
-  Dokploy.project
-    .duplicateProject({ ...input, includeServices: false, duplicateInSameProject: false })
-    .pipe(mutation("project.duplicate", EnvironmentRow));
+  DokployProject.duplicateProject({
+    ...input,
+    includeServices: false,
+    duplicateInSameProject: false,
+  }).pipe(mutation("project.duplicate", EnvironmentRow));

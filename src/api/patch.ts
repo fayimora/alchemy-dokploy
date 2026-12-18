@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployPatch from "@distilled.cloud/dokploy/patch";
 import { Effect, Schema } from "effect";
 import { query } from "./operation.ts";
 
@@ -11,7 +11,7 @@ const PatchRow = Schema.Struct({ enabled: Schema.Boolean });
  * `service/patch.byEntityId.none.json`, `enabled.json`, `disabled.json`.
  */
 export const enabledCount = (applicationId: string) =>
-  Dokploy.patch.listPatchesByEntityId({ id: applicationId, type: "application" }).pipe(
+  DokployPatch.listPatchesByEntityId({ id: applicationId, type: "application" }).pipe(
     query("patch.byEntityId", Schema.Array(PatchRow)),
     Effect.map((rows) => rows.filter((row) => row.enabled).length),
   );

@@ -1,4 +1,8 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployBitbucket from "@distilled.cloud/dokploy/bitbucket";
+import * as DokployGitProvider from "@distilled.cloud/dokploy/git_provider";
+import * as DokployGitea from "@distilled.cloud/dokploy/gitea";
+import * as DokployGithub from "@distilled.cloud/dokploy/github";
+import * as DokployGitlab from "@distilled.cloud/dokploy/gitlab";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { Present } from "./application.ts";
 import { mutation, query, whenKnown, whenNotFound, type ErrorRule } from "./operation.ts";
@@ -103,9 +107,9 @@ export type GitProviderRow = typeof GitProviderRow.Type;
 
 /** Every connection the caller can see: its own and those shared with the organization. */
 export const all = () =>
-  Dokploy.gitProvider
-    .listGitProviders({})
-    .pipe(query("gitProvider.getAll", Schema.Array(GitProviderRow)));
+  DokployGitProvider.listGitProviders({}).pipe(
+    query("gitProvider.getAll", Schema.Array(GitProviderRow)),
+  );
 
 /**
  * Delete a connection's shared row; its typed row goes with it by cascade,
@@ -115,7 +119,7 @@ export const all = () =>
  * read as absence. Sent once.
  */
 export const remove = (gitProviderId: string) =>
-  Dokploy.gitProvider.deleteGitProvider({ gitProviderId }).pipe(
+  DokployGitProvider.deleteGitProvider({ gitProviderId }).pipe(
     mutation(
       "gitProvider.remove",
       Schema.Struct({ gitProviderId: Schema.String }),
@@ -159,14 +163,12 @@ export interface GitLabWrite {
  * OAuth callback. Sent once, never retried.
  */
 export const createGitLab = (input: GitLabWrite & { readonly authId: string }) =>
-  Dokploy.gitlab
-    .createGitlab({ ...input, secret: Redacted.value(input.secret) })
-    .pipe(mutation("gitlab.create", Schema.Unknown), Effect.asVoid);
+  DokployGitlab.createGitlab(input).pipe(mutation("gitlab.create", Schema.Unknown), Effect.asVoid);
 
 export const oneGitLab = (gitlabId: string) =>
-  Dokploy.gitlab
-    .getGitlab({ gitlabId })
-    .pipe(query("gitlab.one", GitLabRow, missing("gitlab", gitlabId)));
+  DokployGitlab.getGitlab({ gitlabId }).pipe(
+    query("gitlab.one", GitLabRow, missing("gitlab", gitlabId)),
+  );
 
 /**
  * Write every field of a GitLab connection; tokens are never sent. Dokploy
@@ -176,12 +178,10 @@ export const oneGitLab = (gitlabId: string) =>
 export const updateGitLab = (
   input: GitLabWrite & { readonly gitlabId: string; readonly gitProviderId: string },
 ) =>
-  Dokploy.gitlab
-    .updateGitlab({ ...input, secret: Redacted.value(input.secret) })
-    .pipe(
-      mutation("gitlab.update", Schema.Unknown, missing("gitlab", input.gitlabId)),
-      Effect.asVoid,
-    );
+  DokployGitlab.updateGitlab(input).pipe(
+    mutation("gitlab.update", Schema.Unknown, missing("gitlab", input.gitlabId)),
+    Effect.asVoid,
+  );
 
 // Bitbucket
 
@@ -220,9 +220,7 @@ export interface BitbucketWrite {
 
 const bitbucketFields = ({ auth, ...input }: BitbucketWrite) => ({
   ...input,
-  ...("apiToken" in auth
-    ? { apiToken: Redacted.value(auth.apiToken) }
-    : { appPassword: Redacted.value(auth.appPassword) }),
+  ...("apiToken" in auth ? { apiToken: auth.apiToken } : { appPassword: auth.appPassword }),
 });
 
 /**
@@ -231,14 +229,15 @@ const bitbucketFields = ({ auth, ...input }: BitbucketWrite) => ({
  * row is found with {@link all}. Sent once, never retried.
  */
 export const createBitbucket = (input: BitbucketWrite & { readonly authId: string }) =>
-  Dokploy.bitbucket
-    .createBitbucket({ ...bitbucketFields(input), authId: input.authId })
-    .pipe(mutation("bitbucket.create", Schema.Unknown), Effect.asVoid);
+  DokployBitbucket.createBitbucket({ ...bitbucketFields(input), authId: input.authId }).pipe(
+    mutation("bitbucket.create", Schema.Unknown),
+    Effect.asVoid,
+  );
 
 export const oneBitbucket = (bitbucketId: string) =>
-  Dokploy.bitbucket
-    .getBitbucket({ bitbucketId })
-    .pipe(query("bitbucket.one", BitbucketRow, missing("bitbucket", bitbucketId)));
+  DokployBitbucket.getBitbucket({ bitbucketId }).pipe(
+    query("bitbucket.one", BitbucketRow, missing("bitbucket", bitbucketId)),
+  );
 
 /**
  * Write every field of a Bitbucket connection. A write with `name` alone
@@ -248,20 +247,18 @@ export const oneBitbucket = (bitbucketId: string) =>
 export const updateBitbucket = (
   input: BitbucketWrite & { readonly bitbucketId: string; readonly gitProviderId: string },
 ) =>
-  Dokploy.bitbucket
-    .updateBitbucket({
-      ...bitbucketFields(input),
-      bitbucketId: input.bitbucketId,
-      gitProviderId: input.gitProviderId,
-    })
-    .pipe(
-      mutation(
-        "bitbucket.update",
-        UpdatedBitbucket,
-        missing("bitbucket", input.bitbucketId),
-        whenKnown("InternalServerError", /^No values to set$/, "Dokploy had no field to write"),
-      ),
-    );
+  DokployBitbucket.updateBitbucket({
+    ...bitbucketFields(input),
+    bitbucketId: input.bitbucketId,
+    gitProviderId: input.gitProviderId,
+  }).pipe(
+    mutation(
+      "bitbucket.update",
+      UpdatedBitbucket,
+      missing("bitbucket", input.bitbucketId),
+      whenKnown("InternalServerError", /^No values to set$/, "Dokploy had no field to write"),
+    ),
+  );
 
 // Gitea
 
@@ -296,21 +293,22 @@ export interface GiteaWrite {
  * id without the shared one (`gitea.create.gitea.json`). Sent once, never retried.
  */
 export const createGitea = (input: GiteaWrite) =>
-  Dokploy.gitea.createGitea({ ...input, accessToken: Redacted.value(input.accessToken) }).pipe(
+  DokployGitea.createGitea(input).pipe(
     mutation("gitea.create", Schema.Struct({ giteaId: Schema.String })),
     Effect.map((row) => row.giteaId),
   );
 
 export const oneGitea = (giteaId: string) =>
-  Dokploy.gitea.getGitea({ giteaId }).pipe(query("gitea.one", GiteaRow, missing("gitea", giteaId)));
+  DokployGitea.getGitea({ giteaId }).pipe(query("gitea.one", GiteaRow, missing("gitea", giteaId)));
 
 /** Write every field of a Gitea connection. Answers `{ success: true }` (`gitea.update.required-only.json`). Sent once. */
 export const updateGitea = (
   input: GiteaWrite & { readonly giteaId: string; readonly gitProviderId: string },
 ) =>
-  Dokploy.gitea
-    .updateGitea({ ...input, accessToken: Redacted.value(input.accessToken) })
-    .pipe(mutation("gitea.update", Schema.Unknown, missing("gitea", input.giteaId)), Effect.asVoid);
+  DokployGitea.updateGitea(input).pipe(
+    mutation("gitea.update", Schema.Unknown, missing("gitea", input.giteaId)),
+    Effect.asVoid,
+  );
 
 const testFailed =
   (giteaId: string): ErrorRule<GitConnectionFailed> =>
@@ -333,9 +331,10 @@ const testFailed =
  * `gitea.testConnection.unreachable.json`). Nothing is written.
  */
 export const testGitea = (giteaId: string) =>
-  Dokploy.gitea
-    .testGiteaConnection({ giteaId })
-    .pipe(query("gitea.testConnection", Schema.String, testFailed(giteaId)), Effect.asVoid);
+  DokployGitea.testGiteaConnection({ giteaId }).pipe(
+    query("gitea.testConnection", Schema.String, testFailed(giteaId)),
+    Effect.asVoid,
+  );
 
 // GitHub
 
@@ -355,9 +354,9 @@ export const GitHubRow = Schema.Struct({
 export type GitHubRow = typeof GitHubRow.Type;
 
 export const oneGitHub = (githubId: string) =>
-  Dokploy.github
-    .getGithub({ githubId })
-    .pipe(query("github.one", GitHubRow, missing("github", githubId)));
+  DokployGithub.getGithub({ githubId }).pipe(
+    query("github.one", GitHubRow, missing("github", githubId)),
+  );
 
 /**
  * Rename a GitHub connection and its app name. GitHub connections are made
@@ -369,9 +368,7 @@ export const updateGitHub = (input: {
   readonly name: string;
   readonly githubAppName: string;
 }) =>
-  Dokploy.github
-    .updateGithub(input)
-    .pipe(
-      mutation("github.update", Schema.Unknown, missing("github", input.githubId)),
-      Effect.asVoid,
-    );
+  DokployGithub.updateGithub(input).pipe(
+    mutation("github.update", Schema.Unknown, missing("github", input.githubId)),
+    Effect.asVoid,
+  );

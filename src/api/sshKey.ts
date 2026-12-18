@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokploySshKey from "@distilled.cloud/dokploy/ssh_key";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
 
@@ -70,7 +70,7 @@ export const create = (input: {
   readonly publicKey: string;
   readonly organizationId: string;
 }) =>
-  Dokploy.sshKey.createSshKey({ ...input, privateKey: Redacted.value(input.privateKey) }).pipe(
+  DokploySshKey.createSshKey(input).pipe(
     mutation(
       "sshKey.create",
       Schema.Unknown,
@@ -81,7 +81,7 @@ export const create = (input: {
 
 /** Every SSH key of the caller's organization, newest first, without private keys. */
 export const all = () =>
-  Dokploy.sshKey.listSshKeys({}).pipe(query("sshKey.all", Schema.Array(SshKeyRow)));
+  DokploySshKey.listSshKeys({}).pipe(query("sshKey.all", Schema.Array(SshKeyRow)));
 
 /**
  * Write a key's `name` and `description`, the only fields Dokploy changes;
@@ -94,15 +94,13 @@ export const update = (input: {
   readonly name: string;
   readonly description: string;
 }) =>
-  Dokploy.sshKey
-    .updateSshKey(input)
-    .pipe(
-      mutation(
-        "sshKey.update",
-        SshKeyRow,
-        whenKnown("BadRequest", /^Error updating this SSH key$/, "Dokploy did not update the key"),
-      ),
-    );
+  DokploySshKey.updateSshKey(input).pipe(
+    mutation(
+      "sshKey.update",
+      SshKeyRow,
+      whenKnown("BadRequest", /^Error updating this SSH key$/, "Dokploy did not update the key"),
+    ),
+  );
 
 /**
  * Delete a key. Dokploy does not refuse a key in use: it sets the
@@ -110,10 +108,10 @@ export const update = (input: {
  * `sshKeyId` to null (`sshKey.remove.in-use.json`). Sent once.
  */
 export const remove = (sshKeyId: string) =>
-  Dokploy.sshKey
-    .deleteSshKey({ sshKeyId })
-    .pipe(mutation("sshKey.remove", SshKeyRow, missing(sshKeyId)));
+  DokploySshKey.deleteSshKey({ sshKeyId }).pipe(
+    mutation("sshKey.remove", SshKeyRow, missing(sshKeyId)),
+  );
 
 /** A new pair in OpenSSH format, not stored by Dokploy. */
 export const generate = (type: "rsa" | "ed25519") =>
-  Dokploy.sshKey.generateSshKey({ type }).pipe(query("sshKey.generate", GeneratedPair));
+  DokploySshKey.generateSshKey({ type }).pipe(query("sshKey.generate", GeneratedPair));

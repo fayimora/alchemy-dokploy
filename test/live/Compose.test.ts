@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { request } from "node:http";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDocker from "@distilled.cloud/dokploy/docker";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted, Schedule } from "effect";
 import * as ComposeApi from "../../src/api/compose.ts";
@@ -97,7 +98,7 @@ const containersOf = (attributes: ComposeAttributes) => attributes.containers ??
  * `docker inspect`. Only the answer is kept: the env holds the secret too.
  */
 const containerEnvHas = (containerId: string, entry: string) =>
-  Effect.map(Dokploy.docker.getDockerConfig({ containerId }), (inspect: any) => {
+  Effect.map(DokployDocker.getDockerConfig({ containerId }), (inspect: any) => {
     const env: unknown = inspect?.Config?.Env;
     return Array.isArray(env) && env.includes(entry);
   });
@@ -159,11 +160,11 @@ test.provider(
         );
         // Dokploy keeps the named volume, and the file box wrote to it. Listing
         // its files would make a missing volume, so it is inspected first.
-        const volume = yield* Dokploy.dockerVolume.getDockerVolumeConfig({
+        const volume = yield* DokployDockerVolume.getDockerVolumeConfig({
           volumeName: `${created.appName}_data`,
         });
         expect(volume).toMatchObject({ Name: `${created.appName}_data` });
-        const files = yield* Dokploy.dockerVolume.listDockerVolumeFiles({
+        const files = yield* DokployDockerVolume.listDockerVolumeFiles({
           volumeName: `${created.appName}_data`,
           path: "/",
         });
@@ -173,12 +174,10 @@ test.provider(
           Effect.gen(function* () {
             yield* stack.destroy().pipe(Effect.ignore);
             if (appName !== undefined) {
-              yield* Dokploy.dockerVolume
-                .removeDockerVolume({ volumeName: `${appName}_data` })
-                .pipe(
-                  Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }),
-                  Effect.orDie,
-                );
+              yield* DokployDockerVolume.removeDockerVolume({ volumeName: `${appName}_data` }).pipe(
+                Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }),
+                Effect.orDie,
+              );
             }
           }),
         ),

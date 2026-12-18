@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted, Schedule } from "effect";
 import mysql from "mysql2/promise";
@@ -118,7 +118,7 @@ export function mysqlLiveTest(engine: MysqlEngine) {
             _tag: "Dokploy.DatabaseNotFound",
           });
           // Dokploy keeps the data volume, and the files in it.
-          const files = yield* Dokploy.dockerVolume.listDockerVolumeFiles({
+          const files = yield* DokployDockerVolume.listDockerVolumeFiles({
             volumeName: `${database.appName}-data`,
             path: "/",
           });

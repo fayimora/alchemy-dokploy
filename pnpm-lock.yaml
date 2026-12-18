@@ -186,8 +186,8 @@ importers:
   .:
     dependencies:
       '@distilled.cloud/dokploy':
-        specifier: 1.0.0-rc.20
-        version: 1.0.0-rc.20(effect@4.2.1)
+        specifier: 1.0.0-rc.24
+        version: 1.0.0-rc.24(effect@4.2.1)
       cron-parser:
         specifier: 4.9.0
         version: 4.9.0
@@ -312,10 +312,15 @@ packages:
     peerDependencies:
       effect: ^4.1.2
 
-  '@distilled.cloud/dokploy@1.0.0-rc.20':
-    resolution: {integrity: sha512-YSmg+IlAqZmuzlqEZibTYkW35cZ5ul8sSMrhBqNTqyEV1q0PsW2QL5L1r51HYTXUxPw2aNfRZ0GD9uGntDdofg==}
+  '@distilled.cloud/core@1.0.0-rc.24':
+    resolution: {integrity: sha512-ysb3aRgsY6k3gcBghyg76njm/Qw6mzrwvbDfAfw6w0x56n5dw2sOxIuYHoNyIZGH2EsGrn/l8JaSKwhd5vozQg==}
     peerDependencies:
-      effect: ^4.1.2
+      effect: ~4.2.0
+
+  '@distilled.cloud/dokploy@1.0.0-rc.24':
+    resolution: {integrity: sha512-kn0okOnU/eWjL5FUjxhDtx043Sqjg9IsCzhudkW0isDD9KDxiKCC9D29a8KckJTnYyCyNTonGTTlhIEzy7+ULg==}
+    peerDependencies:
+      effect: ~4.2.0
 
   '@distilled.cloud/hetzner@1.0.0-rc.20':
     resolution: {integrity: sha512-rbVXGKnwvCJ3xPohNYvMNJ4ZFC7Jwxm7OkDanBsitOZezpLBr9UlnRs1324IqwzoHIgc1ipvS6tz8ZY8D5STRg==}
@@ -1592,9 +1597,13 @@ snapshots:
     dependencies:
       effect: 4.2.1
 
-  '@distilled.cloud/dokploy@1.0.0-rc.20(effect@4.2.1)':
+  '@distilled.cloud/core@1.0.0-rc.24(effect@4.2.1)':
     dependencies:
-      '@distilled.cloud/core': 1.0.0-rc.20(effect@4.2.1)
+      effect: 4.2.1
+
+  '@distilled.cloud/dokploy@1.0.0-rc.24(effect@4.2.1)':
+    dependencies:
+      '@distilled.cloud/core': 1.0.0-rc.24(effect@4.2.1)
       effect: 4.2.1
 
   '@distilled.cloud/hetzner@1.0.0-rc.20(effect@4.2.1)':

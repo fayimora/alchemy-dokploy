@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokploySettings from "@distilled.cloud/dokploy/settings";
 import { Unowned } from "alchemy/AdoptPolicy";
 import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
@@ -3530,7 +3530,7 @@ const checkSecrets = (props: unknown) =>
   checkKnownSource((props as { readonly source?: unknown } | undefined)?.source);
 
 /** The web server's `buildsConcurrency`, or `undefined` when it cannot be read. */
-const buildsConcurrency = Dokploy.settings.getWebServerSettings({}).pipe(
+const buildsConcurrency = DokploySettings.getWebServerSettings({}).pipe(
   query(
     "settings.getWebServerSettings",
     Schema.NullOr(

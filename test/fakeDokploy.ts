@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import type { DokployOpContext } from "@distilled.cloud/dokploy";
 import { credentials } from "@distilled.cloud/dokploy/Credentials";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Duration, Effect, Layer, Redacted } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
@@ -34,12 +34,23 @@ export const refusal = (procedure: string, status: 400 | 404, message: string): 
   return { status, body: { message, code, data: { code, httpStatus: status, path: procedure } } };
 };
 
-/** The status and recorded body of a probe fixture, for example `tag.create.duplicate`. */
+/**
+ * The status and recorded body of a probe fixture, for example
+ * `tag.create.duplicate`. A recorded empty body is sent empty, not as
+ * `null`: the SDK reads an empty body as `{}` and a JSON `null` as `null`.
+ */
 export const fixtureReply = (name: string): Reply => {
   const fixture = JSON.parse(
     readFileSync(new URL(`../probes/fixtures/${name}.json`, import.meta.url), "utf8"),
-  ) as { readonly status: number; readonly sample: unknown };
-  return { status: fixture.status, body: fixture.sample };
+  ) as {
+    readonly status: number;
+    readonly contentType?: string;
+    readonly emptyBody?: boolean;
+    readonly sample: unknown;
+  };
+  return fixture.emptyBody === true
+    ? { status: fixture.status, body: "", contentType: fixture.contentType ?? "application/json" }
+    : { status: fixture.status, body: fixture.sample };
 };
 
 /** A part of a multipart request: its field name and, for a file, its length. */

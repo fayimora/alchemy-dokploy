@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import * as Dokploy from "@distilled.cloud/dokploy";
 import { credentials } from "@distilled.cloud/dokploy/Credentials";
+import * as DokployDockerImage from "@distilled.cloud/dokploy/docker_image";
+import * as DokployPostgres from "@distilled.cloud/dokploy/postgres";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { describe, expect, it } from "@effect/vitest";
 import { zipFiles } from "alchemy/Util/zip";
 import { Effect, Exit, Fiber, Layer, Logger, Redacted } from "effect";
@@ -1878,14 +1880,12 @@ describe("the images of a fixture ledger", () => {
       const remove = (id: string) =>
         run(
           fake,
-          Dokploy.dockerImage
-            .removeDockerImage({
-              repository: APP_NAME,
-              tag: "<none>",
-              id,
-              serverId: SERVER,
-            })
-            .pipe(Dokploy.Retry.none, Effect.result),
+          DokployDockerImage.removeDockerImage({
+            repository: APP_NAME,
+            tag: "<none>",
+            id,
+            serverId: SERVER,
+          }).pipe(Retry.none, Effect.result),
         );
       fake.state.serverImages.set(SERVER, [own, other]);
       expect((yield* remove(short))._tag).toBe("Failure");
@@ -4411,18 +4411,16 @@ describe("the checks before a test database's remove", () => {
         return new Response("{}", { headers: { "content-type": "application/json" } });
       });
       // The remove as a stack's destroy sends it, through the fetch client.
-      const destroy = Dokploy.postgres
-        .deletePostgres({ postgresId: "pg1" })
-        .pipe(
-          Dokploy.Retry.none,
-          Effect.provide(
-            Layer.mergeAll(
-              FetchHttpClient.layer,
-              credentials({ url: "https://dokploy.test", apiKey: Redacted.make("fake-key") }),
-            ),
+      const destroy = DokployPostgres.deletePostgres({ postgresId: "pg1" }).pipe(
+        Retry.none,
+        Effect.provide(
+          Layer.mergeAll(
+            FetchHttpClient.layer,
+            credentials({ url: "https://dokploy.test", apiKey: Redacted.make("fake-key") }),
           ),
-          Effect.ignore,
-        );
+        ),
+        Effect.ignore,
+      );
       recording.ledger = ledger;
       yield* Effect.gen(function* () {
         // Outside tracked, nothing records it.

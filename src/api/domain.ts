@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDomain from "@distilled.cloud/dokploy/domain";
 import { Data, Effect, Schema } from "effect";
 import { ApplicationNotFound, missingApplication } from "./application.ts";
 import { ComposeNotFound, missingCompose } from "./compose.ts";
@@ -121,24 +121,22 @@ const forbidden =
  * a 400 "Service not found" (checked live; there is no fixture).
  */
 export const create = (input: DomainTuple & { readonly applicationId: string }) =>
-  Dokploy.domain
-    .createDomain({
-      ...input,
-      domainType: "application",
-      stripPath: false,
-      internalPath: "/",
-    })
-    .pipe(
-      mutation(
-        "domain.create",
-        DomainRow,
-        whenBadRequest(
-          /^Service not found$/,
-          () => new ApplicationNotFound({ applicationId: input.applicationId }),
-        ),
-        forbidden(input.host),
+  DokployDomain.createDomain({
+    ...input,
+    domainType: "application",
+    stripPath: false,
+    internalPath: "/",
+  }).pipe(
+    mutation(
+      "domain.create",
+      DomainRow,
+      whenBadRequest(
+        /^Service not found$/,
+        () => new ApplicationNotFound({ applicationId: input.applicationId }),
       ),
-    );
+      forbidden(input.host),
+    ),
+  );
 
 /**
  * Add a domain to a service of a Compose. Nothing serves it until the next
@@ -149,53 +147,49 @@ export const create = (input: DomainTuple & { readonly applicationId: string }) 
 export const createForCompose = (
   input: DomainTuple & { readonly composeId: string; readonly serviceName: string },
 ) =>
-  Dokploy.domain
-    .createDomain({
-      ...input,
-      domainType: "compose",
-      stripPath: false,
-      internalPath: "/",
-    })
-    .pipe(
-      mutation(
-        "domain.create",
-        ComposeDomainRow,
-        whenBadRequest(
-          /^Service not found$/,
-          () => new ComposeNotFound({ composeId: input.composeId }),
-        ),
-        forbidden(input.host),
+  DokployDomain.createDomain({
+    ...input,
+    domainType: "compose",
+    stripPath: false,
+    internalPath: "/",
+  }).pipe(
+    mutation(
+      "domain.create",
+      ComposeDomainRow,
+      whenBadRequest(
+        /^Service not found$/,
+        () => new ComposeNotFound({ composeId: input.composeId }),
       ),
-    );
+      forbidden(input.host),
+    ),
+  );
 
 export const one = (domainId: string) =>
-  Dokploy.domain.getDomain({ domainId }).pipe(query("domain.one", DomainRow, missing(domainId)));
+  DokployDomain.getDomain({ domainId }).pipe(query("domain.one", DomainRow, missing(domainId)));
 
 /** Every domain of an application. A missing application is a 404 "Service not found". */
 export const byApplicationId = (applicationId: string) =>
-  Dokploy.domain
-    .listDomainsByApplicationId({ applicationId })
-    .pipe(
-      query("domain.byApplicationId", Schema.Array(DomainRoute), missingApplication(applicationId)),
-    );
+  DokployDomain.listDomainsByApplicationId({ applicationId }).pipe(
+    query("domain.byApplicationId", Schema.Array(DomainRoute), missingApplication(applicationId)),
+  );
 
 /**
  * Every domain row of a Compose, disabled ones included: Dokploy still
  * attaches their service to its networks at deploy.
  */
 export const byComposeId = (composeId: string) =>
-  Dokploy.domain
-    .listDomainsByComposeId({ composeId })
-    .pipe(query("domain.byComposeId", Schema.Array(ComposeDomainRow), missingCompose(composeId)));
+  DokployDomain.listDomainsByComposeId({ composeId }).pipe(
+    query("domain.byComposeId", Schema.Array(ComposeDomainRow), missingCompose(composeId)),
+  );
 
 /**
  * Replace a domain's routing fields. Fields left out of the request, such
  * as `stripPath` or `enabled`, keep their value. Takes effect at once.
  */
 export const update = (input: DomainTuple & { readonly domainId: string }) =>
-  Dokploy.domain
-    .updateDomain(input)
-    .pipe(mutation("domain.update", DomainRow, missing(input.domainId), forbidden(input.host)));
+  DokployDomain.updateDomain(input).pipe(
+    mutation("domain.update", DomainRow, missing(input.domainId), forbidden(input.host)),
+  );
 
 /**
  * Replace a Compose domain's routing fields and service, and enable it.
@@ -205,15 +199,13 @@ export const update = (input: DomainTuple & { readonly domainId: string }) =>
 export const updateForCompose = (
   input: DomainTuple & { readonly domainId: string; readonly serviceName: string },
 ) =>
-  Dokploy.domain
-    .updateDomain({ ...input, enabled: true })
-    .pipe(
-      mutation("domain.update", Schema.Unknown, missing(input.domainId), forbidden(input.host)),
-      Effect.asVoid,
-    );
+  DokployDomain.updateDomain({ ...input, enabled: true }).pipe(
+    mutation("domain.update", Schema.Unknown, missing(input.domainId), forbidden(input.host)),
+    Effect.asVoid,
+  );
 
 /** Delete a domain and its Traefik router. Answers with the deleted row. */
 export const remove = (domainId: string) =>
-  Dokploy.domain
-    .deleteDomain({ domainId })
-    .pipe(mutation("domain.delete", DomainRow, missing(domainId)));
+  DokployDomain.deleteDomain({ domainId }).pipe(
+    mutation("domain.delete", DomainRow, missing(domainId)),
+  );

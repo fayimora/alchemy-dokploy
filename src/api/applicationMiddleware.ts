@@ -1,4 +1,5 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
+import * as DokploySettings from "@distilled.cloud/dokploy/settings";
 import { Effect, Schema } from "effect";
 import { parse } from "yaml";
 import { missingApplication } from "./application.ts";
@@ -21,12 +22,12 @@ export type ApplicationMiddlewares = typeof ApplicationMiddlewares.Type;
 
 /** The redirect and BasicAuth rows of an application, or `ApplicationNotFound`. */
 export const middlewaresOf = (applicationId: string) =>
-  Dokploy.application
-    .getApplication({ applicationId })
-    .pipe(query("application.one", ApplicationMiddlewares, missingApplication(applicationId)));
+  DokployApplication.getApplication({ applicationId }).pipe(
+    query("application.one", ApplicationMiddlewares, missingApplication(applicationId)),
+  );
 
 // A Traefik file read below is the text of a YAML file, or what Dokploy
-// answers for none: `null`, which the SDK reads as `{}`. On Dokploy Cloud
+// answers for none: `null`. On Dokploy Cloud
 // the middlewares read answers `true` (`R/settings.ts:599-605`). Each read
 // is narrowed inside its span, so no span ends with the file: the
 // middlewares file holds a bcrypt hash of every BasicAuth user.
@@ -41,10 +42,8 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 
 /** The `http` section of a Traefik file, `{}` for no file, or `undefined` for an answer that is not one. */
 const httpSection = (answer: unknown): Record<string, unknown> | undefined => {
-  if (typeof answer !== "string") {
-    const empty = record(answer);
-    return empty !== undefined && Object.keys(empty).length === 0 ? {} : undefined;
-  }
+  if (answer === null) return {};
+  if (typeof answer !== "string") return undefined;
   let file: unknown;
   try {
     file = parse(answer);
@@ -117,13 +116,11 @@ export const routerMiddlewaresIn = (
  * (`readConfig("middlewares")`), never a remote server's.
  */
 export const authUsersOf = (appName: string) =>
-  Dokploy.settings
-    .readSettingsMiddlewareTraefikConfig({})
-    .pipe(
-      queryNarrowed("settings.readMiddlewareTraefikConfig", Schema.Unknown, (answer) =>
-        Effect.succeed(authUsersIn(answer, `auth-${appName}`)),
-      ),
-    );
+  DokploySettings.readSettingsMiddlewareTraefikConfig({}).pipe(
+    queryNarrowed("settings.readMiddlewareTraefikConfig", Schema.Unknown, (answer) =>
+      Effect.succeed(authUsersIn(answer, `auth-${appName}`)),
+    ),
+  );
 
 /**
  * The middlewares of each router in the application's route file, `[]`
@@ -131,13 +128,11 @@ export const authUsersOf = (appName: string) =>
  * read too, so only the Dokploy host's file is read through this.
  */
 export const routerMiddlewaresOf = (applicationId: string) =>
-  Dokploy.application
-    .readApplicationTraefikConfig({ applicationId })
-    .pipe(
-      queryNarrowed(
-        "application.readTraefikConfig",
-        Schema.Unknown,
-        (answer) => Effect.succeed(routerMiddlewaresIn(answer)),
-        missingApplication(applicationId),
-      ),
-    );
+  DokployApplication.readApplicationTraefikConfig({ applicationId }).pipe(
+    queryNarrowed(
+      "application.readTraefikConfig",
+      Schema.Unknown,
+      (answer) => Effect.succeed(routerMiddlewaresIn(answer)),
+      missingApplication(applicationId),
+    ),
+  );

@@ -1,6 +1,6 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { describe, expect, it } from "@effect/vitest";
 import * as Provider from "alchemy/Provider";
 import type { ProviderService } from "alchemy/Provider";
@@ -318,11 +318,7 @@ const trail = (kind: Kind) =>
     // The SDK retries a failed connection after a delay, which the test
     // clock never reaches, so every call gets one attempt.
     const exit = yield* Effect.exit(
-      lookup(kind).pipe(
-        Dokploy.Retry.none,
-        Effect.withTracer(traced.tracer),
-        Effect.provide(debug),
-      ),
+      lookup(kind).pipe(Retry.none, Effect.withTracer(traced.tracer), Effect.provide(debug)),
     );
     const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
     const text = [

@@ -21,7 +21,11 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployBitbucket from "@distilled.cloud/dokploy/bitbucket";
+import { CredentialsFromEnv } from "@distilled.cloud/dokploy/Credentials";
+import * as DokployGitProvider from "@distilled.cloud/dokploy/git_provider";
+import * as DokployNotification from "@distilled.cloud/dokploy/notification";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -2658,8 +2662,7 @@ const readSent = (): { sent: ReadonlyArray<Sent>; parts: ReadonlyArray<string> }
 const sdkLayer = Layer.mergeAll(
   FetchHttpClient.layer,
   Layer.succeed(FetchHttpClient.RequestInit, { redirect: "error" }),
-  Dokploy.CredentialsFromEnv,
-  Dokploy.DokployProtocol,
+  CredentialsFromEnv,
 );
 
 interface SdkOutcome {
@@ -2791,14 +2794,12 @@ const sdkPart = async (): Promise<void> => {
   const name = `${PREFIX}sdk-slack-${suffix()}`;
   const webhookUrl = nowhere(`slack/${canary("sdk-slack-webhook")}`);
   const created = await sdkRun(
-    Dokploy.notification
-      .createNotificationSlack({
-        name,
-        webhookUrl,
-        channel: "#alchemy-test",
-        ...events([]),
-      })
-      .pipe(Dokploy.Retry.none, Effect.provide(sdkLayer)),
+    DokployNotification.createNotificationSlack({
+      name,
+      webhookUrl,
+      channel: "#alchemy-test",
+      ...events([]),
+    }).pipe(Retry.none, Effect.provide(sdkLayer)),
   );
   const listed = asArray(ok(await call("GET", "notification.all")).body).find(
     (item) => field(item, "name") === name,
@@ -2806,43 +2807,39 @@ const sdkPart = async (): Promise<void> => {
   const notificationId = textOf(field(listed, "notificationId"));
   if (notificationId !== "") trackedNotifications.add(notificationId);
   const read = await sdkRun(
-    Dokploy.notification.getNotification({ notificationId }).pipe(Effect.provide(sdkLayer)),
+    DokployNotification.getNotification({ notificationId }).pipe(Effect.provide(sdkLayer)),
   );
   const readHoldsSecret = holds(read.value, webhookUrl);
   const missingRead = await sdkRun(
-    Dokploy.notification
-      .getNotification({ notificationId: MISSING_ID })
-      .pipe(Effect.provide(sdkLayer)),
+    DokployNotification.getNotification({ notificationId: MISSING_ID }).pipe(
+      Effect.provide(sdkLayer),
+    ),
   );
   const removed = await sdkRun(
-    Dokploy.notification.deleteNotification({ notificationId }).pipe(Effect.provide(sdkLayer)),
+    DokployNotification.deleteNotification({ notificationId }).pipe(Effect.provide(sdkLayer)),
   );
   if (removed.succeeded) trackedNotifications.delete(notificationId);
   const missingRemove = await sdkRun(
-    Dokploy.gitProvider
-      .deleteGitProvider({ gitProviderId: MISSING_ID })
-      .pipe(Effect.provide(sdkLayer)),
+    DokployGitProvider.deleteGitProvider({ gitProviderId: MISSING_ID }).pipe(
+      Effect.provide(sdkLayer),
+    ),
   );
   const bitbucket = (
     await createProvider("bitbucket", bitbucketInput(`${PREFIX}sdk-bitbucket-${suffix()}`))
   ).provider;
   const nameOnly = await sdkRun(
-    Dokploy.bitbucket
-      .updateBitbucket({
-        bitbucketId: bitbucket.id,
-        gitProviderId: bitbucket.gitProviderId,
-        name: `${bitbucket.name}-renamed`,
-      })
-      .pipe(Effect.provide(sdkLayer)),
+    DokployBitbucket.updateBitbucket({
+      bitbucketId: bitbucket.id,
+      gitProviderId: bitbucket.gitProviderId,
+      name: `${bitbucket.name}-renamed`,
+    }).pipe(Effect.provide(sdkLayer)),
   );
   const nameOnlyNoRetry = await sdkRun(
-    Dokploy.bitbucket
-      .updateBitbucket({
-        bitbucketId: bitbucket.id,
-        gitProviderId: bitbucket.gitProviderId,
-        name: `${bitbucket.name}-renamed`,
-      })
-      .pipe(Dokploy.Retry.none, Effect.provide(sdkLayer)),
+    DokployBitbucket.updateBitbucket({
+      bitbucketId: bitbucket.id,
+      gitProviderId: bitbucket.gitProviderId,
+      name: `${bitbucket.name}-renamed`,
+    }).pipe(Retry.none, Effect.provide(sdkLayer)),
   );
   const sdkLive = plainFixture("sdk-calls", {
     createNotificationSlack: {

@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployTelemetryProvider from "@distilled.cloud/dokploy/telemetry_provider";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { RequestFailed } from "./errors.ts";
 import { mutation, query, whenNotFound, type ErrorRule } from "./operation.ts";
@@ -122,7 +122,7 @@ const withinAgentRewrite =
       }),
     );
 
-/** The fields of a telemetry write; credentials are unwrapped only into the request. */
+/** The fields of a telemetry write; the SDK unwraps credentials only into the request. */
 export interface TelemetryFields {
   readonly name: string;
   readonly providerType: TelemetryType;
@@ -139,41 +139,37 @@ const body = (fields: Partial<TelemetryFields>) => ({
   ...(fields.providerType === undefined ? {} : { providerType: fields.providerType }),
   ...(fields.signals === undefined ? {} : { signals: [...fields.signals] }),
   ...(fields.endpoint === undefined ? {} : { endpoint: fields.endpoint }),
-  ...(fields.apiKey === undefined ? {} : { apiKey: Redacted.value(fields.apiKey) }),
-  ...(fields.apiSecret === undefined ? {} : { apiSecret: Redacted.value(fields.apiSecret) }),
+  ...(fields.apiKey === undefined ? {} : { apiKey: fields.apiKey }),
+  ...(fields.apiSecret === undefined ? {} : { apiSecret: fields.apiSecret }),
   ...(fields.extraConfig === undefined ? {} : { extraConfig: { ...fields.extraConfig } }),
   ...(fields.enabled === undefined ? {} : { enabled: fields.enabled }),
 });
 
 /** Create a telemetry provider in the caller's organization. Answers the row. Sent once. */
 export const create = (fields: TelemetryFields) =>
-  Dokploy.telemetryProvider
-    .createTelemetryProvider({
-      ...body(fields),
-      name: fields.name,
-      providerType: fields.providerType,
-      signals: [...fields.signals],
-    })
-    .pipe(mutation("telemetryProvider.create", TelemetryRow));
+  DokployTelemetryProvider.createTelemetryProvider({
+    ...body(fields),
+    name: fields.name,
+    providerType: fields.providerType,
+    signals: [...fields.signals],
+  }).pipe(mutation("telemetryProvider.create", TelemetryRow));
 
 /** Every telemetry provider of the caller's organization. */
 export const all = () =>
-  Dokploy.telemetryProvider
-    .listTelemetryProviders({})
-    .pipe(query("telemetryProvider.all", Schema.Array(TelemetryRow)));
+  DokployTelemetryProvider.listTelemetryProviders({}).pipe(
+    query("telemetryProvider.all", Schema.Array(TelemetryRow)),
+  );
 
 /** Read one telemetry provider. */
 export const one = (telemetryProviderId: string) =>
-  Dokploy.telemetryProvider
-    .getTelemetryProvider({ telemetryProviderId })
-    .pipe(
-      query(
-        "telemetryProvider.one",
-        TelemetryRow,
-        missing(telemetryProviderId),
-        foreign(telemetryProviderId),
-      ),
-    );
+  DokployTelemetryProvider.getTelemetryProvider({ telemetryProviderId }).pipe(
+    query(
+      "telemetryProvider.one",
+      TelemetryRow,
+      missing(telemetryProviderId),
+      foreign(telemetryProviderId),
+    ),
+  );
 
 /**
  * Write the given fields; others are left alone. `extraConfig` is merged
@@ -186,22 +182,20 @@ export const update = (
     readonly extraConfig?: Readonly<Record<string, string>> | null;
   },
 ) =>
-  Dokploy.telemetryProvider
-    .updateTelemetryProvider({
-      telemetryProviderId,
-      ...body({ ...fields, extraConfig: fields.extraConfig ?? undefined }),
-      ...(fields.extraConfig === null ? { extraConfig: null } : {}),
-    })
-    .pipe(
-      mutation(
-        "telemetryProvider.update",
-        WrittenWire,
-        missing(telemetryProviderId),
-        foreign(telemetryProviderId),
-      ),
-      Effect.map(toWritten),
-      withinAgentRewrite("telemetryProvider.update"),
-    );
+  DokployTelemetryProvider.updateTelemetryProvider({
+    telemetryProviderId,
+    ...body({ ...fields, extraConfig: fields.extraConfig ?? undefined }),
+    ...(fields.extraConfig === null ? { extraConfig: null } : {}),
+  }).pipe(
+    mutation(
+      "telemetryProvider.update",
+      WrittenWire,
+      missing(telemetryProviderId),
+      foreign(telemetryProviderId),
+    ),
+    Effect.map(toWritten),
+    withinAgentRewrite("telemetryProvider.update"),
+  );
 
 /**
  * Delete a telemetry provider. Dokploy does not refuse a bound one: it
@@ -209,21 +203,19 @@ export const update = (
  * given up after 120 seconds.
  */
 export const remove = (telemetryProviderId: string) =>
-  Dokploy.telemetryProvider
-    .deleteTelemetryProvider({ telemetryProviderId })
-    .pipe(
-      mutation(
-        "telemetryProvider.remove",
-        WrittenWire,
-        missing(telemetryProviderId),
-        foreign(telemetryProviderId),
-      ),
-      Effect.map(toWritten),
-      withinAgentRewrite("telemetryProvider.remove"),
-    );
+  DokployTelemetryProvider.deleteTelemetryProvider({ telemetryProviderId }).pipe(
+    mutation(
+      "telemetryProvider.remove",
+      WrittenWire,
+      missing(telemetryProviderId),
+      foreign(telemetryProviderId),
+    ),
+    Effect.map(toWritten),
+    withinAgentRewrite("telemetryProvider.remove"),
+  );
 
 /** Every target of the organization that can run an agent, with the providers bound to it. */
 export const serverStatus = () =>
-  Dokploy.telemetryProvider
-    .getTelemetryProviderServerStatus({})
-    .pipe(query("telemetryProvider.serverStatus", Schema.Array(AgentTarget)));
+  DokployTelemetryProvider.getTelemetryProviderServerStatus({}).pipe(
+    query("telemetryProvider.serverStatus", Schema.Array(AgentTarget)),
+  );

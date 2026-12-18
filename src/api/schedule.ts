@@ -1,4 +1,6 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
+import * as DokployCompose from "@distilled.cloud/dokploy/compose";
+import * as DokploySchedule from "@distilled.cloud/dokploy/schedule";
 import { Data, Effect, Schema } from "effect";
 import { missingApplication } from "./application.ts";
 import { missingCompose } from "./compose.ts";
@@ -98,15 +100,13 @@ const workloadId = (input: ScheduleWrite) => input.applicationId ?? input.compos
  * for an enabled row. Sent once, never retried.
  */
 export const create = (input: ScheduleWrite) =>
-  Dokploy.schedule
-    .createSchedule(input)
-    .pipe(
-      mutation(
-        "schedule.create",
-        ScheduleRow,
-        missingWorkload(input.scheduleType, workloadId(input)),
-      ),
-    );
+  DokploySchedule.createSchedule(input).pipe(
+    mutation(
+      "schedule.create",
+      ScheduleRow,
+      missingWorkload(input.scheduleType, workloadId(input)),
+    ),
+  );
 
 /**
  * Read a schedule. Dokploy nests the whole Compose row, env and file
@@ -115,9 +115,9 @@ export const create = (input: ScheduleWrite) =>
  * fields and its workload's server are decoded.
  */
 export const one = (scheduleId: string) =>
-  Dokploy.schedule
-    .getSchedule({ scheduleId })
-    .pipe(query("schedule.one", ScheduleDetail, missingSchedule(scheduleId)));
+  DokploySchedule.getSchedule({ scheduleId }).pipe(
+    query("schedule.one", ScheduleDetail, missingSchedule(scheduleId)),
+  );
 
 /**
  * Write the whole schedule: Dokploy validates an update as a create, so
@@ -127,12 +127,10 @@ export const one = (scheduleId: string) =>
  * registers a new one when the row is enabled. The answer is not kept.
  */
 export const update = (input: ScheduleWrite & { readonly scheduleId: string }) =>
-  Dokploy.schedule
-    .updateSchedule(input)
-    .pipe(
-      mutation("schedule.update", Schema.Unknown, missingSchedule(input.scheduleId)),
-      Effect.asVoid,
-    );
+  DokploySchedule.updateSchedule(input).pipe(
+    mutation("schedule.update", Schema.Unknown, missingSchedule(input.scheduleId)),
+    Effect.asVoid,
+  );
 
 /**
  * Delete the row and cancel its job. Dokploy answers `true` without
@@ -141,12 +139,10 @@ export const update = (input: ScheduleWrite & { readonly scheduleId: string }) =
  * finds none shows the delete.
  */
 export const remove = (scheduleId: string) =>
-  Dokploy.schedule
-    .deleteSchedule({ scheduleId })
-    .pipe(
-      mutation("schedule.delete", Schema.Literal(true), missingSchedule(scheduleId)),
-      Effect.asVoid,
-    );
+  DokploySchedule.deleteSchedule({ scheduleId }).pipe(
+    mutation("schedule.delete", Schema.Literal(true), missingSchedule(scheduleId)),
+    Effect.asVoid,
+  );
 
 const ApplicationTarget = Schema.Struct({
   serverId: Schema.NullOr(Schema.String),
@@ -166,15 +162,15 @@ const ComposeTarget = Schema.Struct({
  */
 export const workload = (kind: ScheduleKind, id: string) =>
   kind === "application"
-    ? Dokploy.application
-        .getApplication({ applicationId: id })
-        .pipe(query("application.one", ApplicationTarget, missingApplication(id)))
-    : Dokploy.compose
-        .getCompose({ composeId: id })
-        .pipe(query("compose.one", ComposeTarget, missingCompose(id)));
+    ? DokployApplication.getApplication({ applicationId: id }).pipe(
+        query("application.one", ApplicationTarget, missingApplication(id)),
+      )
+    : DokployCompose.getCompose({ composeId: id }).pipe(
+        query("compose.one", ComposeTarget, missingCompose(id)),
+      );
 
 /** The schedules that run in an application's or a Compose's containers. */
 export const list = (kind: ScheduleKind, id: string) =>
-  Dokploy.schedule
-    .listSchedules({ id, scheduleType: kind })
-    .pipe(query("schedule.list", Schema.Array(ScheduleRow), missingWorkload(kind, id)));
+  DokploySchedule.listSchedules({ id, scheduleType: kind }).pipe(
+    query("schedule.list", Schema.Array(ScheduleRow), missingWorkload(kind, id)),
+  );

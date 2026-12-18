@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -152,7 +152,7 @@ export const withLedger = <A, E, R, E2, R2>(
     const nodes = new Map([[remote.serverId, remote.nodeId]]);
     const backupTokens = new Set<string>();
     // Reads made before a remove use the fetch outside `recording`.
-    const context = yield* Effect.context<Dokploy.DokployOpContext>();
+    const context = yield* Effect.context<DokployOpContext>();
     const recording = <X, Y, Z>(effect: Effect.Effect<X, Y, Z>) =>
       effect.pipe(
         Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {

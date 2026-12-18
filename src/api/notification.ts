@@ -1,4 +1,5 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployNotification from "@distilled.cloud/dokploy/notification";
+import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Data, Effect, Redacted, Schema } from "effect";
 import {
   mutation,
@@ -15,8 +16,9 @@ import {
 // (`deps-b/channels/notification.one.slack.json`, `notification.all.json`).
 // `one` decodes the event switches, the channel ids and each channel's
 // fields that are not secrets; `all` and `remove` decode ids, names and
-// types. Secrets arrive as `Redacted` and are unwrapped only into the
-// request, where the SDK does not mark most of them sensitive.
+// types. Secrets arrive as `Redacted`. Those the SDK marks sensitive are
+// passed on as they are, and it unwraps them only into the request; the
+// others, which it does not mark, are unwrapped here.
 
 /** The channel types, each with its own create and update procedure. */
 export const CHANNEL_TYPES = [
@@ -149,12 +151,13 @@ export type Channel = { [T in ChannelType]: ChannelOf<T> }[ChannelType];
 
 const secret = Redacted.value;
 
-// Each type's channel fields as the request carries them, secrets
-// unwrapped. Every field is named, so nothing else reaches the request.
+// Each type's channel fields as the request carries them, with the secrets
+// the SDK does not mark sensitive unwrapped. Every field is named, so
+// nothing else reaches the request.
 const FIELDS = {
   slack: (c: ChannelFields["slack"]) => ({ webhookUrl: secret(c.webhookUrl), channel: c.channel }),
   telegram: (c: ChannelFields["telegram"]) => ({
-    botToken: secret(c.botToken),
+    botToken: c.botToken,
     chatId: c.chatId,
     messageThreadId: c.messageThreadId,
   }),
@@ -166,18 +169,18 @@ const FIELDS = {
     smtpServer: c.smtpServer,
     smtpPort: c.smtpPort,
     username: c.username,
-    password: secret(c.password),
+    password: c.password,
     fromAddress: c.fromAddress,
     toAddresses: [...c.toAddresses],
   }),
   resend: (c: ChannelFields["resend"]) => ({
-    apiKey: secret(c.apiKey),
+    apiKey: c.apiKey,
     fromAddress: c.fromAddress,
     toAddresses: [...c.toAddresses],
   }),
   gotify: (c: ChannelFields["gotify"]) => ({
     serverUrl: c.serverUrl,
-    appToken: secret(c.appToken),
+    appToken: c.appToken,
     priority: c.priority,
     decoration: c.decoration,
   }),
@@ -185,7 +188,7 @@ const FIELDS = {
     serverUrl: c.serverUrl,
     topic: c.topic,
     priority: c.priority,
-    ...(c.accessToken === undefined ? {} : { accessToken: secret(c.accessToken) }),
+    ...(c.accessToken === undefined ? {} : { accessToken: c.accessToken }),
   }),
   mattermost: (c: ChannelFields["mattermost"]) => ({
     webhookUrl: secret(c.webhookUrl),
@@ -194,7 +197,7 @@ const FIELDS = {
   }),
   pushover: (c: ChannelFields["pushover"]) => ({
     userKey: secret(c.userKey),
-    apiToken: secret(c.apiToken),
+    apiToken: c.apiToken,
     priority: c.priority,
     retry: c.retry,
     expire: c.expire,
@@ -214,15 +217,15 @@ type Write<T extends ChannelType> = {
   readonly create: (
     head: Head,
     channel: ChannelFields[T],
-  ) => Effect.Effect<unknown, SdkFailure, Dokploy.DokployOpContext>;
+  ) => Effect.Effect<unknown, SdkFailure, DokployOpContext>;
   readonly update: (
     head: Head & { readonly notificationId: string },
     channelId: string,
     channel: ChannelFields[T],
-  ) => Effect.Effect<unknown, SdkFailure, Dokploy.DokployOpContext>;
+  ) => Effect.Effect<unknown, SdkFailure, DokployOpContext>;
 };
 
-const N = Dokploy.notification;
+const N = DokployNotification;
 
 const WRITES: { readonly [T in ChannelType]: Write<T> } = {
   slack: {
@@ -257,7 +260,8 @@ const WRITES: { readonly [T in ChannelType]: Write<T> } = {
   },
   ntfy: {
     // The SDK requires a token on create; Dokploy sends none when it is empty.
-    create: (head, c) => N.createNotificationNtfy({ accessToken: "", ...head, ...FIELDS.ntfy(c) }),
+    create: (head, c) =>
+      N.createNotificationNtfy({ accessToken: Redacted.make(""), ...head, ...FIELDS.ntfy(c) }),
     update: (head, ntfyId, c) => N.updateNotificationNtfy({ ...head, ntfyId, ...FIELDS.ntfy(c) }),
   },
   mattermost: {

@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import { Credentials, type Config } from "@distilled.cloud/dokploy/Credentials";
-import { ConfigError } from "@distilled.cloud/dokploy/Errors";
 import { expect } from "@effect/vitest";
 import * as Provider from "alchemy/Provider";
 import { Effect, Layer, Redacted } from "effect";
@@ -25,7 +24,7 @@ const actingCredentials = Layer.succeed(
   Credentials,
   Effect.suspend(() =>
     acting.config === undefined
-      ? Effect.fail(new ConfigError({ message: "The second organization is not made yet." }))
+      ? Effect.die(new Error("The second organization is not made yet."))
       : Effect.succeed(acting.config),
   ),
 );

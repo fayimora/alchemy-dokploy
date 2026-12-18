@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployAi from "@distilled.cloud/dokploy/ai";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { mutation, query, whenNotFound, type ErrorRule } from "./operation.ts";
 
@@ -52,7 +52,7 @@ const notAllowed =
       ? new AiProviderUrlNotAllowed({ apiUrl })
       : undefined;
 
-/** The fields every AI write sends; the key is unwrapped only into the request. */
+/** The fields every AI write sends; the SDK unwraps the key only into the request. */
 export interface AiFields {
   readonly name: string;
   readonly apiUrl: string;
@@ -65,23 +65,24 @@ export interface AiFields {
 const body = (fields: AiFields) => ({
   name: fields.name,
   apiUrl: fields.apiUrl,
-  apiKey: Redacted.value(fields.apiKey),
+  apiKey: fields.apiKey,
   model: fields.model,
   isEnabled: fields.isEnabled,
 });
 
 /** Create an AI provider. Dokploy answers no id; names repeat. Sent once. */
 export const create = (fields: AiFields) =>
-  Dokploy.ai
-    .createAi(body(fields))
-    .pipe(mutation("ai.create", Schema.Unknown, notAllowed(fields.apiUrl)), Effect.asVoid);
+  DokployAi.createAi(body(fields)).pipe(
+    mutation("ai.create", Schema.Unknown, notAllowed(fields.apiUrl)),
+    Effect.asVoid,
+  );
 
 /** Every AI provider of the caller's organization. */
-export const getAll = () => Dokploy.ai.listAis({}).pipe(query("ai.getAll", Schema.Array(AiRow)));
+export const getAll = () => DokployAi.listAis({}).pipe(query("ai.getAll", Schema.Array(AiRow)));
 
 /** Read one AI provider, without its key. */
 export const one = (aiId: string) =>
-  Dokploy.ai.getAi({ aiId }).pipe(query("ai.one", AiRow, missing(aiId)));
+  DokployAi.getAi({ aiId }).pipe(query("ai.one", AiRow, missing(aiId)));
 
 /**
  * Write every field of an AI provider. Dokploy runs the update as an insert
@@ -89,32 +90,29 @@ export const one = (aiId: string) =>
  * quotes the row; the key is always sent, never the mask. Sent once.
  */
 export const update = (aiId: string, fields: AiFields) =>
-  Dokploy.ai
-    .updateAi({ aiId, ...body(fields) })
-    .pipe(
-      mutation("ai.update", Schema.Unknown, missing(aiId), notAllowed(fields.apiUrl)),
-      Effect.asVoid,
-    );
+  DokployAi.updateAi({ aiId, ...body(fields) }).pipe(
+    mutation("ai.update", Schema.Unknown, missing(aiId), notAllowed(fields.apiUrl)),
+    Effect.asVoid,
+  );
 
 /** Delete an AI provider; nothing references one. Sent once. */
 export const remove = (aiId: string) =>
-  Dokploy.ai
-    .deleteAi({ aiId })
-    .pipe(mutation("ai.delete", Schema.Boolean, missing(aiId)), Effect.asVoid);
+  DokployAi.deleteAi({ aiId }).pipe(
+    mutation("ai.delete", Schema.Boolean, missing(aiId)),
+    Effect.asVoid,
+  );
 
 /** The organization's allowlist of AI provider URLs; empty allows every URL. */
 export const getCustomProviders = () =>
-  Dokploy.ai
-    .getAiCustomProviders({})
-    .pipe(query("ai.getCustomProviders", Schema.Array(AllowedProvider)));
+  DokployAi.getAiCustomProviders({}).pipe(
+    query("ai.getCustomProviders", Schema.Array(AllowedProvider)),
+  );
 
 /**
  * Replace the organization's allowlist whole; owner or admin only. `[]`
  * allows every URL. Answers the list as stored. Sent once.
  */
 export const saveCustomProviders = (providers: ReadonlyArray<AllowedProvider>) =>
-  Dokploy.ai
-    .saveAiCustomProviders({
-      providers: providers.map((entry) => ({ name: entry.name, apiUrl: entry.apiUrl })),
-    })
-    .pipe(mutation("ai.saveCustomProviders", Schema.Array(AllowedProvider)));
+  DokployAi.saveAiCustomProviders({
+    providers: providers.map((entry) => ({ name: entry.name, apiUrl: entry.apiUrl })),
+  }).pipe(mutation("ai.saveCustomProviders", Schema.Array(AllowedProvider)));

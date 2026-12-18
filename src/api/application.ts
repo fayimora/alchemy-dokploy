@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { EnvironmentNotFound } from "./environment.ts";
 import { RequestFailed } from "./errors.ts";
@@ -482,26 +482,24 @@ export const create = ({
   readonly description?: string | null;
   readonly serverId?: string;
 }) =>
-  Dokploy.application
-    .createApplication(serverId === undefined ? input : { ...input, serverId })
-    .pipe(
-      mutation(
-        "application.create",
-        ApplicationRow,
-        whenNotFound(
-          /^Environment not found$/,
-          () => new EnvironmentNotFound({ environmentId: input.environmentId }),
-        ),
-        ...CREATE_REFUSALS.map(([tag, message, description]) =>
-          whenKnown(tag, message, description),
-        ),
+  DokployApplication.createApplication(
+    serverId === undefined ? input : { ...input, serverId },
+  ).pipe(
+    mutation(
+      "application.create",
+      ApplicationRow,
+      whenNotFound(
+        /^Environment not found$/,
+        () => new EnvironmentNotFound({ environmentId: input.environmentId }),
       ),
-    );
+      ...CREATE_REFUSALS.map(([tag, message, description]) => whenKnown(tag, message, description)),
+    ),
+  );
 
 export const one = (applicationId: string) =>
-  Dokploy.application
-    .getApplication({ applicationId })
-    .pipe(query("application.one", ApplicationDetail, missingApplication(applicationId)));
+  DokployApplication.getApplication({ applicationId }).pipe(
+    query("application.one", ApplicationDetail, missingApplication(applicationId)),
+  );
 
 /** Where an application runs: `serverId` is `null` on the Dokploy host. */
 export const ApplicationServer = Schema.Struct({
@@ -513,20 +511,12 @@ export type ApplicationServer = typeof ApplicationServer.Type;
 
 /** An application narrowed to its app name and server. */
 export const serverOf = (applicationId: string) =>
-  Dokploy.application
-    .getApplication({ applicationId })
-    .pipe(query("application.one", ApplicationServer, missingApplication(applicationId)));
+  DokployApplication.getApplication({ applicationId }).pipe(
+    query("application.one", ApplicationServer, missingApplication(applicationId)),
+  );
 
-// Dokploy answers `null` for no route file, which the SDK reads as `{}`.
-const NoFile = Schema.Record(Schema.String, Schema.Never).pipe(
-  Schema.decodeTo(Schema.Null, {
-    decode: SchemaGetter.transform(() => null),
-    encode: SchemaGetter.transform(() => ({})),
-  }),
-);
-
-/** The text of a Traefik file, or `null` for none. */
-export const TraefikText = Schema.Union([Schema.String, NoFile]);
+/** The text of a Traefik file, or `null`, which Dokploy answers for none. */
+export const TraefikText = Schema.NullOr(Schema.String);
 
 /**
  * The text of the application's route file in Traefik's dynamic
@@ -537,29 +527,29 @@ export const TraefikText = Schema.Union([Schema.String, NoFile]);
  * `remote/main/application.readTraefikConfig.cut-one.json`).
  */
 export const readTraefikConfig = (applicationId: string) =>
-  Dokploy.application
-    .readApplicationTraefikConfig({ applicationId })
-    .pipe(query("application.readTraefikConfig", TraefikText, missingApplication(applicationId)));
+  DokployApplication.readApplicationTraefikConfig({ applicationId }).pipe(
+    query("application.readTraefikConfig", TraefikText, missingApplication(applicationId)),
+  );
 
 /** An application narrowed to what a generated Service checks; see {@link ServiceDetail}. */
 export const serviceDetail = (applicationId: string) =>
-  Dokploy.application
-    .getApplication({ applicationId })
-    .pipe(query("application.one", ServiceDetail, missingApplication(applicationId)));
+  DokployApplication.getApplication({ applicationId }).pipe(
+    query("application.one", ServiceDetail, missingApplication(applicationId)),
+  );
 
 /** An application narrowed to what the delete of a generated Service reads last; see {@link ServiceDeleteDetail}. */
 export const serviceDeleteDetail = (applicationId: string) =>
-  Dokploy.application
-    .getApplication({ applicationId })
-    .pipe(query("application.one", ServiceDeleteDetail, missingApplication(applicationId)));
+  DokployApplication.getApplication({ applicationId }).pipe(
+    query("application.one", ServiceDeleteDetail, missingApplication(applicationId)),
+  );
 
 /** What an application uses: keys, registries, Git connections, servers, and its domains. */
 export const referencesOf = (applicationId: string) =>
-  Dokploy.application
-    .getApplication({ applicationId })
-    .pipe(query("application.one", ApplicationReferences, missingApplication(applicationId)));
+  DokployApplication.getApplication({ applicationId }).pipe(
+    query("application.one", ApplicationReferences, missingApplication(applicationId)),
+  );
 
-type UpdateRequest = Dokploy.application.UpdateApplicationRequest;
+type UpdateRequest = DokployApplication.UpdateApplicationRequest;
 
 /**
  * The source, build and Swarm columns `application.update` also takes.
@@ -638,19 +628,17 @@ export const update = ({
   readonly cpuReservation?: string | null;
   readonly labelsSwarm?: Readonly<Record<string, string>> | null;
 } & UpdateBuild) =>
-  Dokploy.application
-    .updateApplication({
-      ...input,
-      args: input.args === undefined || input.args === null ? input.args : [...input.args],
-      labelsSwarm:
-        input.labelsSwarm === undefined || input.labelsSwarm === null
-          ? input.labelsSwarm
-          : { ...input.labelsSwarm },
-      ...(env === undefined ? {} : { env: env === null ? null : Redacted.value(env) }),
-    })
-    .pipe(
-      mutation("application.update", Schema.Literal(true), missingApplication(input.applicationId)),
-    );
+  DokployApplication.updateApplication({
+    ...input,
+    args: input.args === undefined || input.args === null ? input.args : [...input.args],
+    labelsSwarm:
+      input.labelsSwarm === undefined || input.labelsSwarm === null
+        ? input.labelsSwarm
+        : { ...input.labelsSwarm },
+    ...(env === undefined ? {} : { env: env === null ? null : Redacted.value(env) }),
+  }).pipe(
+    mutation("application.update", Schema.Literal(true), missingApplication(input.applicationId)),
+  );
 
 /**
  * Point an application at a public Docker image, with no registry
@@ -660,15 +648,18 @@ export const saveDockerProvider = (input: {
   readonly applicationId: string;
   readonly dockerImage: string;
 }) =>
-  Dokploy.application
-    .saveApplicationDockerProvider({ ...input, username: null, password: null, registryUrl: null })
-    .pipe(
-      mutation(
-        "application.saveDockerProvider",
-        Schema.Literal(true),
-        missingApplication(input.applicationId),
-      ),
-    );
+  DokployApplication.saveApplicationDockerProvider({
+    ...input,
+    username: null,
+    password: null,
+    registryUrl: null,
+  }).pipe(
+    mutation(
+      "application.saveDockerProvider",
+      Schema.Literal(true),
+      missingApplication(input.applicationId),
+    ),
+  );
 
 /**
  * Queue a deploy. Dokploy answers 200 with an empty body before the job
@@ -681,12 +672,10 @@ export const deploy = (input: {
   readonly title: string;
   readonly description: string;
 }) =>
-  Dokploy.application
-    .deployApplication(input)
-    .pipe(
-      mutation("application.deploy", Schema.Unknown, missingApplication(input.applicationId)),
-      Effect.asVoid,
-    );
+  DokployApplication.deployApplication(input).pipe(
+    mutation("application.deploy", Schema.Unknown, missingApplication(input.applicationId)),
+    Effect.asVoid,
+  );
 
 /**
  * Upload a ZIP archive as the application's code and queue its build.
@@ -703,21 +692,22 @@ export const dropDeployment = (input: {
   readonly applicationId: string;
   readonly zip: Uint8Array;
 }) =>
-  Dokploy.application
-    .dropApplicationDeployment({ applicationId: input.applicationId, zip: input.zip })
-    .pipe(
-      mutation(
-        "application.dropDeployment",
-        Schema.Literal(true),
-        missingApplication(input.applicationId),
-      ),
-    );
+  DokployApplication.dropApplicationDeployment({
+    applicationId: input.applicationId,
+    zip: input.zip,
+  }).pipe(
+    mutation(
+      "application.dropDeployment",
+      Schema.Literal(true),
+      missingApplication(input.applicationId),
+    ),
+  );
 
 /**
  * Delete an application with its ports, domains, deployment rows, queued
  * jobs and Swarm service. Dokploy swallows every cleanup error.
  */
 export const remove = (applicationId: string) =>
-  Dokploy.application
-    .deleteApplication({ applicationId })
-    .pipe(mutation("application.delete", DeletedApplication, missingApplication(applicationId)));
+  DokployApplication.deleteApplication({ applicationId }).pipe(
+    mutation("application.delete", DeletedApplication, missingApplication(applicationId)),
+  );

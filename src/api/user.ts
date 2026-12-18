@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployUser from "@distilled.cloud/dokploy/user";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { Endpoint } from "./destination.ts";
 import { mutation, query, whenKnown, whenNotFound } from "./operation.ts";
@@ -20,7 +20,7 @@ export const Membership = Schema.Struct({
 export type Membership = typeof Membership.Type;
 
 /** The membership the API key belongs to. Wire procedure `user.get`. */
-export const get = () => Dokploy.user.getCurrentUser({}).pipe(query("user.get", Membership));
+export const get = () => DokployUser.getCurrentUser({}).pipe(query("user.get", Membership));
 
 /**
  * The member row the API key acts as: the member id, the organization the
@@ -38,7 +38,7 @@ export const Scope = Schema.Struct({
 export type Scope = typeof Scope.Type;
 
 /** The member row the API key acts as. Wire procedure `user.get`. */
-export const scope = () => Dokploy.user.getCurrentUser({}).pipe(query("user.get", Scope));
+export const scope = () => DokployUser.getCurrentUser({}).pipe(query("user.get", Scope));
 
 /**
  * An API key of the caller's user, as `user.get` lists it: never its
@@ -56,7 +56,7 @@ export type ApiKeyRow = typeof ApiKeyRow.Type;
 
 /** Every API key of the caller's user, in every organization. */
 export const apiKeys = () =>
-  Dokploy.user.getCurrentUser({}).pipe(
+  DokployUser.getCurrentUser({}).pipe(
     query("user.get", Schema.Struct({ user: Schema.Struct({ apiKeys: Schema.Array(ApiKeyRow) }) })),
     Effect.map((row) => row.user.apiKeys),
   );
@@ -98,7 +98,7 @@ const sixteen = (value: Permissions) =>
       const field = value[key];
       return [key, Array.isArray(field) ? [...field] : field];
     }),
-  ) as Omit<Dokploy.user.AssignUserPermissionsRequest, "id">;
+  ) as Omit<DokployUser.AssignUserPermissionsRequest, "id">;
 
 const MemberWire = Schema.Struct({
   id: Schema.String,
@@ -120,7 +120,7 @@ export interface Member {
 
 /** Every member of the caller's organization. Wire procedure `user.all`. */
 export const all = () =>
-  Dokploy.user.listUsers({}).pipe(
+  DokployUser.listUsers({}).pipe(
     query("user.all", Schema.Array(MemberWire)),
     Effect.map((rows) =>
       rows.map((row): Member => ({
@@ -140,9 +140,10 @@ export const all = () =>
  * a read-back proves the write. Sent once.
  */
 export const assignPermissions = (userId: string, permissions: Permissions) =>
-  Dokploy.user
-    .assignUserPermissions({ id: userId, ...sixteen(permissions) })
-    .pipe(mutation("user.assignPermissions", Schema.Unknown), Effect.asVoid);
+  DokployUser.assignUserPermissions({ id: userId, ...sixteen(permissions) }).pipe(
+    mutation("user.assignPermissions", Schema.Unknown),
+    Effect.asVoid,
+  );
 
 /** The email already belongs to an account, which joins only through an invitation. */
 export class AccountExists extends Data.TaggedError("Dokploy.AccountExists")<{
@@ -165,24 +166,22 @@ export const createUserWithCredentials = (input: {
   readonly password: Redacted.Redacted<string>;
   readonly role: "member" | "admin";
 }) =>
-  Dokploy.user
-    .createUserWithCredentials({
-      email: input.email,
-      password: Redacted.value(input.password),
-      role: input.role,
-    })
-    .pipe(
-      mutation(
-        "user.createUserWithCredentials",
-        Schema.Struct({ userId: Schema.String }),
-        (failure) =>
-          failure._tag === "BadRequest" &&
-          /^This email already has an account\b/.test(failure.message)
-            ? new AccountExists({ email: input.email })
-            : undefined,
-      ),
-      Effect.map((created) => created.userId),
-    );
+  DokployUser.createUserWithCredentials({
+    email: input.email,
+    password: input.password,
+    role: input.role,
+  }).pipe(
+    mutation(
+      "user.createUserWithCredentials",
+      Schema.Struct({ userId: Schema.String }),
+      (failure) =>
+        failure._tag === "BadRequest" &&
+        /^This email already has an account\b/.test(failure.message)
+          ? new AccountExists({ email: input.email })
+          : undefined,
+    ),
+    Effect.map((created) => created.userId),
+  );
 
 /** The caller's user is not a member of the organization a key was to be bound to. */
 export class NotAMember extends Data.TaggedError("Dokploy.NotAMember")<{
@@ -222,36 +221,34 @@ export const createApiKey = (input: {
   readonly expiresInSeconds?: number;
   readonly rateLimit?: { readonly timeWindowMs: number; readonly max: number };
 }) =>
-  Dokploy.user
-    .createUserApiKey({
-      name: input.name,
-      metadata: { organizationId: input.boundTo },
-      ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
-      ...(input.expiresInSeconds === undefined ? {} : { expiresIn: input.expiresInSeconds }),
-      ...(input.rateLimit === undefined
-        ? { rateLimitEnabled: false }
-        : {
-            rateLimitEnabled: true,
-            rateLimitTimeWindow: input.rateLimit.timeWindowMs,
-            rateLimitMax: input.rateLimit.max,
-          }),
-    })
-    .pipe(
-      mutation(
-        "user.createApiKey",
-        CreatedApiKey,
-        (failure) =>
-          failure._tag === "Forbidden" &&
-          /^You are not a member of this organization$/.test(failure.message)
-            ? new NotAMember({ organizationId: input.boundTo })
-            : undefined,
-        whenKnown(
-          "InternalServerError",
-          /^The expiresIn is smaller than the predefined minimum value\.$/,
-          "the expiry is shorter than Dokploy allows",
-        ),
+  DokployUser.createUserApiKey({
+    name: input.name,
+    metadata: { organizationId: input.boundTo },
+    ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
+    ...(input.expiresInSeconds === undefined ? {} : { expiresIn: input.expiresInSeconds }),
+    ...(input.rateLimit === undefined
+      ? { rateLimitEnabled: false }
+      : {
+          rateLimitEnabled: true,
+          rateLimitTimeWindow: input.rateLimit.timeWindowMs,
+          rateLimitMax: input.rateLimit.max,
+        }),
+  }).pipe(
+    mutation(
+      "user.createApiKey",
+      CreatedApiKey,
+      (failure) =>
+        failure._tag === "Forbidden" &&
+        /^You are not a member of this organization$/.test(failure.message)
+          ? new NotAMember({ organizationId: input.boundTo })
+          : undefined,
+      whenKnown(
+        "InternalServerError",
+        /^The expiresIn is smaller than the predefined minimum value\.$/,
+        "the expiry is shorter than Dokploy allows",
       ),
-    );
+    ),
+  );
 
 /** No key with this id exists for the caller's user. */
 export class ApiKeyNotFound extends Data.TaggedError("Dokploy.ApiKeyNotFound")<{
@@ -276,7 +273,7 @@ export class ApiKeyOfAnotherUser extends Data.TaggedError("Dokploy.ApiKeyOfAnoth
  * request (`user.deleteApiKey.itself.json`). Sent once.
  */
 export const deleteApiKey = (apiKeyId: string) =>
-  Dokploy.user.deleteUserApiKey({ apiKeyId }).pipe(
+  DokployUser.deleteUserApiKey({ apiKeyId }).pipe(
     mutation(
       "user.deleteApiKey",
       Schema.Boolean,
@@ -324,26 +321,24 @@ export const sendInvitation = (input: {
   readonly invitationId: Redacted.Redacted<string>;
   readonly notificationId: string;
 }) =>
-  Dokploy.user
-    .sendUserInvitation({
-      invitationId: Redacted.value(input.invitationId),
-      notificationId: input.notificationId,
-    })
-    .pipe(
-      mutation(
-        "user.sendInvitation",
-        Schema.RedactedFromValue(Schema.String),
-        whenNotFound(
-          /^Notification not found$/,
-          () => new InvitationChannelNotFound({ notificationId: input.notificationId }),
-        ),
-        whenNotFound(
-          /^Email provider not found$/,
-          () => new InvitationChannelNotEmail({ notificationId: input.notificationId }),
-        ),
-        whenKnown("InternalServerError", /[\s\S]*/, "delivery failed"),
+  DokployUser.sendUserInvitation({
+    invitationId: Redacted.value(input.invitationId),
+    notificationId: input.notificationId,
+  }).pipe(
+    mutation(
+      "user.sendInvitation",
+      Schema.RedactedFromValue(Schema.String),
+      whenNotFound(
+        /^Notification not found$/,
+        () => new InvitationChannelNotFound({ notificationId: input.notificationId }),
       ),
-    );
+      whenNotFound(
+        /^Email provider not found$/,
+        () => new InvitationChannelNotEmail({ notificationId: input.notificationId }),
+      ),
+      whenKnown("InternalServerError", /[\s\S]*/, "delivery failed"),
+    ),
+  );
 
 /**
  * A web-server backup of the calling user, with only the endpoint and the
@@ -369,7 +364,7 @@ export type WebServerBackup = typeof WebServerBackup.Type;
  * web-server backups are not listed by any route.
  */
 export const webServerBackups = () =>
-  Dokploy.user.getUserBackups({}).pipe(
+  DokployUser.getUserBackups({}).pipe(
     query("user.getBackups", Schema.Struct({ backups: Schema.Array(WebServerBackup) })),
     Effect.map((user) => user.backups),
   );

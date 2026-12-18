@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import * as DockerApi from "../../src/api/docker.ts";
@@ -91,7 +91,7 @@ test.provider(
           _tag: "Dokploy.DatabaseNotFound",
         });
         expect(yield* DockerApi.volumeListed(database.dataVolume, DockerApi.LOCAL)).toBe(true);
-        const files = yield* Dokploy.dockerVolume.listDockerVolumeFiles({
+        const files = yield* DokployDockerVolume.listDockerVolumeFiles({
           volumeName: database.dataVolume,
           path: "/",
         });

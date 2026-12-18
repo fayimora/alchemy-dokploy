@@ -31,7 +31,8 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployApplication from "@distilled.cloud/dokploy/application";
+import { CredentialsFromEnv } from "@distilled.cloud/dokploy/Credentials";
 import { NodeServices } from "@effect/platform-node";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -681,13 +682,13 @@ const sdkDrop = async (applicationId: string, zip: Uint8Array): Promise<SdkResul
   const live = Layer.mergeAll(
     FetchHttpClient.layer,
     Layer.succeed(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Dokploy.CredentialsFromEnv,
-    Dokploy.DokployProtocol,
+    CredentialsFromEnv,
   );
   const exit = await Effect.runPromiseExit(
-    Dokploy.application
-      .dropApplicationDeployment({ applicationId, zip })
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, counting), Effect.provide(live)),
+    DokployApplication.dropApplicationDeployment({ applicationId, zip }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, counting),
+      Effect.provide(live),
+    ),
   );
   if (Exit.isSuccess(exit)) {
     return { succeeded: true, value: exit.value, error: undefined, tag: undefined, requests };
@@ -2429,8 +2430,7 @@ const guardedFetch: typeof globalThis.fetch = async (input, init) => {
 const apiLayer = Layer.mergeAll(
   FetchHttpClient.layer,
   Layer.succeed(FetchHttpClient.RequestInit, { redirect: "error" }),
-  Dokploy.CredentialsFromEnv,
-  Dokploy.DokployProtocol,
+  CredentialsFromEnv,
 );
 
 /** Run a function of the API layer against the panel. */

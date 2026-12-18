@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployBitbucket from "@distilled.cloud/dokploy/bitbucket";
 import { Resource } from "alchemy/Resource";
 import { Effect, Schema, type Redacted } from "effect";
 import { Present } from "./api/application.ts";
@@ -110,7 +110,7 @@ const BitbucketCredentialRow = Schema.Struct({
 type BitbucketCredentialRow = typeof BitbucketCredentialRow.Type;
 
 const oneBitbucket = (bitbucketId: string) =>
-  Dokploy.bitbucket.getBitbucket({ bitbucketId }).pipe(
+  DokployBitbucket.getBitbucket({ bitbucketId }).pipe(
     query(
       "bitbucket.one",
       BitbucketCredentialRow,

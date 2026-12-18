@@ -40,6 +40,7 @@ Dokploy checks some fields before it writes. Each of these errors means that Dok
 
 | Error | Cause |
 |---|---|
+| `CredentialsRequired` | Alchemy could not resolve usable Dokploy credentials. Check the selected profile or set both `DOKPLOY_URL` and `DOKPLOY_API_KEY`. |
 | `InvalidCredentials` | `DOKPLOY_URL` or `DOKPLOY_API_KEY` is missing or unusable. The error names the variable and the rule that it breaks, never the value. |
 | `TargetMismatch` | The credentials reach another Dokploy instance or organization than the one that a resource's state records. The error names the part that differs. Use the credentials of the original target, from the selected profile or from `DOKPLOY_URL` and `DOKPLOY_API_KEY`. |
 | `UntestedDokployVersion` | The instance runs a release that the provider was not tested against, so the provider refuses to write. Set `DOKPLOY_ALLOW_UNTESTED_VERSION=1` to write anyway. |
@@ -374,4 +375,4 @@ See [`Dokploy.InstanceMaintenancePolicy`](resources/instance-maintenance-policy.
 - SDK calls run with tracing off, so no span that the SDK or the HTTP client makes ends with Dokploy's text.
 - Each call runs inside a span named for its operation, for example `Dokploy.project.update`. That span ends with the provider's error.
 - A Docker inspection's span ends with its value redacted, because a health check command, labels, and settings can hold a credential. The provider reads the value once the span has ended.
-- The HTTP client refuses redirects, because `fetch` keeps the `x-api-key` header on a redirect to another origin.
+- The provider refuses redirects so it never sends the request body or API key to a redirected URL.

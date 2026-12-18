@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokploySettings from "@distilled.cloud/dokploy/settings";
 import { Data, Effect, Schema } from "effect";
 import { TraefikText } from "./application.ts";
 import { UnexpectedResponse } from "./errors.ts";
@@ -7,13 +7,13 @@ import { mutation, query, queryNarrowed, type ErrorRule } from "./operation.ts";
 
 /** The running Dokploy release, for example `v0.31.4` (`settings.getDokployVersion.json`). */
 export const getDokployVersion = () =>
-  Dokploy.settings
-    .getSettingsDokployVersion({})
-    .pipe(query("settings.getDokployVersion", Schema.String));
+  DokploySettings.getSettingsDokployVersion({}).pipe(
+    query("settings.getDokployVersion", Schema.String),
+  );
 
 /** Whether the instance is Dokploy Cloud (`settings.isCloud.json`). */
 export const isCloud = () =>
-  Dokploy.settings.isCloud({}).pipe(query("settings.isCloud", Schema.Boolean));
+  DokploySettings.isCloud({}).pipe(query("settings.isCloud", Schema.Boolean));
 
 /**
  * Only the non-secret `id` of the instance's settings row
@@ -25,17 +25,16 @@ export const WebServerSettings = Schema.NullOr(Schema.Struct({ id: Schema.String
 export type WebServerSettings = typeof WebServerSettings.Type;
 
 export const getWebServerSettings = () =>
-  Dokploy.settings
-    .getWebServerSettings({})
-    .pipe(query("settings.getWebServerSettings", WebServerSettings));
+  DokploySettings.getWebServerSettings({}).pipe(
+    query("settings.getWebServerSettings", WebServerSettings),
+  );
 
 /**
  * The instance's maintenance values on the settings row, and its id: the
  * local build limit, the scheduled Docker cleanup and the Traefik
  * access-log cleanup schedule (`settings.getWebServerSettings.json`).
  * Nothing else of the row is decoded, so its metrics token is never kept.
- * Dokploy Cloud answers `null`, which the SDK hands over as an empty
- * object, so there the read fails at `$.id`.
+ * Dokploy Cloud answers `null`, so there the read fails at `$`.
  */
 export const MaintenanceSettings = Schema.Struct({
   id: Schema.String,
@@ -46,9 +45,9 @@ export const MaintenanceSettings = Schema.Struct({
 export type MaintenanceSettings = typeof MaintenanceSettings.Type;
 
 export const readMaintenance = () =>
-  Dokploy.settings
-    .getWebServerSettings({})
-    .pipe(query("settings.getWebServerSettings", MaintenanceSettings));
+  DokploySettings.getWebServerSettings({}).pipe(
+    query("settings.getWebServerSettings", MaintenanceSettings),
+  );
 
 /**
  * The panel's identity on the settings row: its id, domain, HTTPS,
@@ -67,9 +66,9 @@ export const PanelSettings = Schema.Struct({
 export type PanelSettings = typeof PanelSettings.Type;
 
 export const readPanel = () =>
-  Dokploy.settings
-    .getWebServerSettings({})
-    .pipe(query("settings.getWebServerSettings", PanelSettings));
+  DokploySettings.getWebServerSettings({}).pipe(
+    query("settings.getWebServerSettings", PanelSettings),
+  );
 
 /**
  * The stored monitoring configuration on the settings row, and its id:
@@ -93,9 +92,9 @@ export const MonitoringSettings = Schema.Struct({
 export type MonitoringSettings = typeof MonitoringSettings.Type;
 
 export const readMonitoring = () =>
-  Dokploy.settings
-    .getWebServerSettings({})
-    .pipe(query("settings.getWebServerSettings", MonitoringSettings));
+  DokploySettings.getWebServerSettings({}).pipe(
+    query("settings.getWebServerSettings", MonitoringSettings),
+  );
 
 /**
  * Dokploy ran `cat` on a Traefik file of a remote server and it exited 1:
@@ -132,9 +131,9 @@ const catFailed =
  * Needs the Traefik files read permission and access to the server.
  */
 export const readTraefikFile = (serverId: string, path: string) =>
-  Dokploy.settings
-    .readSettingsTraefikFile({ serverId, path })
-    .pipe(query("settings.readTraefikFile", TraefikText, catFailed(serverId, path)));
+  DokploySettings.readSettingsTraefikFile({ serverId, path }).pipe(
+    query("settings.readTraefikFile", TraefikText, catFailed(serverId, path)),
+  );
 
 /**
  * What `narrow` makes of a file in the Traefik directory of the remote
@@ -149,16 +148,14 @@ export const traefikFileNarrowed = <B>(
   path: string,
   narrow: (text: string | null) => B,
 ) =>
-  Dokploy.settings
-    .readSettingsTraefikFile({ serverId, path })
-    .pipe(
-      queryNarrowed(
-        "settings.readTraefikFile",
-        TraefikText,
-        (text) => Effect.succeed(narrow(text)),
-        catFailed(serverId, path),
-      ),
-    );
+  DokploySettings.readSettingsTraefikFile({ serverId, path }).pipe(
+    queryNarrowed(
+      "settings.readTraefikFile",
+      TraefikText,
+      (text) => Effect.succeed(narrow(text)),
+      catFailed(serverId, path),
+    ),
+  );
 
 /**
  * The hex SHA-256 of a file in the Traefik directory of the remote server
@@ -253,7 +250,7 @@ const listingOf = (
  * files read permission and access to the server.
  */
 export const certificateListing = (serverId: string, certificatePath: string) =>
-  Dokploy.settings.readSettingsDirectories({ serverId }).pipe(
+  DokploySettings.readSettingsDirectories({ serverId }).pipe(
     query("settings.readDirectories", Schema.Array(TraefikEntry)),
     Effect.map((tree) => listingOf(tree, certificatePath)),
   );
@@ -268,9 +265,9 @@ export const certificateListing = (serverId: string, certificatePath: string) =>
  * file when it starts.
  */
 export const accessLogFileConfigured = () =>
-  Dokploy.settings
-    .haveActivateRequests({})
-    .pipe(query("settings.haveActivateRequests", Schema.Boolean));
+  DokploySettings.haveActivateRequests({}).pipe(
+    query("settings.haveActivateRequests", Schema.Boolean),
+  );
 
 /**
  * Whether the access-log cleanup is on, as Dokploy derives it from the row
@@ -285,7 +282,7 @@ export const LogCleanupStatus = Schema.Struct({
 export type LogCleanupStatus = typeof LogCleanupStatus.Type;
 
 export const logCleanupStatus = () =>
-  Dokploy.settings.getSettingsLogCleanupStatus({}).pipe(
+  DokploySettings.getSettingsLogCleanupStatus({}).pipe(
     query("settings.getLogCleanupStatus", LogCleanupStatus),
     Effect.filterOrFail(
       (status) => status.enabled === (status.cronExpression !== null),
@@ -299,9 +296,9 @@ export const logCleanupStatus = () =>
  * (`settings.updateBuildsConcurrency.json`); any other answer fails.
  */
 export const updateBuildsConcurrency = (buildsConcurrency: number) =>
-  Dokploy.settings
-    .updateSettingsBuildsConcurrency({ buildsConcurrency })
-    .pipe(mutation("settings.updateBuildsConcurrency", Schema.Literal(true)));
+  DokploySettings.updateSettingsBuildsConcurrency({ buildsConcurrency }).pipe(
+    mutation("settings.updateBuildsConcurrency", Schema.Literal(true)),
+  );
 
 /**
  * Turn the daily Docker cleanup of the Dokploy host on or off. No server id
@@ -309,9 +306,9 @@ export const updateBuildsConcurrency = (buildsConcurrency: number) =>
  * (`settings.updateDockerCleanup.json`).
  */
 export const updateDockerCleanup = (enableDockerCleanup: boolean) =>
-  Dokploy.settings
-    .updateSettingsDockerCleanup({ enableDockerCleanup })
-    .pipe(mutation("settings.updateDockerCleanup", Schema.Literal(true)));
+  DokploySettings.updateSettingsDockerCleanup({ enableDockerCleanup }).pipe(
+    mutation("settings.updateDockerCleanup", Schema.Literal(true)),
+  );
 
 /**
  * Set the Traefik access-log cleanup schedule, or turn it off with `null`
@@ -319,6 +316,6 @@ export const updateDockerCleanup = (enableDockerCleanup: boolean) =>
  * Dokploy stores any text it is sent, so the caller checks the expression.
  */
 export const updateLogCleanup = (cronExpression: string | null) =>
-  Dokploy.settings
-    .updateSettingsLogCleanup({ cronExpression })
-    .pipe(mutation("settings.updateLogCleanup", Schema.Literal(true)));
+  DokploySettings.updateSettingsLogCleanup({ cronExpression }).pipe(
+    mutation("settings.updateLogCleanup", Schema.Literal(true)),
+  );

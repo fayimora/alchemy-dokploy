@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
@@ -1698,7 +1698,7 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
     // Dokploy answered, so the run is over and its row final. The rows are
     // read by one request: a retry would read later, when a scheduled run
     // may have left a row.
-    const after = yield* Effect.result(fresh.pipe(Dokploy.Retry.none));
+    const after = yield* Effect.result(fresh.pipe(Retry.none));
     // When the answer to the read arrived, after anything sent again below
     // the SDK: the end of the window a tick is looked for in.
     const seenAt = yield* Clock.currentTimeMillis;

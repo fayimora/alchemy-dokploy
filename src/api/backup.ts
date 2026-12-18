@@ -1,4 +1,5 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployBackup from "@distilled.cloud/dokploy/backup";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { Endpoint } from "./destination.ts";
 import {
@@ -154,25 +155,23 @@ export interface BackupWrite {
  * may come after the insert. Sent once, never retried.
  */
 export const create = (engine: BackupEngine, databaseId: string, write: BackupWrite) =>
-  Dokploy.backup
-    .createBackup({
-      ...write,
-      databaseType: engine,
-      backupType: "database",
-      [`${engine}Id`]: databaseId,
-    })
-    .pipe(
-      mutation(
-        "backup.create",
-        Schema.Unknown,
-        whenBadRequest(/^Input validation failed$/, () => new BackupInputRefused()),
-      ),
-      Effect.asVoid,
-    );
+  DokployBackup.createBackup({
+    ...write,
+    databaseType: engine,
+    backupType: "database",
+    [`${engine}Id`]: databaseId,
+  }).pipe(
+    mutation(
+      "backup.create",
+      Schema.Unknown,
+      whenBadRequest(/^Input validation failed$/, () => new BackupInputRefused()),
+    ),
+    Effect.asVoid,
+  );
 
 /** Read a backup. */
 export const one = (backupId: string) =>
-  Dokploy.backup.getBackup({ backupId }).pipe(query("backup.one", BackupRow, missing(backupId)));
+  DokployBackup.getBackup({ backupId }).pipe(query("backup.one", BackupRow, missing(backupId)));
 
 /**
  * Write the whole backup: Dokploy requires every field of
@@ -184,24 +183,22 @@ export const one = (backupId: string) =>
  * enabled. Answers an empty body. Sent once.
  */
 export const update = (backupId: string, engine: BackupEngine, write: BackupWrite) =>
-  Dokploy.backup
-    .updateBackup({
-      ...write,
-      backupId,
-      databaseType: engine,
-      keepLatestCount: null,
-      serviceName: null,
-      metadata: null,
-    })
-    .pipe(
-      mutation(
-        "backup.update",
-        Schema.Unknown,
-        whenBadRequest(/^Input validation failed$/, () => new BackupInputRefused()),
-        wrappedMissing,
-      ),
-      Effect.asVoid,
-    );
+  DokployBackup.updateBackup({
+    ...write,
+    backupId,
+    databaseType: engine,
+    keepLatestCount: null,
+    serviceName: null,
+    metadata: null,
+  }).pipe(
+    mutation(
+      "backup.update",
+      Schema.Unknown,
+      whenBadRequest(/^Input validation failed$/, () => new BackupInputRefused()),
+      wrappedMissing,
+    ),
+    Effect.asVoid,
+  );
 
 /**
  * Delete the row, then cancel its job (`schedule/backup.remove.enabled.json`).
@@ -209,16 +206,16 @@ export const update = (backupId: string, engine: BackupEngine, write: BackupWrit
  * id is kept. Sent once.
  */
 export const remove = (backupId: string) =>
-  Dokploy.backup.deleteBackup({ backupId }).pipe(
+  DokployBackup.deleteBackup({ backupId }).pipe(
     mutation("backup.remove", Schema.Struct({ backupId: Schema.String }), wrappedMissing),
     Effect.map((row) => row.backupId),
   );
 
 const MANUAL_RUNS = {
-  postgres: (backupId: string) => Dokploy.backup.manualBackupPostgres({ backupId }),
-  mysql: (backupId: string) => Dokploy.backup.manualBackupMySql({ backupId }),
-  mariadb: (backupId: string) => Dokploy.backup.manualBackupMariadb({ backupId }),
-  mongo: (backupId: string) => Dokploy.backup.manualBackupMongo({ backupId }),
+  postgres: (backupId: string) => DokployBackup.manualBackupPostgres({ backupId }),
+  mysql: (backupId: string) => DokployBackup.manualBackupMySql({ backupId }),
+  mariadb: (backupId: string) => DokployBackup.manualBackupMariadb({ backupId }),
+  mongo: (backupId: string) => DokployBackup.manualBackupMongo({ backupId }),
 } satisfies Record<BackupEngine, unknown>;
 
 const MANUAL_OPERATIONS: Record<BackupEngine, string> = {
@@ -305,18 +302,16 @@ const LISTING_REFUSALS = [
  * described when its message is one of {@link LISTING_REFUSALS}.
  */
 export const bucketListed = (destinationId: string, serverId: string) =>
-  Dokploy.backup
-    .listBackupFiles({ destinationId, search: ROOT_SEARCH, serverId })
-    .pipe(
-      Dokploy.Retry.none,
-      query(
-        "backup.listBackupFiles",
-        Listed,
-        ...LISTING_REFUSALS.map(([message, description]) =>
-          whenKnown("BadRequest", message, description),
-        ),
+  DokployBackup.listBackupFiles({ destinationId, search: ROOT_SEARCH, serverId }).pipe(
+    Retry.none,
+    query(
+      "backup.listBackupFiles",
+      Listed,
+      ...LISTING_REFUSALS.map(([message, description]) =>
+        whenKnown("BadRequest", message, description),
       ),
-    );
+    ),
+  );
 
 /** A dump in a backup's folder. Fixture: `backup/backup.listBackupFilesByBackupId.json`. */
 export const BackupFile = Schema.Struct({
@@ -336,9 +331,7 @@ export type BackupFile = typeof BackupFile.Type;
  * a retry could reach a server the caller's checks never saw.
  */
 export const filesOf = (backupId: string) =>
-  Dokploy.backup
-    .listBackupFilesByBackupId({ backupId })
-    .pipe(
-      Dokploy.Retry.none,
-      query("backup.listBackupFilesByBackupId", Schema.Array(BackupFile), missing(backupId)),
-    );
+  DokployBackup.listBackupFilesByBackupId({ backupId }).pipe(
+    Retry.none,
+    query("backup.listBackupFilesByBackupId", Schema.Array(BackupFile), missing(backupId)),
+  );

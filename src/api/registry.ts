@@ -1,4 +1,4 @@
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployRegistry from "@distilled.cloud/dokploy/registry";
 import { Data, Schema } from "effect";
 import { query, whenNotFound } from "./operation.ts";
 
@@ -33,7 +33,7 @@ export type RegistryRow = typeof RegistryRow.Type;
 
 /** Read a registry. A missing one is a 404 (`registry.one.after-remove.json`). */
 export const one = (registryId: string) =>
-  Dokploy.registry.getRegistry({ registryId }).pipe(
+  DokployRegistry.getRegistry({ registryId }).pipe(
     query(
       "registry.one",
       RegistryRow,
@@ -43,4 +43,4 @@ export const one = (registryId: string) =>
 
 /** Every registry of the caller's organization, without passwords. */
 export const all = () =>
-  Dokploy.registry.listRegistries({}).pipe(query("registry.all", Schema.Array(RegistryRow)));
+  DokployRegistry.listRegistries({}).pipe(query("registry.all", Schema.Array(RegistryRow)));

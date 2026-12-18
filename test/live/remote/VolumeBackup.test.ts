@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
+import * as DokployCompose from "@distilled.cloud/dokploy/compose";
+import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -93,7 +94,7 @@ const tarNames = (archive: Buffer) => {
 /** The names of the Docker volumes on `placement`; only a name listed counts, never one missing. */
 const volumeNames = (placement: DockerApi.Placement) =>
   Effect.map(
-    Dokploy.dockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }),
+    DokployDockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }),
     (lines: unknown) =>
       new Set(
         (Array.isArray(lines) ? lines : []).flatMap((line: { readonly Name?: unknown }) =>
@@ -315,7 +316,7 @@ test.provider(
           // With the server's service stopped, the Dokploy server's running
           // service and its volume of the same name are not taken as the
           // mount: the run is refused before it is sent.
-          yield* Dokploy.compose.stopCompose({ composeId: box.composeId });
+          yield* DokployCompose.stopCompose({ composeId: box.composeId });
           const runs = yield* runIds(backup.volumeBackupId);
           expect(yield* failure(runVolumeBackup(backup))).toMatchObject({
             _tag: "Dokploy.VolumeBackupNotMounted",
