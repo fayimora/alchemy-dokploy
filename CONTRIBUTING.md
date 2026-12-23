@@ -4,7 +4,7 @@ This page covers the tools, the test instance, and the test suites. The user doc
 
 ## Set up the tools
 
-`mise.toml` sets the tool versions: Node 24, Bun 1.3.13, and pnpm 12.23.0.
+`mise.toml` sets the tool versions: Node 24, Bun 1.3.13, and pnpm 12.30.1.
 
 ```sh
 mise install
