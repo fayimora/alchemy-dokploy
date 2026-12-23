@@ -73,7 +73,7 @@ export default defineConfig({
     "effecttsgo/map-some-to-as-some": "error",
     "effecttsgo/match-effect-to-map-both": "error",
     "effecttsgo/match-effect-to-match": "error",
-    "effecttsgo/missed-pipeable-opportunity": "error",
+    "effecttsgo/missed-pipeable-opportunity": "off",
     "effecttsgo/missing-effect-context": "error",
     "effecttsgo/missing-effect-error": "error",
     "effecttsgo/missing-effect-service-dependency": "error",
