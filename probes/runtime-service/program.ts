@@ -10,11 +10,8 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { Platform, type Main, type PlatformProps } from "alchemy/Platform";
 import type { Resource } from "alchemy/Resource";
-import {
-  createHostRuntimeContext,
-  type HostRuntimeContext,
-  type ServerHost,
-} from "alchemy/Runtime/Process";
+import { createHostRuntimeContext, type HostRuntimeContext } from "alchemy/Runtime/Process";
+import type { ServerHost } from "alchemy/Runtime/ServerHost";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";

@@ -1,3 +1,4 @@
+import { POLICY_KEY } from "alchemy/CapabilityGraph";
 import * as Output from "alchemy/Output";
 import { createHostRuntimeContext, type HostRuntimeContext } from "alchemy/Runtime/Process";
 import { packEnvValueKeepRedacted } from "alchemy/RuntimeContext";
@@ -66,6 +67,14 @@ export const envKeyRefusal = (key: string): ServiceEnvRefusal | undefined => {
     : undefined;
 };
 
+/**
+ * Why `key` may not be among the values the plan captured, or `undefined`.
+ * Alchemy captures one reserved key itself: which bindings each tool of the
+ * program may use, read back by the running process.
+ */
+export const capturedKeyRefusal = (key: string): ServiceEnvRefusal | undefined =>
+  key === POLICY_KEY ? undefined : envKeyRefusal(key);
+
 /** The value of a literal Output, as a config read registers it, or nothing. */
 const literalOf = (output: Output.Output): { readonly value: unknown } | undefined =>
   Output.isLiteralExpr(output) ? { value: output.value } : undefined;
@@ -117,7 +126,7 @@ export const createServiceRuntimeContext =
       ...base,
       set: (key: string, output: Output.Output) =>
         Effect.suspend(() => {
-          const refusal = envKeyRefusal(key);
+          const refusal = capturedKeyRefusal(key);
           if (refusal !== undefined) {
             return Effect.die(new ServiceEnvRefused({ key, reason: refusal }));
           }

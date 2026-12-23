@@ -15,12 +15,12 @@ You need the following:
 
 ## 1. Install the package
 
-Create a folder for the stack, and install the package with its peer dependencies. `alchemy` is a beta, and the provider needs exactly 2.0.0-beta.87. The Dokploy SDK it is built on needs `effect` 4.2.
+Create a folder for the stack, and install the package with its peer dependencies. `alchemy` is a beta, and the provider needs exactly 2.0.0-beta.88. The Dokploy SDK it is built on needs `effect` 4.2.
 
 ```sh
 mkdir hello && cd hello
 pnpm init
-pnpm add alchemy-dokploy alchemy@2.0.0-beta.87 effect@~4.2.0 @effect/platform-node@~4.2.0
+pnpm add alchemy-dokploy alchemy@2.0.0-beta.88 effect@~4.2.0 @effect/platform-node@~4.2.0
 ```
 
 Check that the Alchemy CLI runs:

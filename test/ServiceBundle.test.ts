@@ -645,6 +645,22 @@ describe("a Dokploy.Service program", () => {
       running.child.kill("SIGKILL");
     }
   });
+
+  it.each([
+    ["a quoted string", '"quoted"'],
+    ["a number", "1.0"],
+    ["an empty string", ""],
+  ])("reads %s from the env as it was set", async (_, value) => {
+    const { dir } = await installImage(program);
+    const port = await freePort();
+    const { FIXTURE_GREETING: __, ...env } = runtimeEnv(port, "unused");
+    const running = start(dir, { ...env, SERVICE_GREETING: value });
+    try {
+      expect(await getText(port, running)).toEqual({ status: 200, body: `service:${value}` });
+    } finally {
+      running.child.kill("SIGKILL");
+    }
+  });
 });
 
 describe("a Dokploy.Service program with database bindings", () => {

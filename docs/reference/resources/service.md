@@ -120,6 +120,9 @@ The process gets these variables:
 - The `env` prop.
 - Every value that a config read in the implementation captured during the plan.
 - `PORT`, `ALCHEMY_STACK_NAME`, `ALCHEMY_STAGE`, and `ALCHEMY_PHASE=runtime`.
+- `ALCHEMY_CAPABILITIES`, when the program builds named Alchemy terms such as AI tools. Alchemy records there which bindings each one may use.
+
+A config read returns the string exactly as it was set. An empty string counts as set, and a value such as `"1.0"` or `'"quoted"'` is not parsed as JSON.
 
 The provider refuses these values:
 

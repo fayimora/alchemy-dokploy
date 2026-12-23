@@ -5,6 +5,7 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { framed } from "alchemy/CapabilityGraph";
 import * as Drift from "alchemy/Drift";
 import * as Nuke from "alchemy/Nuke";
 import * as Output from "alchemy/Output";
@@ -337,6 +338,29 @@ describe("Service create, update and destroy", () => {
         });
         expect(writesSince(before)).toEqual([]);
       }),
+  );
+
+  test.provider("sends the permissions of the program's tools, which no prop may set", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      class Api extends Service<Api>()(
+        "Api",
+        { environmentId: "e1", main: MAIN },
+        framed(
+          "Tool",
+          "Lookup",
+        )(Effect.succeed({ fetch: Effect.succeed(HttpServerResponse.text("ok")) })),
+      ) {}
+      yield* deploy(stack, Api);
+      expect(fake.rows.get("app1")!.env).toMatch(/^ALCHEMY_CAPABILITIES=.*Tool:Lookup/m);
+      expect(yield* actionOf(stack, Api)).toBe("noop");
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(
+        deploy(stack, declare({ env: { ALCHEMY_CAPABILITIES: "{}" } })),
+      );
+      expect(error).toMatchObject({ field: "env.ALCHEMY_CAPABILITIES" });
+      expect(writesSince(before)).toEqual([]);
+    }),
   );
 
   test.provider("refuses code that changed between the plan and the deploy", (stack) =>

@@ -58,7 +58,7 @@ import {
   type ServiceProof,
   type ServiceReads,
 } from "./internal/ServiceDeploy.ts";
-import { envKeyRefusal, ServiceEnvRefused } from "./internal/ServiceHost.ts";
+import { capturedKeyRefusal, envKeyRefusal, ServiceEnvRefused } from "./internal/ServiceHost.ts";
 import {
   beginReconcile,
   checkpointAttempt,
@@ -405,9 +405,14 @@ const desiredEnv = Effect.fn(function* (news: ServiceInputs, port: number, bindi
   const user: EnvMap = news.userEnv ?? {};
   const captured: EnvMap = news.env ?? {};
   const bound = yield* bindingEnv(bindings);
-  for (const key of [...Object.keys(user), ...Object.keys(captured)]) {
-    const reason = envKeyRefusal(key);
-    if (reason !== undefined) return yield* new ServiceEnvRefused({ key, reason });
+  for (const [keys, refusalOf] of [
+    [Object.keys(user), envKeyRefusal],
+    [Object.keys(captured), capturedKeyRefusal],
+  ] as const) {
+    for (const key of keys) {
+      const reason = refusalOf(key);
+      if (reason !== undefined) return yield* new ServiceEnvRefused({ key, reason });
+    }
   }
   // A bound key starts with DOKPLOY_, which neither of the others may use.
   for (const key of Object.keys(captured)) {

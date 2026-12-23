@@ -20,7 +20,8 @@ import type { Provider } from "alchemy/Provider";
 import { getRefMetadata, isRef, type Ref } from "alchemy/Ref";
 import { isResourceOfType, type Resource } from "alchemy/Resource";
 import type { Rpc } from "alchemy/Rpc";
-import type { HostRuntimeContext, ServerHost } from "alchemy/Runtime/Process";
+import type { HostRuntimeContext } from "alchemy/Runtime/Process";
+import type { ServerHost } from "alchemy/Runtime/ServerHost";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import type * as Config from "effect/Config";
@@ -270,7 +271,13 @@ const transformProps = (_id: string, props: Record<string, unknown>) =>
     };
   });
 
-const ServicePlatform = Platform<Service>("Dokploy.Service", {
+const ServicePlatform = Platform<
+  Service,
+  never,
+  never,
+  ServiceBundleError | ServiceInvalidProps,
+  Stack | Stage
+>("Dokploy.Service", {
   createRuntimeContext: createServiceRuntimeContext("Dokploy.Service"),
   transformProps,
 });

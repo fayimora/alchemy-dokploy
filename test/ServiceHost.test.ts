@@ -1,5 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
+import { POLICY_KEY } from "alchemy/CapabilityGraph";
 import * as Output from "alchemy/Output";
+import { unpackEnvValue } from "alchemy/RuntimeContext";
 import * as State from "alchemy/State";
 import { Cause, Effect, Exit, Redacted } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -54,6 +56,17 @@ describe("the Service runtime context", () => {
       expect(refused).toBeInstanceOf(ServiceEnvRefused);
       expect(refused).toMatchObject({ key: "PORT", reason: "reserved" });
       expect(ctx.env.PORT).toBeUndefined();
+    }),
+  );
+
+  it.effect("takes the tool permissions Alchemy captures, and no other key of its own", () =>
+    Effect.gen(function* () {
+      const ctx = context();
+      const policy = JSON.stringify({ bindings: [], terms: { "Tool:Lookup": [] } });
+      expect(yield* ctx.set(POLICY_KEY, Output.literal(policy))).toBe(POLICY_KEY);
+      expect(unpackEnvValue((yield* evaluated(ctx.env[POLICY_KEY])) as string)).toBe(policy);
+      const refused = yield* defectOf(ctx.set("ALCHEMY_STAGE", Output.literal("x")));
+      expect(refused).toMatchObject({ key: "ALCHEMY_STAGE", reason: "reserved" });
     }),
   );
 

@@ -392,12 +392,12 @@ See [`coverage/README.md`](coverage/README.md).
 
 | Package | Version |
 |---|---|
-| `alchemy` | 2.0.0-beta.87 |
+| `alchemy` | 2.0.0-beta.88 |
 | `@distilled.cloud/dokploy` | 1.0.0-rc.24 |
 | `effect` | 4.2.1 |
 | `@effect/platform-node` | 4.2.1 |
 
-`alchemy` is a beta. Check these packages together with `pnpm install --strict-peer-dependencies` and run the build after each upgrade. The Dokploy SDK requires `effect` `~4.2.0`. Keep the provider’s peer range within the SDK’s supported range.
+`alchemy` is a beta. Check these packages together with `pnpm peers check` and run the build after each upgrade. With beta.88 the check reports one mismatch: `@alchemy.run/hetzner`, which only the test servers in `infra/` use, pins SDK packages that ask for `effect` 4.1. The Dokploy SDK requires `effect` `~4.2.0`. Keep the provider’s peer range within the SDK’s supported range.
 
 Import each SDK router from its own subpath, for example `import * as DokployApplication from "@distilled.cloud/dokploy/application"`.
 
