@@ -9,7 +9,7 @@ import { Data, Effect } from "effect";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as ScheduleApi from "./api/schedule.ts";
-import { nextRun } from "./internal/Cron.ts";
+import { MAX_CRON_LENGTH, nextRun } from "./internal/Cron.ts";
 import { confirmedExists, existsNow, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
@@ -439,9 +439,11 @@ export const checkProps = Effect.fn(function* (props: ScheduleProps) {
   if (!run.ok) {
     return yield* invalid(
       "cron",
-      run.reason === "parse"
-        ? "is not a cron expression Dokploy's scheduler reads."
-        : "has no next run, so Dokploy would never run it.",
+      {
+        parse: "is not a cron expression Dokploy's scheduler reads.",
+        never: "has no next run, so Dokploy would never run it.",
+        "too-long": `must be at most ${MAX_CRON_LENGTH} characters.`,
+      }[run.reason],
     );
   }
   if (!isText(props.command)) return yield* invalid("command", "must be a non-empty string.");

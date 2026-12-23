@@ -22,6 +22,7 @@ The provider reads `schedule` before any request, the way Dokploy's backup sched
 These schedules fail with `BackupInvalidProps`:
 
 - An expression that the scheduler rejects.
+- An expression longer than 1,000 characters.
 - An expression with no next run.
 - An expression that runs more than once a minute.
 

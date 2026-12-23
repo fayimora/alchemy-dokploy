@@ -1,7 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import CronParser from "cron-parser";
-import { backupRun, nextRun, runsBetween, runsBetweenInAnyZone } from "../src/internal/Cron.ts";
+import {
+  backupRun,
+  MAX_CRON_LENGTH,
+  nextRun,
+  runsBetween,
+  runsBetweenInAnyZone,
+} from "../src/internal/Cron.ts";
 
 // The schedule the backup probe saved and Dokploy accepted with a 200,
 // though node-schedule never runs it.
@@ -14,7 +20,34 @@ const notACron = (
   ) as { readonly request: { readonly schedule: string } }
 ).request.schedule;
 
+// 4.9.0 runs out of memory on this expression (GHSA-r9w7-75q6-r884).
+const exhausting = `${"*,".repeat(800_000)}* * * * * *`;
+
+/** Every value from `from` to `to`, as a cron list. */
+const every = (from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, index) => from + index).join(",");
+
 describe("nextRun", () => {
+  it("refuses an expression too long to parse safely", () => {
+    expect(nextRun(exhausting, undefined)).toEqual({ ok: false, reason: "too-long" });
+    expect(backupRun(exhausting)).toEqual({ ok: false, reason: "too-long" });
+  });
+
+  it("reads six fields that list every value", () => {
+    const cron = [
+      [0, 59],
+      [0, 59],
+      [0, 23],
+      [1, 31],
+      [1, 12],
+      [0, 6],
+    ]
+      .map(([from, to]) => every(from!, to!))
+      .join(" ");
+    expect(cron.length).toBeLessThan(MAX_CRON_LENGTH);
+    expect(nextRun(cron, undefined).ok).toBe(true);
+  });
+
   it("reads the expression in the given time zone", () => {
     const run = nextRun("0 3 * * *", "Asia/Tokyo");
     expect(run.ok && run.at.getUTCHours()).toBe(18);
@@ -76,6 +109,7 @@ describe("runsBetween", () => {
 
   it("counts a schedule it cannot read as having a run", () => {
     expect(runsBetween("not a cron", 0, 1)).toBe(true);
+    expect(runsBetween(exhausting, 0, 1)).toBe(true);
   });
 });
 

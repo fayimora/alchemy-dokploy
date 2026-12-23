@@ -32,7 +32,7 @@ import {
   type ComposeIdentity,
 } from "./internal/ComposeDeploy.ts";
 import { parseRenderedFile, type ComposeModel } from "./internal/ComposeFile.ts";
-import { backupRun, runsBetweenInAnyZone } from "./internal/Cron.ts";
+import { backupRun, MAX_CRON_LENGTH, runsBetweenInAnyZone } from "./internal/Cron.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
@@ -735,6 +735,7 @@ export const checkProps = Effect.fn(function* (props: VolumeBackupProps) {
         parse: "is not a cron expression Dokploy's scheduler reads.",
         never: "has no next run, so Dokploy would never run it.",
         "sub-minute": "runs more than once a minute.",
+        "too-long": `must be at most ${MAX_CRON_LENGTH} characters.`,
       }[run.reason],
     );
   }

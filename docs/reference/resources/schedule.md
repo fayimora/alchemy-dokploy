@@ -18,7 +18,7 @@ yield* Dokploy.Schedule("Cleanup", {
 
 The provider reads `cron` before any request, the way Dokploy's scheduler reads it. That scheduler uses cron-parser 4.9.0, through node-schedule.
 
-- `cron` accepts five fields, six fields with seconds first, or a macro such as `@daily`.
+- `cron` accepts five fields, six fields with seconds first, or a macro such as `@daily`. It can be at most 1,000 characters long.
 - `cron` also accepts a shorter form such as `* *`. The parser fills in the missing leading fields with `*`, and reads the given fields as the last fields.
 - `* *` runs every minute. `0 3` is refused, because its `0` lands in the month field.
 - An expression that the parser rejects fails with `ScheduleInvalidProps`. So does an expression with no next run, such as `0 0 30 2 *`.

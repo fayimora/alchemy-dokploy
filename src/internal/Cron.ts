@@ -1,6 +1,14 @@
 import CronParser from "cron-parser";
 
 /**
+ * The longest expression the provider parses. cron-parser 4.9.0 expands
+ * each `*` in a list with no cap, so a long enough one exhausts the heap
+ * (GHSA-r9w7-75q6-r884). Six fields that list every value they take are
+ * shorter than this.
+ */
+export const MAX_CRON_LENGTH = 1000;
+
+/**
  * Whether Dokploy's scheduler would run `cron` in `timezone`, and when
  * first. Dokploy hands the row to node-schedule 2.1.1, which reads it with
  * cron-parser 4.9.0 in the row's time zone, UTC when it has none, and
@@ -8,6 +16,7 @@ import CronParser from "cron-parser";
  * for one run, or not at all; this provider takes neither.
  */
 export const nextRun = (cron: string, timezone: string | undefined) => {
+  if (cron.length > MAX_CRON_LENGTH) return { ok: false as const, reason: "too-long" as const };
   let expression;
   try {
     expression = CronParser.parseExpression(cron, { tz: timezone ?? "UTC" });
@@ -25,9 +34,10 @@ export const nextRun = (cron: string, timezone: string | undefined) => {
  * Whether `cron`, read in UTC as Dokploy's scheduler reads a backup's or a
  * volume backup's (see {@link backupRun}), has a run at or after `from`
  * and at or before `to`, both in milliseconds since the epoch. One that
- * cannot be read counts as having one.
+ * cannot be read, or is too long to, counts as having one.
  */
 export const runsBetween = (cron: string, from: number, to: number) => {
+  if (cron.length > MAX_CRON_LENGTH) return true;
   try {
     const expression = CronParser.parseExpression(cron, {
       tz: "UTC",
