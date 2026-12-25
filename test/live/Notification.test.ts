@@ -4,7 +4,14 @@ import * as NotificationApi from "../../src/api/notification.ts";
 import { Application } from "../../src/Application.ts";
 import { Notification, type NotificationProps } from "../../src/Notification.ts";
 import { Project } from "../../src/Project.ts";
-import { failureTag, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
+import {
+  failure,
+  failureTag,
+  guardResolvedCredentials,
+  liveTest,
+  since032,
+  TEST_PREFIX,
+} from "./helpers.ts";
 import { awaitNtfy, Ntfy, ntfyAlias, ntfyUrl, readTopic } from "./ntfy.ts";
 
 const { test } = liveTest();
@@ -140,6 +147,88 @@ test.provider(
       yield* stack.destroy();
       expect(yield* missing(moved.deploys.notificationId)).toBe("Dokploy.NotificationNotFound");
       expect(yield* missing(moved.hook.notificationId)).toBe("Dokploy.NotificationNotFound");
+    }),
+  { timeout: 600_000 },
+);
+
+/**
+ * A project `In` and a project `Out`, the ntfy server in `Out`, and a
+ * notification of deploys. `apps` adds a whoami application to each
+ * project; `scoped` limits the notification to `In`, or to `ids`.
+ */
+const twoProjects = (
+  alias: string,
+  change: {
+    readonly scoped: boolean;
+    readonly apps?: boolean;
+    readonly ids?: ReadonlyArray<string>;
+  },
+) =>
+  Effect.gen(function* () {
+    const inside = yield* Project("In", { name: `${TEST_PREFIX}notify-in` });
+    const outside = yield* Project("Out", { name: `${TEST_PREFIX}notify-out` });
+    yield* Ntfy(outside.defaultEnvironmentId, alias);
+    const alerts = yield* Notification("Scoped", {
+      events: { appDeploy: true },
+      channel: { type: "ntfy", serverUrl: ntfyUrl(alias), topic: `${alias}-scoped` },
+      ...(change.scoped ? { projectIds: change.ids ?? [inside.projectId] } : {}),
+    });
+    if (change.apps === true) {
+      for (const [id, project] of [
+        ["OutWeb", outside],
+        ["InWeb", inside],
+      ] as const) {
+        yield* Application(id, {
+          name: `${WEB}-${id}`,
+          environmentId: project.defaultEnvironmentId,
+          source: { type: "docker", image: WHOAMI },
+          rollout,
+        });
+      }
+    }
+    return { alerts, inside, outside };
+  });
+
+test.provider(
+  "reports only the declared projects, refuses an unknown one and clears the scope",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* guardResolvedCredentials;
+      const alias = ntfyAlias();
+      if (!(yield* since032)) {
+        const error = yield* failure(stack.deploy(twoProjects(alias, { scoped: true })));
+        expect(error).toMatchObject({ _tag: "Dokploy.DokployReleaseRequired" });
+        yield* stack.destroy();
+        return;
+      }
+      const first = yield* stack.deploy(twoProjects(alias, { scoped: true }));
+      yield* awaitNtfy;
+      const live = NotificationApi.one(first.alerts.notificationId);
+      expect(first.alerts.projectIds).toEqual([first.inside.projectId]);
+      expect((yield* live).projectIds).toEqual([first.inside.projectId]);
+
+      yield* stack.deploy(twoProjects(alias, { scoped: true, apps: true }));
+      const messages = yield* awaitWebMessages(`${alias}-scoped`, 0);
+      yield* Effect.sleep("5 seconds");
+      expect(messages).toHaveLength(1);
+      const all = yield* webMessages(`${alias}-scoped`);
+      expect(all.map((message) => message.body.includes(`${WEB}-InWeb`))).toEqual([true]);
+
+      // A mix of a known and an unknown project is refused before any write.
+      const ids = [first.inside.projectId, "alchemy-test-no-project"];
+      const refused = yield* failure(
+        stack.deploy(twoProjects(alias, { scoped: true, apps: true, ids })),
+      );
+      expect(refused).toMatchObject({
+        _tag: "Dokploy.NotificationProjectsNotFound",
+        projectIds: ["alchemy-test-no-project"],
+      });
+      expect((yield* live).projectIds).toEqual([first.inside.projectId]);
+
+      const cleared = yield* stack.deploy(twoProjects(alias, { scoped: false, apps: true }));
+      expect(cleared.alerts).not.toHaveProperty("projectIds");
+      expect((yield* live).projectIds).toBeNull();
+      yield* stack.destroy();
     }),
   { timeout: 600_000 },
 );

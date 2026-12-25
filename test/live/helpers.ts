@@ -16,6 +16,7 @@ import { mutation, query, whenNotFound } from "../../src/api/operation.ts";
 import * as OrganizationApi from "../../src/api/organization.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as RegistryApi from "../../src/api/registry.ts";
+import * as SettingsApi from "../../src/api/settings.ts";
 import * as SshKeyApi from "../../src/api/sshKey.ts";
 import * as TagApi from "../../src/api/tag.ts";
 import * as TelemetryApi from "../../src/api/telemetryProvider.ts";
@@ -25,6 +26,7 @@ import { served } from "../../src/internal/CertificateChain.ts";
 import { servedHosts } from "../../src/internal/CertificateCoverage.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { readInventory } from "../../src/internal/References.ts";
+import { isSince032 } from "../../src/internal/Release.ts";
 import { everywhere, vaultUsers } from "../../src/internal/VaultReferences.ts";
 import { apiClients, providers } from "../../src/Providers.ts";
 import {
@@ -87,6 +89,12 @@ export const guardResolvedCredentials = Effect.gen(function* () {
         : new TestTargetRefused({ message: "The target check could not run." }),
   });
 });
+
+/**
+ * Whether the test instance runs Dokploy v0.32.0 or later. A test of what
+ * only those releases have checks the refusal on an earlier one.
+ */
+export const since032 = Effect.map(SettingsApi.getDokployVersion(), isSince032);
 
 /**
  * Remove a test database and then its data volume, which Dokploy keeps,

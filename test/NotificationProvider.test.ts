@@ -622,6 +622,21 @@ describe("Notification drift repair", () => {
     }),
   );
 
+  test.provider("detects and repairs a scope changed in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.upgrade();
+      yield* stack.deploy(declare({ projectIds: ["p1"] }));
+      expect((yield* detect(stack)).resources.Alerts?.action).toBe("unchanged");
+      for (const changed of [null, ["other"]]) {
+        fake.notifications.get("n1")!.projectIds = changed;
+        expect((yield* detect(stack)).resources.Alerts?.action).toBe("drifted");
+        yield* repair(stack);
+        expect(fake.notifications.get("n1")!.projectIds).toEqual(["p1"]);
+      }
+    }),
+  );
+
   test.provider("detects and repairs the server threshold switch turned on alone", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -705,6 +720,196 @@ describe("Notification drift repair", () => {
       expect(alerts.notificationId).toBe("n2");
     }),
   );
+});
+
+describe("Notification projectIds", () => {
+  /** A Dokploy v0.32.0 with projects p1, p2 and p3. */
+  const upgraded = () => {
+    fake.reset();
+    fake.upgrade();
+    fake.serviceState.projects = ["p2", "p3"];
+  };
+  const scopeOf = () => fake.notifications.get("n1")!.projectIds;
+
+  for (const type of CHANNEL_TYPES) {
+    test.provider(`limits a ${type} notification, changes the scope and clears it`, (stack) =>
+      Effect.gen(function* () {
+        upgraded();
+        const channel = CHANNELS[type];
+        const alerts = yield* stack.deploy(declare({ channel, projectIds: ["p2", "p1"] }));
+        expect(alerts.projectIds).toEqual(["p1", "p2"]);
+        const update = `notification.update${capitalized(type)}`;
+        expect(fake.bodies(update).at(-1).projectIds).toEqual(["p1", "p2"]);
+        // The create sends every event off, so no scope yet.
+        expect(fake.bodies(`notification.create${capitalized(type)}`)[0]).toMatchObject(silent);
+        expect(scopeOf()).toEqual(["p1", "p2"]);
+
+        yield* stack.deploy(declare({ channel, projectIds: ["p3"] }));
+        expect(scopeOf()).toEqual(["p3"]);
+        const all = yield* stack.deploy(declare({ channel }));
+        expect(all).not.toHaveProperty("projectIds");
+        expect(fake.bodies(update).at(-1).projectIds).toBeNull();
+        expect(scopeOf()).toBeNull();
+      }),
+    );
+  }
+
+  test.provider("sees no change in another order or a repeat", (stack) =>
+    Effect.gen(function* () {
+      upgraded();
+      yield* stack.deploy(declare({ projectIds: ["p1", "p2"] }));
+      const writes = fake.writes();
+      yield* stack.deploy(declare({ projectIds: ["p2", "p1", "p2"] }));
+      fake.notifications.get("n1")!.projectIds = ["p2", "p1"];
+      yield* stack.deploy(declare({ projectIds: ["p1", "p2"] }));
+      expect(fake.writes()).toEqual(writes);
+      // A secret that changes with the order is still written.
+      const channel = ntfy({ accessToken: Redacted.make("next") });
+      yield* stack.deploy(declare({ projectIds: ["p2", "p1"], channel }));
+      expect(fake.writes()).toHaveLength(writes.length + 1);
+    }),
+  );
+
+  test.provider("writes back a scope changed in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      upgraded();
+      yield* stack.deploy(declare({ projectIds: ["p1"] }));
+      fake.notifications.get("n1")!.projectIds = null;
+      yield* stack.deploy(declare({ projectIds: ["p1"] }));
+      expect(scopeOf()).toEqual(["p1"]);
+      // Without the prop, every project is what the declaration says.
+      yield* stack.deploy(declare());
+      fake.notifications.get("n1")!.projectIds = ["p2"];
+      yield* stack.deploy(declare());
+      expect(scopeOf()).toBeNull();
+    }),
+  );
+
+  test.provider("refuses unknown projects before any write", (stack) =>
+    Effect.gen(function* () {
+      upgraded();
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ projectIds: ["p1", "nope", "gone"] })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationProjectsNotFound",
+        projectIds: ["gone", "nope"],
+      });
+      expect(error).not.toHaveProperty("notificationId");
+      expect(error.message).toContain("gone, nope. Nothing was written.");
+      expect(fake.writes()).toEqual([]);
+
+      yield* stack.deploy(declare({ projectIds: ["p1"] }));
+      const writes = fake.writes();
+      yield* Effect.flip(stack.deploy(declare({ projectIds: ["p1", "nope"] })));
+      expect(fake.writes()).toEqual(writes);
+    }),
+  );
+
+  test.provider("names the projects Dokploy dropped when it could not check first", (stack) =>
+    Effect.gen(function* () {
+      upgraded();
+      // Dokploy shows a member only its projects, so nothing is proved before.
+      fake.serviceState.role = "member";
+      const error = yield* Effect.flip(stack.deploy(declare({ projectIds: ["p1", "nope"] })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationProjectsNotFound",
+        projectIds: ["nope"],
+        notificationId: "n1",
+      });
+      expect(scopeOf()).toEqual(["p1"]);
+      expect((yield* stack.deploy(declare({ projectIds: ["p1"] }))).projectIds).toEqual(["p1"]);
+    }),
+  );
+
+  /** The types whose updates answer every failure with one text. */
+  const HIDING: ReadonlyArray<ChannelType> = ["telegram", "discord", "email", "resend"];
+  for (const type of CHANNEL_TYPES) {
+    const hides = HIDING.includes(type);
+    test.provider(
+      `${hides ? "keeps the plain failure" : "names every id"} when Dokploy has none of them for a ${type} channel`,
+      (stack) =>
+        Effect.gen(function* () {
+          upgraded();
+          fake.serviceState.role = "member";
+          const channel = CHANNELS[type];
+          const error: any = yield* Effect.flip(
+            stack.deploy(declare({ channel, projectIds: ["nope", "gone"] })),
+          );
+          // The silent row the create made is there, not written.
+          expect(scopeOf()).toBeNull();
+          expect(fake.notifications.get("n1")!.appBuildError).toBe(false);
+          if (hides) {
+            expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+            return;
+          }
+          expect(error).toMatchObject({
+            _tag: "Dokploy.NotificationProjectsNotFound",
+            projectIds: ["gone", "nope"],
+            notificationId: "n1",
+            refused: true,
+          });
+          expect(error.message).toContain("notification n1 was not changed");
+          expect(error.message).not.toContain("Nothing was written");
+        }),
+    );
+  }
+
+  test.provider("keeps the id of a project deleted since", (stack) =>
+    Effect.gen(function* () {
+      upgraded();
+      yield* stack.deploy(declare({ projectIds: ["p1", "p2"] }));
+      fake.serviceState.projects = [];
+      yield* stack.deploy(declare({ projectIds: ["p1", "p2"], events: { appBuildError: true } }));
+      expect(scopeOf()).toEqual(["p1", "p2"]);
+    }),
+  );
+
+  test.provider("refuses the scope before v0.32.0, with nothing sent", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const error = yield* Effect.flip(stack.deploy(declare({ projectIds: ["p1"] })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DokployReleaseRequired",
+        feature: "Notification projectIds",
+        version: "v0.31.4",
+        required: "v0.32.0",
+      });
+      expect(fake.writes()).toEqual([]);
+      yield* stack.deploy(declare());
+      const writes = fake.writes();
+      expect(fake.bodies("notification.updateNtfy")[0]).not.toHaveProperty("projectIds");
+      yield* Effect.flip(stack.deploy(declare({ projectIds: ["p1"] })));
+      expect(fake.writes()).toEqual(writes);
+    }),
+  );
+
+  test.provider("sees no drift in an upgrade to v0.32.0", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const before = yield* stack.deploy(declare());
+      const writes = fake.writes();
+      fake.upgrade();
+      expect(yield* stack.deploy(declare())).toEqual(before);
+      expect(fake.writes()).toEqual(writes);
+    }),
+  );
+
+  for (const projectIds of [[], [""], "p1", [7]]) {
+    test.provider(`refuses projectIds ${JSON.stringify(projectIds)}`, (stack) =>
+      Effect.gen(function* () {
+        upgraded();
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ projectIds: projectIds as never })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NotificationInvalidProps",
+          field: "projectIds",
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
 });
 
 describe("Notification channel type changes", () => {

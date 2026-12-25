@@ -10,6 +10,7 @@ import {
   type ErrorRule,
   type SdkFailure,
 } from "./operation.ts";
+import { withUnlisted } from "./sdkGaps.ts";
 
 // Every read of a notification answers its channel's secrets in plain text:
 // webhook URLs, tokens, the SMTP password, the Resend key, custom headers
@@ -67,6 +68,36 @@ export class NotificationInputRefused extends Data.TaggedError("Dokploy.Notifica
 > {
   override get message() {
     return "Dokploy refused the notification's fields, so nothing was written.";
+  }
+}
+
+/**
+ * `projectIds` names projects Dokploy does not have in the organization.
+ * Dokploy drops such ids without a word, and refuses a write none of whose
+ * ids it has (`findNotificationProjectIds` in
+ * `P/services/notification.ts`). With no `notificationId`, nothing was
+ * written.
+ *
+ * Its Telegram, Discord, email and Resend updates answer every failure with
+ * one text, so there such a refusal stays a `RequestFailed`.
+ */
+export class NotificationProjectsNotFound extends Data.TaggedError(
+  "Dokploy.NotificationProjectsNotFound",
+)<{
+  readonly projectIds: ReadonlyArray<string>;
+  /** The notification a write went to. */
+  readonly notificationId?: string;
+  /** Dokploy refused that write. Absent when it stored the write without the ids. */
+  readonly refused?: true;
+}> {
+  override get message() {
+    const written =
+      this.notificationId === undefined
+        ? "Nothing was written."
+        : this.refused === true
+          ? `Dokploy refused the write, so notification ${this.notificationId} was not changed; one this deploy just created has every event off.`
+          : `Dokploy left them out of notification ${this.notificationId}, which reports only the other projects.`;
+    return `The projectIds prop of a Dokploy Notification names projects this organization does not have: ${this.projectIds.join(", ")}. ${written} Correct the ids and deploy again.`;
   }
 }
 
@@ -210,7 +241,11 @@ const FIELDS = {
   teams: (c: ChannelFields["teams"]) => ({ webhookUrl: secret(c.webhookUrl) }),
 };
 
-/** The name and every switch, which a create and a full update both send. */
+/**
+ * The name and every switch, which a create and a full update both send. A
+ * full update also carries the scope in here, which every update passes on
+ * whole (see {@link withUnlisted}).
+ */
 type Head = { readonly name: string } & Events;
 
 type Write<T extends ChannelType> = {
@@ -346,10 +381,18 @@ export const update = <T extends ChannelType>(input: {
   readonly name: string;
   readonly events: Events;
   readonly channel: ChannelOf<T>;
+  /**
+   * The projects whose events it reports, `null` for all. Left out, the
+   * stored scope stays; releases before v0.32.0 have none and drop it.
+   */
+  readonly projectIds?: ReadonlyArray<string> | null;
 }) =>
   WRITES[input.channel.type]
     .update(
-      { notificationId: input.notificationId, name: input.name, ...input.events },
+      withUnlisted(
+        { notificationId: input.notificationId, name: input.name, ...input.events },
+        input.projectIds === undefined ? {} : { projectIds: input.projectIds },
+      ),
       input.channelId,
       input.channel,
     )
@@ -358,6 +401,15 @@ export const update = <T extends ChannelType>(input: {
         procedure("update", input.channel.type),
         Schema.Unknown,
         missing(input.notificationId),
+        whenBadRequest(
+          /^None of the selected projects exist in this organization$/,
+          () =>
+            new NotificationProjectsNotFound({
+              projectIds: input.projectIds ?? [],
+              notificationId: input.notificationId,
+              refused: true,
+            }),
+        ),
         typeMismatch(input.notificationId, input.channel.type),
         whenKnown(
           "InternalServerError",
@@ -416,6 +468,11 @@ const NotificationHead = {
 export const NotificationDetail = Schema.Struct({
   ...NotificationHead,
   organizationId: Schema.String,
+  /**
+   * The projects whose events it reports, `null` for all. Absent before
+   * Dokploy v0.32.0. Ids of deleted projects stay in it.
+   */
+  projectIds: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   ...EventFields,
   ...ChannelIds,
   slack: ChannelRow({ channel: NullOrString }),

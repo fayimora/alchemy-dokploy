@@ -1,7 +1,14 @@
 import { readFileSync } from "node:fs";
 import { CHANNEL_TYPES, EVENTS, type ChannelType } from "../src/api/notification.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { EMPTY, fakeServices, intercepted, lost, type Intercept } from "./fakeReferences.ts";
+import {
+  EMPTY,
+  fakeServices,
+  intercepted,
+  lost,
+  PROJECT_ID,
+  type Intercept,
+} from "./fakeReferences.ts";
 import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
@@ -15,7 +22,11 @@ export { lost, type Intercept };
 // with no channel field fails with a 500 `No values to set`, except ntfy,
 // whose token is always written, as sent or null. Telegram, Discord, email
 // and Resend updates answer every failure with the same 400. A removal
-// leaves the channel row behind. Every request is recorded.
+// leaves the channel row behind. `upgrade()` turns the instance into
+// v0.32.0, whose rows hold `projectIds`: a write keeps the ids of projects
+// the organization has and those the row held, drops the others, and refuses
+// a list with none left; an earlier release drops the field
+// (`findNotificationProjectIds`). Every request is recorded.
 
 export const NOTIFY_CANARY = "alchemy-test-notify-canary-c46a";
 
@@ -49,6 +60,8 @@ const WRAPPED: ReadonlyArray<ChannelType> = ["telegram", "discord", "email", "re
 
 const capitalized = (type: ChannelType) => `${type[0]!.toUpperCase()}${type.slice(1)}`;
 
+const NO_PROJECT = "None of the selected projects exist in this organization";
+
 /** A notification row as Dokploy stores it, without its channel. */
 export type NotificationRecord = Record<string, any> & {
   notificationId: string;
@@ -68,7 +81,21 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
   /** Channel rows by their id, orphans included. */
   const channels = new Map<string, Record<string, unknown>>();
   const intercepts: Record<string, Intercept> = {};
-  const state = { ids: 0 };
+  const state = { ids: 0, version: "v0.31.4" };
+  const scoped = () => state.version === "v0.32.0";
+
+  /** The `projectIds` a write stores, or `undefined` when it leaves them. */
+  const scope = (body: Record<string, any>, held: ReadonlyArray<string>) => {
+    if (!scoped() || body.projectIds === undefined) return {};
+    if (body.projectIds === null) return { projectIds: null };
+    const known = [PROJECT_ID, ...services.serviceState.projects, ...held];
+    return { projectIds: body.projectIds.filter((id: string) => known.includes(id)) };
+  };
+
+  const upgrade = () => {
+    state.version = "v0.32.0";
+    for (const row of notifications.values()) row.projectIds = null;
+  };
 
   const detail = (row: NotificationRecord) => ({
     ...row,
@@ -109,6 +136,7 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
       ...Object.fromEntries(CHANNEL_TYPES.map((other) => [`${other}Id`, null])),
       [`${type}Id`]: channelId,
       organizationId: "org-1",
+      ...(scoped() ? { projectIds: null } : {}),
       ...change,
     });
   };
@@ -117,7 +145,11 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
     if (typeof body.name !== "string") {
       return refusal(`notification.create${capitalized(type)}`, 400, "Input validation failed");
     }
-    add(type, `n${++state.ids}`, head(body), pick(type, body));
+    const projects = scope(body, []);
+    if (projects.projectIds?.length === 0) {
+      return refusal(`notification.create${capitalized(type)}`, 400, NO_PROJECT);
+    }
+    add(type, `n${++state.ids}`, { ...head(body), ...projects }, pick(type, body));
     return EMPTY;
   };
 
@@ -130,6 +162,8 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
     if (row[`${type}Id`] !== body[`${type}Id`]) {
       return refused(failure(procedure, 401, "You are not authorized to update this notification"));
     }
+    const projects = scope(body, row.projectIds ?? []);
+    if (projects.projectIds?.length === 0) return refused(refusal(procedure, 400, NO_PROJECT));
     // Dokploy writes `accessToken ?? null`, so an ntfy update always sets it.
     const fields =
       type === "ntfy"
@@ -137,13 +171,14 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
         : pick(type, body);
     if (Object.keys(fields).length === 0)
       return refused(failure(procedure, 500, "No values to set"));
-    Object.assign(row, head(body));
+    Object.assign(row, head(body), projects);
     Object.assign(channels.get(body[`${type}Id`])!, fields);
     return EMPTY;
   };
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
     ...services.routes,
+    "settings.getDokployVersion": () => ok(state.version),
     ...Object.fromEntries(
       CHANNEL_TYPES.flatMap((type) => [
         [`notification.create${capitalized(type)}`, create(type)],
@@ -180,6 +215,7 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     state.ids = 0;
+    state.version = "v0.31.4";
   };
   return {
     ...fake,
@@ -189,6 +225,7 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
     intercepts,
     writes,
     addNotification: add,
+    upgrade,
     reset,
   };
 };

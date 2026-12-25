@@ -292,6 +292,7 @@ export { NukeOriginMismatch } from "./internal/NukeOrigin.ts";
 export { AbsenceNotConfirmed, ObjectGone } from "./internal/Gone.ts";
 export { DestroyUnfinished } from "./internal/StateRow.ts";
 export { TargetMismatch, UntestedDokployVersion } from "./internal/Target.ts";
+export { DokployReleaseRequired, type ReleaseFeature } from "./internal/Release.ts";
 export {
   Domain,
   DomainAdoptionWithdrawn,
@@ -677,6 +678,7 @@ export {
 export {
   NotificationInputRefused,
   NotificationNotFound,
+  NotificationProjectsNotFound,
   NotificationTypeMismatch,
 } from "./api/notification.ts";
 export {

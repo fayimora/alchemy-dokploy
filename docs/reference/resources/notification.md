@@ -2,7 +2,7 @@
 
 Messages that Dokploy sends to one channel when chosen events happen.
 
-Dokploy scopes a notification to no project. A notification hears every service of its organization, with the exceptions under [Events](#events).
+A notification hears every service of its organization, with the exceptions under [Events](#events). On Dokploy v0.32.0 and later, `projectIds` limits it to [chosen projects](#projects).
 
 ```ts
 yield* Dokploy.Notification("Deploys", {
@@ -14,6 +14,7 @@ yield* Dokploy.Notification("Deploys", {
     accessToken: Redacted.make(token), // optional
     priority: 3, // default 3
   },
+  projectIds: [project.projectId], // optional; left out, every project
 });
 ```
 
@@ -69,6 +70,25 @@ Most events reach only the notifications of the organization that they happen in
 - The scheduled Docker cleanup of Dokploy's own server goes to the organization of the first owner that Dokploy finds.
 - A remote server's cleanup goes to that server's organization.
 
+## Projects
+
+`projectIds` is a list of at least one project id. It needs Dokploy v0.32.0 or later. The provider refuses it on an earlier release with `DokployReleaseRequired` before it sends anything, because that release would drop the list and notify about every project.
+
+The list limits these events:
+
+- `appDeploy` and `appBuildError`, for applications and Compose services.
+- `databaseBackup`
+- `volumeBackup`
+
+The other events ignore it, because they belong to no project. A notification with `projectIds` and `dockerCleanup: true` still reports every cleanup.
+
+- If you leave the prop out, the notification hears every project. If you remove the prop, the next deploy clears the list in Dokploy.
+- The order of the ids does not matter, and neither does an id that you give twice.
+- A list that someone changed in the dashboard shows as drift. Repair or the next deploy writes the declared list back.
+- Dokploy silently drops an id that the organization does not have. The provider therefore checks the ids before it writes, and fails with `NotificationProjectsNotFound`, which names the missing ids. With a member's API key it cannot list every project, so it finds a dropped id only in the row it reads after the write. The notification then hears only the other projects.
+- If Dokploy has none of the listed projects, it refuses the write. That also fails with `NotificationProjectsNotFound`, which then names every declared id and the notification. Dokploy hides this refusal for Telegram, Discord, email, and Resend channels, so there the deploy fails with `RequestFailed`. The provider can only meet this refusal with a member's API key, because it checks the ids first with an owner's or an admin's. On a first deploy, the notification then exists with every event off, and the next deploy finishes it.
+- Dokploy keeps the id of a project that is deleted later. The notification never widens to every project.
+
 ## Secrets
 
 - The provider sends secrets with every write and never reads them back.
@@ -84,7 +104,7 @@ A create runs these steps:
 1. The provider records a random token in state.
 2. It sends the notification with every event off and the token as its `name`. A create that lands after its answer was lost therefore sends nothing.
 3. It finds the row by that token and its channel type, never by a name, because Dokploy answers a create with no id.
-4. It sends a full write with the ownership marker as `name`, every event, and every channel field, secrets included.
+4. It sends a full write with the ownership marker as `name`, every event, `projectIds`, and every channel field, secrets included.
 5. It reads the row. A switch that the row does not hold fails with `NotificationWriteNotApplied`. So does a field that is not a secret and that the row does not hold.
 
 The dashboard shows the marker as the notification's name.
@@ -134,6 +154,7 @@ A notification under `RemovalPolicy.retain()` cannot change type, because the en
 | `type` | The channel type. |
 | `channelId` | The id of the channel row. |
 | `events` | The event switches. |
+| `projectIds` | The projects it is limited to, sorted. Absent when it hears every project. |
 | `settings` | The channel's fields that are not secrets. |
 | `target` | The Dokploy instance. |
 | `markerValue` | The ownership marker. |

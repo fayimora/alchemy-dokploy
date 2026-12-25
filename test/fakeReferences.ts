@@ -106,7 +106,11 @@ export const fakeServices = () => {
   const applications = new Map<string, ServiceRecord>();
   const composes = new Map<string, ServiceRecord>();
   const servers = new Map<string, ServerRecord>();
-  const state = { role: "owner" };
+  const state = {
+    role: "owner",
+    /** Projects without services, besides {@link PROJECT_ID}. */
+    projects: [] as Array<string>,
+  };
 
   const serviceOne =
     (map: Map<string, ServiceRecord>, key: "applicationId" | "composeId", procedure: string) =>
@@ -172,6 +176,15 @@ export const fakeServices = () => {
             },
           ],
         },
+        ...state.projects.map((projectId) => ({
+          projectId,
+          name: projectId,
+          description: null,
+          organizationId: "org-1",
+          env: "",
+          projectTags: [],
+          environments: [],
+        })),
       ]),
   };
 
@@ -210,6 +223,7 @@ export const fakeServices = () => {
     composes.clear();
     servers.clear();
     state.role = "owner";
+    state.projects = [];
   };
 
   return {

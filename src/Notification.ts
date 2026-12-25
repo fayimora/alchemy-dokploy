@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isResolved } from "alchemy/Diff";
+import { havePropsChanged, isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
@@ -7,6 +7,8 @@ import { Stage } from "alchemy/Stage";
 import { Data, Effect, Result } from "effect";
 import * as NotificationApi from "./api/notification.ts";
 import type { ChannelType, Event } from "./api/notification.ts";
+import * as ProjectApi from "./api/project.ts";
+import * as UserApi from "./api/user.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import {
@@ -21,6 +23,7 @@ import {
 } from "./internal/NotificationChannels.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
+import { requireRelease } from "./internal/Release.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
@@ -52,10 +55,16 @@ const NOTIFICATION_EVENTS: ReadonlyArray<NotificationEvent> = [
 export interface NotificationProps {
   /**
    * Which events send a message. Each defaults to `false`; at least one
-   * must be `true`. A notification hears every service of the
-   * organization: Dokploy scopes it to no project.
+   * must be `true`.
    */
   events: { readonly [K in NotificationEvent]?: boolean };
+  /**
+   * The projects whose `appDeploy`, `appBuildError`, `databaseBackup` and
+   * `volumeBackup` events send a message, at least one. Left out, every
+   * project of the organization. The other events ignore it. Order and
+   * repeats do not matter. Needs Dokploy v0.32.0.
+   */
+  projectIds?: ReadonlyArray<string>;
   /**
    * Where messages go. Secrets are `Redacted`: sent with every write and
    * never read back, so one changed in the dashboard is not seen. Changing
@@ -74,6 +83,8 @@ export interface NotificationAttributes {
    * row has it on, which every write turns off.
    */
   events: { readonly [K in NotificationEvent]: boolean } & { readonly serverThreshold?: true };
+  /** The projects it is limited to, sorted. Absent when it hears every project. */
+  projectIds?: ReadonlyArray<string>;
   /** The channel's fields that are not secrets. */
   settings: ChannelSettings;
   /** The Dokploy instance and organization the notification lives in. */
@@ -114,8 +125,8 @@ export type Notification = Resource<
 /**
  * A Dokploy notification: messages sent to one channel (Slack, Telegram,
  * Discord, email, Resend, Gotify, ntfy, Mattermost, Pushover, a custom
- * endpoint, Lark or Teams) when the chosen events happen anywhere in the
- * organization.
+ * endpoint, Lark or Teams) when the chosen events happen in the
+ * organization, or only in the projects `projectIds` names.
  *
  * Ownership is the row's `name`, which holds the marker, so the dashboard
  * shows the marker as its name. A change of channel type replaces the
@@ -309,6 +320,8 @@ export class NotificationRenameUnsupported extends Data.TaggedError(
 export interface DesiredNotification {
   readonly events: NotificationAttributes["events"];
   readonly channel: NotificationApi.Channel;
+  /** Sorted, each once; `null` for every project. */
+  readonly projectIds: ReadonlyArray<string> | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -338,6 +351,24 @@ const checkEvents = (value: unknown) => {
     : Effect.fail(invalid("events", "must turn at least one event on."));
 };
 
+/** A scope as state and comparisons hold it: sorted, each id once, `null` for every project. */
+const scopeOf = (projectIds: ReadonlyArray<string> | null | undefined) =>
+  projectIds == null ? null : [...new Set(projectIds)].sort();
+
+const checkProjectIds = (value: unknown) =>
+  value === undefined
+    ? Effect.succeed(null)
+    : Array.isArray(value) &&
+        value.length > 0 &&
+        value.every((id): id is string => typeof id === "string" && id.trim() !== "")
+      ? Effect.succeed(scopeOf(value))
+      : Effect.fail(
+          invalid(
+            "projectIds",
+            "must be a list of at least one project id. Leave it out to hear every project.",
+          ),
+        );
+
 /**
  * Check the props before any request. Fails with the first refusal, which
  * names a field and never a value.
@@ -351,9 +382,10 @@ export const checkProps = Effect.fn(function* (props: NotificationProps) {
     });
   }
   const events = yield* checkEvents(props.events);
+  const projectIds = yield* checkProjectIds(props.projectIds);
   const checked = checkChannel(props.channel);
   if ("field" in checked) return yield* invalid(checked.field, checked.reason);
-  return { events, channel: checked.channel } satisfies DesiredNotification;
+  return { events, channel: checked.channel, projectIds } satisfies DesiredNotification;
 });
 
 /** The name a create sends: a random token only this attempt knows. */
@@ -390,6 +422,31 @@ const unappliedEvents = (
     (event) => `events.${event}`,
   );
 
+/** Whether the row holds the scope; one of a release before v0.32.0 hears every project. */
+const holdsScope = (
+  live: NotificationApi.NotificationDetail,
+  projectIds: DesiredNotification["projectIds"],
+) => JSON.stringify(scopeOf(live.projectIds)) === JSON.stringify(projectIds);
+
+/**
+ * Fail unless Dokploy would keep every id of the scope: the organization
+ * has the project, or the row already holds the id, which Dokploy then
+ * keeps after the project is deleted. Only an owner's or an admin's API key
+ * lists every project; with another the read after the write decides.
+ */
+const refuseUnknownProjects = Effect.fn(function* (
+  projectIds: DesiredNotification["projectIds"],
+  held: ReadonlyArray<string>,
+) {
+  if (projectIds === null || projectIds.every((id) => held.includes(id))) return;
+  const { role } = yield* UserApi.get();
+  if (role !== "owner" && role !== "admin") return;
+  const known = new Set([...held, ...(yield* ProjectApi.all()).map((row) => row.projectId)]);
+  const unknown = projectIds.filter((id) => !known.has(id));
+  if (unknown.length > 0)
+    return yield* new NotificationApi.NotificationProjectsNotFound({ projectIds: unknown });
+});
+
 /** The fields of the full write the row does not hold, secrets aside. */
 const unapplied = (
   live: NotificationApi.NotificationDetail,
@@ -398,8 +455,15 @@ const unapplied = (
 ) => [
   ...(live.name === name ? [] : ["name"]),
   ...unappliedEvents(live, switches(desired.events)),
+  ...(holdsScope(live, desired.projectIds) ? [] : ["projectIds"]),
   ...unappliedSettings(live, desired.channel),
 ];
+
+/** The scope in attributes: absent for every project, as on releases without one. */
+const scopeAttribute = (projectIds: ReadonlyArray<string> | null | undefined) => {
+  const scope = scopeOf(projectIds);
+  return scope === null ? {} : { projectIds: scope };
+};
 
 const currentOwner = Effect.fn(function* (logicalId: string) {
   const stack = yield* Stack;
@@ -462,6 +526,7 @@ const toAttributes = (
   type: live.notificationType,
   channelId: NotificationApi.channelIdOf(live) ?? "",
   events: eventsOf(live),
+  ...scopeAttribute(live.projectIds),
   settings: liveSettings(live) ?? {},
   target,
 });
@@ -572,9 +637,9 @@ const retainedGeneration = Effect.fn(function* (fqn: string) {
 
 /**
  * Bring the notification to the props: read it, check the witness and the
- * channel, then write the name, every switch and every channel field,
- * secrets included, and read it back. Secrets are never read, so the write
- * is sent every time.
+ * channel, then write the name, every switch, the scope and every channel
+ * field, secrets included, and read it back. Secrets are never read, so the
+ * write is sent every time.
  */
 const converge = Effect.fn(function* (input: {
   readonly current: Recorded & { readonly notificationId: string };
@@ -596,6 +661,7 @@ const converge = Effect.fn(function* (input: {
     return yield* new NotificationOwnershipChanged({ notificationId, reason: "channel" });
   }
   const channelId = NotificationApi.channelIdOf(live)!;
+  yield* refuseUnknownProjects(desired.projectIds, live.projectIds ?? []);
   yield* target.assertWritable;
   yield* NotificationApi.update({
     notificationId,
@@ -603,6 +669,9 @@ const converge = Effect.fn(function* (input: {
     name: expected,
     events: switches(desired.events),
     channel: desired.channel,
+    // `null` clears a scope. A row without the field is of a release that
+    // has none, where a declared scope was refused already.
+    ...(live.projectIds === undefined ? {} : { projectIds: desired.projectIds }),
   });
   const written = yield* readLive;
   if (
@@ -611,6 +680,14 @@ const converge = Effect.fn(function* (input: {
   ) {
     return yield* new NotificationOwnershipChanged({ notificationId, reason: "channel" });
   }
+  const stored = written.projectIds ?? [];
+  const dropped = desired.projectIds?.filter((id) => !stored.includes(id)) ?? [];
+  if (dropped.length > 0) {
+    return yield* new NotificationApi.NotificationProjectsNotFound({
+      notificationId,
+      projectIds: dropped,
+    });
+  }
   const fields = unapplied(written, expected, desired);
   if (fields.length > 0) return yield* new NotificationWriteNotApplied({ notificationId, fields });
   return {
@@ -618,6 +695,7 @@ const converge = Effect.fn(function* (input: {
     type: desired.channel.type,
     channelId,
     events: desired.events,
+    ...scopeAttribute(desired.projectIds),
     settings: settingsOf(desired.channel),
     target: current.target,
     markerValue: expected,
@@ -641,9 +719,11 @@ const observe = Effect.fn(function* (fqn: string, recorded: NotificationAttribut
   if (!sameChannel(live, recorded)) {
     return yield* new NotificationOwnershipChanged({ notificationId, reason: "channel" });
   }
+  const { projectIds: _, ...rest } = recorded;
   return {
-    ...recorded,
+    ...rest,
     events: eventsOf(live),
+    ...scopeAttribute(live.projectIds),
     settings: liveSettings(live) ?? {},
   } satisfies NotificationAttributes;
 });
@@ -661,7 +741,7 @@ export const NotificationProvider = () =>
     // comparing each one with ===.
     stables: ["notificationId", "channelId"],
 
-    diff: Effect.fn(function* ({ fqn, news, output }) {
+    diff: Effect.fn(function* ({ fqn, olds, news, output }) {
       yield* refuseRename(
         fqn,
         (formerFqns) => new NotificationRenameUnsupported({ fqn, formerFqns }),
@@ -671,6 +751,9 @@ export const NotificationProvider = () =>
       // credential in a field it shows. Props not resolved yet are checked
       // at apply.
       const desired = isResolved(news) ? yield* checkProps(news as NotificationProps) : undefined;
+      if (desired !== undefined && desired.projectIds !== null) {
+        yield* requireRelease("Notification projectIds");
+      }
       if (output === undefined) return undefined;
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
@@ -705,7 +788,16 @@ export const NotificationProvider = () =>
       const changed =
         (yield* drifted(recorded, desired)) ||
         (yield* strays(recorded, recorded.notificationId)).length > 0;
-      return changed ? { action: "update" as const } : undefined;
+      if (changed) return { action: "update" as const };
+      // The same projects in another order, or named twice, are no change.
+      const scoped = (props: NotificationProps) => ({
+        ...props,
+        projectIds: scopeOf(props.projectIds),
+      });
+      return olds !== undefined &&
+        !havePropsChanged(scoped(olds as NotificationProps), scoped(news as NotificationProps))
+        ? { action: "noop" as const }
+        : undefined;
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
@@ -779,6 +871,8 @@ export const NotificationProvider = () =>
       if (stamp.instanceId === undefined) {
         return yield* new NotificationUnsupported({ reason: "cloud", notificationId: undefined });
       }
+      // An older release would drop the scope and report every project.
+      if (desired.projectIds !== null) yield* requireRelease("Notification projectIds");
       const owner = yield* currentOwner(fqn);
       const retained = yield* retainedGeneration(fqn);
       if (retained !== undefined) {
@@ -810,6 +904,7 @@ export const NotificationProvider = () =>
           type: desired.channel.type,
         };
         yield* target.assertWritable;
+        yield* refuseUnknownProjects(desired.projectIds, []);
         if (!(yield* checkpoint(attempt))) return yield* new NotificationRepairNeedsDeploy({ fqn });
         // Every event off until the full write, so a create that lands
         // while its answer is lost sends nothing.
