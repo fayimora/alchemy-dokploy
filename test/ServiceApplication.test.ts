@@ -298,6 +298,10 @@ describe("Service create", () => {
       trpc(401, "UNAUTHORIZED", "You don't have access to this project"),
     ],
     [
+      "no access to the environment",
+      trpc(401, "UNAUTHORIZED", "You don't have access to this environment"),
+    ],
+    [
       "an instance that builds only on remote servers",
       trpc(401, "UNAUTHORIZED", "You need to use a server to create an application"),
     ],

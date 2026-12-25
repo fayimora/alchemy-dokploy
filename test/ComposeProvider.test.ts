@@ -1101,6 +1101,8 @@ describe("Compose registry logins", () => {
         ["v0.31.10", "registry"],
         ["v0.31.11", "127.1:1234"],
         ["v0.31.12", "http://private-user:secret@registry.example.com"],
+        ["v0.31.13", "registry"],
+        ["v0.32.0", "10.2.3.4"],
       ] as const) {
         onRelease(version);
         fake.intercepts["registry.all"] = () =>

@@ -28,7 +28,7 @@ These schedules fail with `BackupInvalidProps`:
 
 `databaseRevision` takes the database's `passwordRevision`.
 
-- Dokploy's job keeps the password that it was scheduled with. A password change would therefore leave the job dumping with the old password.
+- Through v0.31.12, Dokploy's job keeps the password that it was scheduled with. A password change would therefore leave the job dumping with the old password. Starting with v0.31.13, each run reads the current password.
 - A new revision rewrites the backup, which schedules the job again with the new password.
 - `databaseRevision` is required for MySQL, MariaDB, and Mongo, whose dumps log in with a password.
 - `databaseRevision` is optional for Postgres, whose dump logs in over `localhost`.
@@ -115,7 +115,7 @@ The folder holds the prefix and the database's `appName`. The panel version dete
 | Dokploy version | Folder |
 | --- | --- |
 | v0.31.4 through v0.31.7 | `<database appName>/<prefix>/` |
-| v0.31.8 through v0.31.12 | `<prefix>/<database appName>/` |
+| v0.31.8 and later | `<prefix>/<database appName>/` |
 
 With `prefix: "production/my-app"` and a database whose `appName` is `app-pg-x1y2z3`, v0.31.7 writes to `app-pg-x1y2z3/production/my-app/`, and v0.31.8 writes to `production/my-app/app-pg-x1y2z3/`.
 
@@ -173,7 +173,9 @@ Drift repair does not change the prefix, because it cannot record the new prefix
 
 ### Files
 
-Through v0.31.7, each dump is `<markerValue>-<time>.sql.gz`. Starting with v0.31.8, the name is `<backup appName>-<markerValue>-<time>.sql.gz`. Mongo uses `.bson.gz`. Encrypted destinations add `.bin`.
+Through v0.31.7, each dump is `<markerValue>-<time>.sql.gz`. Starting with v0.31.8, the name is `<backup appName>-<markerValue>-<time>.sql.gz`. Starting with v0.32.0, it is `<markerValue>-<time>-<id>.sql.gz`, where `<id>` is the last part of the backup's `appName`. Mongo uses `.bson.gz`. Encrypted destinations add `.bin`.
+
+An upgrade does not rename older dumps. Dokploy lists the dumps with the old and the new names.
 
 ## Writes
 

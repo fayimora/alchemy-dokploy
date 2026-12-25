@@ -323,7 +323,7 @@ export const fakeBackup = () => {
       delete row.destination;
       backups.set(backupId, row);
       register(row);
-      return ["v0.31.11", "v0.31.12"].includes(state.version)
+      return ["v0.31.11", "v0.31.12", "v0.31.13", "v0.32.0"].includes(state.version)
         ? ok(row)
         : fixtureReply("backups/backup/backup.create");
     },

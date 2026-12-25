@@ -76,9 +76,10 @@ interface BackupCommonProps {
 
 interface WithRevision {
   /**
-   * Pass the database's `passwordRevision` output. Dokploy's job keeps the
-   * password it was scheduled with, and a change of this value rewrites the
-   * backup, which schedules the job again with the database's new password.
+   * Pass the database's `passwordRevision` output. Through v0.31.12
+   * Dokploy's job keeps the password it was scheduled with, and a change of
+   * this value rewrites the backup, which schedules the job again with the
+   * database's new password.
    */
   databaseRevision: string | undefined;
 }
@@ -700,7 +701,8 @@ interface RecordedPlace {
 // `mariadb.ts:48-50`, `mongo.ts:46-48`). A manual run reads the database
 // row as it is then (`routers/backup.ts:326-464`); a scheduled job keeps
 // the row it was scheduled with, which a write of the backup reads again
-// (`utils/backups/utils.ts:16-54`, `routers/backup.ts:217-264`).
+// (`utils/backups/utils.ts:16-54`, `routers/backup.ts:217-264`), and from
+// v0.31.13 on reads the row at each run.
 
 /**
  * Fail unless the backup row shows its database where state recorded it:

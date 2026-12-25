@@ -155,7 +155,7 @@ If any check fails, the provider sends no setup. After the checks, it lists the 
 #### What happens after the provider sends a setup
 
 1. The provider records the send in state, then sends the setup once. Dokploy holds the request open while the script runs, about a minute on a fresh cx23. The provider waits up to 10 minutes for the request.
-2. The script needs root or passwordless sudo. It installs Docker, starts a Swarm, creates the network and directory, and starts Traefik.
+2. The script needs root or passwordless sudo. It installs Docker, starts a Swarm, creates the network and directory, and starts Traefik. From v0.31.13 on, Dokploy then also runs its monitoring agent on the server, as the Swarm service `dokploy-agent`.
 3. The provider ignores the response. Dokploy responds the same way if the script finishes or stops halfway. The provider waits for the setup rows to finish.
 4. On the first listing with ended rows, the provider records the oldest listed row as the setup it sent. The last list before the send contained no rows. State keeps the deployment id, status, and creation time.
 

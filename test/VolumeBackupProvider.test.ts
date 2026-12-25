@@ -3345,7 +3345,7 @@ describe("VolumeBackup prefix", () => {
     }),
   );
 
-  for (const version of ["v0.31.4", "v0.31.12"]) {
+  for (const version of ["v0.31.4", "v0.31.12", "v0.32.0"]) {
     test.provider(
       `shares the folder with the generation it replaces for another volume on ${version}`,
       (stack) =>

@@ -376,7 +376,8 @@ const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => vo
  * The dumps Dokploy lists for this backup, newest first, with their sizes
  * and times. Names retain any backup appName prefix and `.bin` suffix for
  * encrypted dumps. Before v0.31.8 Dokploy lists all dumps in the folder;
- * later versions match the backup's appName or a legacy file name.
+ * later versions match the backup's appName, from v0.32.0 on the id it ends
+ * in, which then ends the file name, or a legacy file name.
  * The listing is sent once: a lost answer fails, and calling this again
  * repeats every check before it is sent again. For a backup on a remote
  * server, an empty folder is reported only once the destination's bucket

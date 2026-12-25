@@ -7,6 +7,7 @@ import { MongoClient } from "mongodb";
 import * as BackupApi from "../../src/api/backup.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DestinationApi from "../../src/api/destination.ts";
+import { getDokployVersion } from "../../src/api/settings.ts";
 import { Backup } from "../../src/Backup.ts";
 import { listBackupFiles, runBackup } from "../../src/BackupActions.ts";
 import { Destination } from "../../src/Destination.ts";
@@ -89,13 +90,16 @@ const removeLeft = (left: Leftovers) =>
 /** The backup's run rows, newest first. */
 const runsOf = (backupId: string) => DeploymentApi.allByType("backup", backupId);
 
-/** Wait up to 75 seconds for a run row that is not in `known` and has finished. */
+/**
+ * Wait up to 75 seconds for a run row that is not in `known` and has
+ * finished. A read that fails is made again: through v0.31.12 the panel
+ * exits, and starts again, when a scheduled backup fails.
+ */
 const awaitScheduledRun = (backupId: string, known: ReadonlySet<string>) =>
   Effect.gen(function* () {
     for (let waited = 0; waited < 75; waited += 3) {
-      const fresh = (yield* runsOf(backupId)).find(
-        (row) => !known.has(row.deploymentId) && row.status !== "running",
-      );
+      const rows = yield* runsOf(backupId).pipe(Effect.orElseSucceed(() => []));
+      const fresh = rows.find((row) => !known.has(row.deploymentId) && row.status !== "running");
       if (fresh !== undefined) return fresh.status;
       yield* Effect.sleep("3 seconds");
     }
@@ -198,15 +202,17 @@ test.provider(
         // A manual run uploads one dump named by the marker.
         const pgRun = yield* runBackup(pgBackup);
         expect(pgRun.deploymentId).toEqual(expect.any(String));
-        const { folder: pgFolder, filePrefix } = backupPath(
-          pg.appName,
-          pgBackup.prefix,
-          pgBackup.appName,
-        );
+        const {
+          folder: pgFolder,
+          filePrefix,
+          fileSuffix,
+        } = backupPath(pg.appName, pgBackup.prefix, pgBackup.appName);
         const pgObjects = yield* listObjects(keys, BUCKET, pgFolder);
         expect(pgObjects).toHaveLength(1);
         expect(pgObjects[0]!.key).toMatch(
-          new RegExp(`^${pgFolder}${filePrefix}${pgBackup.markerValue}-.+\\.sql\\.gz$`),
+          new RegExp(
+            `^${pgFolder}${filePrefix}${pgBackup.markerValue}-.+${fileSuffix}\\.sql\\.gz$`,
+          ),
         );
         const dump = gunzipSync(yield* getObject(keys, BUCKET, pgObjects[0]!.key));
         // pg_dump's custom format, of the declared database.
@@ -216,10 +222,6 @@ test.provider(
           pgObjects[0]!.key.slice(pgFolder.length),
         ]);
 
-        const myRun = yield* runBackup(myBackup);
-        expect(myRun.deploymentId).toEqual(expect.any(String));
-        expect(yield* listBackupFiles(myBackup)).toHaveLength(1);
-
         // Once enabled, the cron leaves a finished run row and a dump of its own.
         const known = yield* knownRuns(pgBackup.backupId);
         const enabled = yield* stack.deploy(withBackups(destinationId, true));
@@ -227,6 +229,11 @@ test.provider(
         expect(yield* BackupApi.one(pgBackup.backupId)).toMatchObject({ enabled: true });
         expect(yield* awaitScheduledRun(pgBackup.backupId, known)).toBe("done");
         expect(yield* listObjects(keys, BUCKET, pgFolder)).toHaveLength(2);
+
+        // Only now: MySQL takes a while after its deploy to accept a login.
+        const myRun = yield* runBackup(myBackup);
+        expect(myRun.deploymentId).toEqual(expect.any(String));
+        expect(yield* listBackupFiles(myBackup)).toHaveLength(1);
 
         // Without the backups, their rows go and the dumps stay.
         yield* stack.deploy(services);
@@ -401,9 +408,11 @@ test.provider(
         );
         expect(yield* listBackupFiles(prefixed.moBackup)).toHaveLength(1);
 
-        // The scheduled MariaDB job runs with the password it was scheduled
-        // with. Rotated while the backup holds the old revision, the job is
-        // not rewritten, and its next run fails.
+        // Through v0.31.12 the scheduled MariaDB job runs with the password
+        // it was scheduled with. Rotated while the backup holds the old
+        // revision, the job is not rewritten, and its next run fails. Later
+        // releases read the password at each run.
+        const readsAtRun = !/^v0\.31\.(?:[4-9]|1[0-2])$/.test(yield* getDokployVersion());
         const before = yield* knownRuns(maBackup.backupId);
         expect(yield* awaitScheduledRun(maBackup.backupId, before)).toBe("done");
         const second = password();
@@ -412,7 +421,16 @@ test.provider(
         );
         expect(held.maBackup.databaseRevision).toBe(maBackup.databaseRevision);
         const stale = yield* knownRuns(maBackup.backupId);
-        expect(yield* awaitScheduledRun(maBackup.backupId, stale)).toBe("error");
+        expect(yield* awaitScheduledRun(maBackup.backupId, stale)).toBe(
+          readsAtRun ? "done" : "error",
+        );
+        if (!readsAtRun) {
+          // The failed run takes the panel down for a moment.
+          yield* Effect.sleep("5 seconds");
+          yield* getDokployVersion().pipe(
+            Effect.retry({ schedule: Schedule.spaced("3 seconds"), times: 30 }),
+          );
+        }
 
         // The database's new revision rewrites the same backup, so the next
         // run logs in with the new password.

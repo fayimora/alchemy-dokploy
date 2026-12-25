@@ -24,12 +24,15 @@ describe("backupLayout", () => {
     },
   );
 
-  it.each(["v0.31.8", "v0.31.12"])("places the prefix under the bucket root on %s", (version) => {
-    expect(folderOf(APP, " /a/b/ ", "root/", backupLayout(version))).toEqual({
-      path: `root/a/b/${APP}/`,
-      unbounded: false,
-    });
-  });
+  it.each(["v0.31.8", "v0.31.12", "v0.31.13", "v0.32.0"])(
+    "places the prefix under the bucket root on %s",
+    (version) => {
+      expect(folderOf(APP, " /a/b/ ", "root/", backupLayout(version))).toEqual({
+        path: `root/a/b/${APP}/`,
+        unbounded: false,
+      });
+    },
+  );
 });
 
 describe("normalizePrefix", () => {

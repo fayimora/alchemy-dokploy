@@ -428,6 +428,8 @@ export const missingApplication = (applicationId: string) =>
  * - 401 `Invalid role`: `checkPermission` (`permission.ts:385,108-113`).
  * - 401 `You don't have access to this project`: `checkServiceAccess`
  *   (`permission.ts:389-394`).
+ * - 401 `You don't have access to this environment`: from v0.32.0 on,
+ *   `checkServiceCreationAccess`, right after `checkServiceAccess`.
  * - 401 `You need to use a server to create an application`: router lines
  *   103-111.
  * - 401 `You are not authorized to access this server`: router lines
@@ -450,6 +452,11 @@ const CREATE_REFUSALS = [
     "Unauthorized",
     /^You don't have access to this project$/,
     "the key's member may not use the project",
+  ],
+  [
+    "Unauthorized",
+    /^You don't have access to this environment$/,
+    "the key's member may not use the environment",
   ],
   [
     "Unauthorized",

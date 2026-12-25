@@ -1,4 +1,5 @@
 import { Credentials, credentials } from "@distilled.cloud/dokploy/Credentials";
+import * as DokployProject from "@distilled.cloud/dokploy/project";
 import { expect } from "@effect/vitest";
 import { CredentialsStoreLive } from "alchemy/Auth/Credentials";
 import { ProfileStoreLive } from "alchemy/Auth/Profile";
@@ -6,6 +7,7 @@ import * as Provider from "alchemy/Provider";
 import * as State from "alchemy/State";
 import { Effect, Layer, Redacted } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
+import { IdsOf, query } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as UserApi from "../../src/api/user.ts";
 import {
@@ -227,7 +229,8 @@ test.provider(
         type: "readOnly",
         resources: null,
       });
-      const ids = Effect.map(ProjectApi.all(), (rows) => rows.map((row) => row.projectId));
+      // Ids only: a restricted key is answered less of each project.
+      const ids = DokployProject.listProjects({}).pipe(query("project.all", IdsOf("projectId")));
       expect(yield* through(reader, ids)).toEqual(expect.arrayContaining([inside, outside]));
       // It neither writes nor reads its own user, as the provider would.
       expect(

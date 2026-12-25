@@ -6,7 +6,7 @@ A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), bu
 
 The package is early.
 
-- The provider supports Dokploy v0.31.4 through v0.31.12. It refuses writes to other releases unless you set `DOKPLOY_ALLOW_UNTESTED_VERSION=1`. See [version differences](docs/README.md#dokploy-versions).
+- The provider supports Dokploy v0.31.4 through v0.31.13, and v0.32.0. It refuses writes to other releases unless you set `DOKPLOY_ALLOW_UNTESTED_VERSION=1`. See [version differences](docs/README.md#dokploy-versions).
 - `alchemy` 2.0.0-beta.88, `effect` 4.2, and `@effect/platform-node` 4 are peer dependencies.
 
 Read the [limitations](docs/reference/limitations.md) before you manage an instance that matters.
@@ -82,6 +82,7 @@ Each name links to its reference page. A resource marked "lookup" is made in the
 ## Documentation
 
 - [Getting started](docs/getting-started.md) deploys a first application.
+- [Preview deployments](docs/reference/preview-actions.md) shows how a CI job deploys a branch or an image tag beside the application.
 - [Images deployed by CI](docs/reference/resources/application-sources.md#images-deployed-by-ci) shows how to manage application settings without changing the image or starting a deployment.
 - Choose a storage prefix for [database dumps](docs/reference/resources/backup.md#folder) or [volume archives](docs/reference/resources/volume-backup.md#folder).
 - [Guides](docs/README.md#guides) cover single tasks, such as adopting existing resources or deploying to a remote server.

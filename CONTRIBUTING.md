@@ -52,7 +52,7 @@ The scripts work as follows:
 
 - **Firewall.** `infra:up` attaches the firewall when it creates the server. The firewall allows ports 22, 80, and 443 from the address of the machine that ran `infra:up`, and nothing else. If your address changes, run `infra:up` again.
 - **Panel.** The Dokploy panel listens on port 3000 over plain HTTP, and the first signup becomes the owner. The firewall never opens that port. You reach the panel only through the SSH tunnel.
-- **Installer.** `infra/up.sh` installs Dokploy with the official installer. New servers use v0.31.12. To test an earlier supported release, export `DOKPLOY_TEST_VERSION` before setup and keep it set for the live suite. For example, use `export DOKPLOY_TEST_VERSION=v0.31.7`. The installer refuses to replace a different version. The live guard checks the version against the bootstrap record. If the script changes upstream, the install stops until you update `INSTALLER_SHA256` in `infra/lib.sh`.
+- **Installer.** `infra/up.sh` installs Dokploy with the official installer. New servers use v0.32.0. To test an earlier supported release, export `DOKPLOY_TEST_VERSION` before setup and keep it set for the live suite. For example, use `export DOKPLOY_TEST_VERSION=v0.31.7`. The installer refuses to replace a different version. The live guard checks the version against the bootstrap record. If the script changes upstream, the install stops until you update `INSTALLER_SHA256` in `infra/lib.sh`.
 - **Target record.** `pnpm bootstrap` writes `.alchemy/dokploy-test-target.json`. `test/guard.ts` refuses any URL and key that do not match that record, so the suite cannot run against another instance by accident.
 
 Everything under `.alchemy/` is local and gitignored. The folder holds the Alchemy state for the server, an SSH key for the server, and the made-up owner login. The state is not encrypted, so treat the folder as secret.
@@ -393,11 +393,16 @@ See [`coverage/README.md`](coverage/README.md).
 | Package | Version |
 |---|---|
 | `alchemy` | 2.0.0-beta.88 |
-| `@distilled.cloud/dokploy` | 1.0.0-rc.24 |
+| `@distilled.cloud/dokploy` | 1.0.0-rc.25 |
+| `@distilled.cloud/core` | 1.0.0-rc.25 |
 | `effect` | 4.2.1 |
 | `@effect/platform-node` | 4.2.1 |
 
 `alchemy` is a beta. Check these packages together with `pnpm peers check` and run the build after each upgrade. With beta.88 the check reports one mismatch: `@alchemy.run/hetzner`, which only the test servers in `infra/` use, pins SDK packages that ask for `effect` 4.1. The Dokploy SDK requires `effect` `~4.2.0`. Keep the provider’s peer range within the SDK’s supported range.
+
+`@distilled.cloud/core` must have the version that `@distilled.cloud/dokploy` pins. Only `src/api/sdkGaps.ts` imports it. That file sends the inputs and the operation that Dokploy v0.32.0 has and the SDK does not list yet. When you upgrade the SDK, check whether it lists them, and remove what it does.
+
+The provider reads cron expressions with both versions of `cron-parser` that the supported Dokploy releases use. `cron-parser` is 4.9.0, for releases through v0.31.13. `cron-parser-5` is an alias for 5.11.0, for v0.32.0. Keep both at the versions that Dokploy pins.
 
 Import each SDK router from its own subpath, for example `import * as DokployApplication from "@distilled.cloud/dokploy/application"`.
 
