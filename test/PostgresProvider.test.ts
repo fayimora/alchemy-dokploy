@@ -2,9 +2,10 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
+import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Fiber, Layer, Redacted } from "effect";
+import { Cause, Config, ConfigProvider, Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
@@ -47,6 +48,10 @@ const props = (change: Partial<PostgresProps> = {}): PostgresProps => ({
 });
 
 const declare = (change: Partial<PostgresProps> = {}) => Postgres("Db", props(change));
+
+/** What `run` fails with, or dies with when the declaration itself is refused. */
+const refusal = <A, E, R>(run: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.flip(Effect.sandbox(run)), (cause) => Cause.squash(cause) as Error);
 
 type Row = { readonly status: string; readonly attr: PostgresAttributes; readonly props: unknown };
 
@@ -434,7 +439,7 @@ describe("Postgres refusals", () => {
     test.provider(`refuses ${title} before any request`, (stack) =>
       Effect.gen(function* () {
         fake.reset();
-        const error = yield* Effect.flip(stack.deploy(declare(change as Partial<PostgresProps>)));
+        const error = yield* refusal(stack.deploy(declare(change as Partial<PostgresProps>)));
         expect(error).toMatchObject({ _tag: "Dokploy.DatabaseInvalidProps", field });
         expect(String(error.message)).not.toContain(PASSWORD);
         expect(fake.writes()).toEqual([]);
@@ -591,6 +596,248 @@ describe("Postgres refusals", () => {
         expect(fake.writes().filter((write) => write === "postgres.deploy")).toHaveLength(1);
       }),
   );
+});
+
+describe("Postgres extension images", () => {
+  const DIGEST = `@sha256:${"a1".repeat(32)}`;
+  const PG18 = "pgvector/pgvector:0.8.7-pg18";
+  const PG18_PATH = "/var/lib/postgresql/18/docker";
+  const NEEDS = "Creating pgvector, PostGIS or TimescaleDB on Postgres 18 or later";
+  /** A fresh fake on `version`. */
+  const on = (version: string) => {
+    fake.reset();
+    fake.state.version = version;
+  };
+  const creates = () => fake.count("postgres.create");
+  const deploys = () => fake.count("postgres.deploy") + fake.count("postgres.saveExternalPort");
+
+  for (const [version, image] of [
+    ["v0.31.13", `${PG18}${DIGEST}`],
+    ["v0.32.0", "pgvector/pgvector:pg18-trixie"],
+    ["v0.31.13", "postgis/postgis:18-3.6-alpine"],
+    ["v0.32.0", `timescale/timescaledb:latest-pg18${DIGEST}`],
+    ["v0.31.4", `pgvector/pgvector:0.8.7-pg17${DIGEST}`],
+    ["v0.31.4", "postgis/postgis:17-3.5"],
+    ["v0.31.4", "postgres:18.1-alpine"],
+  ] as const) {
+    test.provider(`creates ${image.replace(DIGEST, " with a digest")} on ${version}`, (stack) =>
+      Effect.gen(function* () {
+        on(version);
+        const db = yield* stack.deploy(declare({ image }));
+        expect(fake.bodies("postgres.create")).toEqual([
+          expect.objectContaining({ dockerImage: image }),
+        ]);
+        expect(db).toMatchObject({ image, rollout: { image } });
+        const { Image, Mounts } = serviceOf(db).Spec.TaskTemplate.ContainerSpec;
+        expect(Image).toBe(image);
+        expect(Mounts[0].Target).toBe(
+          image.includes("18") ? PG18_PATH : "/var/lib/postgresql/data",
+        );
+
+        const before = fake.writes().length;
+        yield* stack.deploy(declare({ image }));
+        expect(fake.writes()).toHaveLength(before);
+      }),
+    );
+  }
+
+  for (const image of [
+    `pgvector/pgvector${DIGEST}`,
+    "pgvector/pgvector:latest",
+    "my-org/postgres:17",
+    // As an env variable that is not set gives it.
+    undefined as unknown as string,
+    18 as unknown as string,
+  ]) {
+    const title = String(image).replace(DIGEST, " by digest only");
+    test.provider(`refuses ${title} with no request`, (stack) =>
+      Effect.gen(function* () {
+        on("v0.32.0");
+        const waiting = Effect.flatMap(Postgres("Up", props()), (up) =>
+          declare({ image, environmentId: Output.map(up.environmentId, (id) => id) as never }),
+        );
+        // `Up` is not created either: the declaration is refused before the plan.
+        for (const declaration of [declare({ image }), waiting]) {
+          const error = yield* refusal(stack.deploy(declaration));
+          expect(error).toMatchObject({ _tag: "Dokploy.DatabaseInvalidProps", field: "image" });
+          expect(fake.sent).toEqual([]);
+        }
+      }),
+    );
+  }
+
+  test.provider("deploys the image a scoped Config gave the check", (stack) =>
+    Effect.gen(function* () {
+      on("v0.32.0");
+      process.env.ALCHEMY_TEST_PLAN_IMAGE = "my-org/postgres:17";
+      // The accepted image under the declaration's provider, the other under the plan's.
+      const image = Config.String("ALCHEMY_TEST_DECLARED_IMAGE").pipe(
+        Config.orElse(() => Config.String("ALCHEMY_TEST_PLAN_IMAGE")),
+      );
+      const scoped = ConfigProvider.layer(
+        ConfigProvider.fromUnknown({ ALCHEMY_TEST_DECLARED_IMAGE: PG18 }),
+      );
+      const db = yield* stack
+        .deploy(declare({ image: image as never }).pipe(Effect.provide(scoped)))
+        .pipe(Effect.ensuring(Effect.sync(() => delete process.env.ALCHEMY_TEST_PLAN_IMAGE)));
+      expect(db.image).toBe(PG18);
+    }),
+  );
+
+  for (const version of ["v0.31.4", "v0.31.12", "v0.31.13-rc.1"]) {
+    test.provider(`plans no create of a Postgres 18 one on ${version}`, (stack) =>
+      Effect.gen(function* () {
+        on(version);
+        const error = yield* Effect.flip(stack.deploy(declare({ image: PG18 })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DokployReleaseRequired",
+          feature: NEEDS,
+          required: "v0.31.13",
+          version,
+        });
+        expect(fake.writes()).toEqual([]);
+        // The plan refused it, so nothing was recorded.
+        expect(yield* recorded(stack)).toBeUndefined();
+      }),
+    );
+  }
+
+  test.provider("sends no create on an old release for an attempt the plan resumes", (stack) =>
+    Effect.gen(function* () {
+      on("v0.31.12");
+      fake.state.nodes = 2;
+      yield* Effect.flip(stack.deploy(declare({ image: "pgvector/pgvector:pg17" })));
+      expect((yield* recorded(stack))?.status).toBe("creating");
+      fake.state.nodes = 1;
+      const error = yield* Effect.flip(stack.deploy(declare({ image: PG18 })));
+      expect(error).toMatchObject({ _tag: "Dokploy.DokployReleaseRequired", version: "v0.31.12" });
+      expect(fake.writes()).toEqual([]);
+      // The refused attempt still destroys.
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
+  test.provider("recovers a create whose answer was lost, whatever the release is now", (stack) =>
+    Effect.gen(function* () {
+      on("v0.31.12");
+      once("postgres.create", (_body, _url, real) => {
+        real();
+        // As v0.31.13 would have created it, before a downgrade of the panel.
+        const row = fake.rows.get("pg1")!;
+        row.dockerImage = PG18;
+        row.mounts[0].mountPath = PG18_PATH;
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare({ image: "pgvector/pgvector:pg17" })));
+      const db = yield* stack.deploy(declare({ image: PG18 }));
+      expect(db).toMatchObject({ postgresId: "pg1", rollout: { image: PG18 } });
+      expect(creates()).toBe(1);
+      expect(deploys()).toBe(1);
+    }),
+  );
+
+  test.provider("deploys nothing when the create mounts the volume on the old path", (stack) =>
+    Effect.gen(function* () {
+      on("v0.31.13");
+      once("postgres.create", (_body, _url, real) => {
+        const reply = real();
+        fake.rows.get("pg1")!.mounts[0].mountPath = "/var/lib/postgresql/data";
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ image: PG18 })));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "mounts" });
+      expect(creates()).toBe(1);
+      expect(deploys()).toBe(0);
+      yield* Effect.flip(stack.deploy(declare({ image: PG18 })));
+      expect(deploys()).toBe(0);
+      yield* stack.destroy();
+      expect(fake.rows.size).toBe(0);
+    }),
+  );
+
+  test.provider(
+    "changes the digest and the extension version with one deploy each",
+    (stack) =>
+      Effect.gen(function* () {
+        on("v0.31.13");
+        yield* stack.deploy(declare({ image: "pgvector/pgvector:pg18" }));
+        for (const image of [
+          `pgvector/pgvector:pg18${DIGEST}`,
+          `pgvector/pgvector:pg18@sha256:${"b2".repeat(32)}`,
+          "pgvector/pgvector:0.8.9-pg18",
+          "pgvector/pgvector:0.8.10-pg18",
+        ]) {
+          const before = fake.writes().length;
+          const db = yield* stack.deploy(declare({ image }));
+          expect(fake.writes().slice(before)).toEqual(["postgres.update", "postgres.deploy"]);
+          expect(fake.bodies("postgres.update").at(-1)).toEqual({
+            postgresId: "pg1",
+            dockerImage: image,
+          });
+          expect(db.rollout?.image).toBe(image);
+          expect(serviceOf(db).Spec.TaskTemplate.ContainerSpec.Image).toBe(image);
+        }
+        const before = fake.writes().length;
+        for (const [image, reason] of [
+          ["pgvector/pgvector:0.8.9-pg18", "downgrade"],
+          ["pgvector/pgvector:0.8.10-pg17", "series"],
+          ["pgvector/pgvector:0.8.10-pg18-trixie", "variant"],
+          ["postgres:18.1", "repository"],
+          ["postgis/postgis:18-3.6", "repository"],
+        ] as const) {
+          const error = yield* Effect.flip(stack.deploy(declare({ image })));
+          expect(error).toMatchObject({ _tag: "Dokploy.DatabaseImageChangeRefused", reason });
+        }
+        expect(fake.writes()).toHaveLength(before);
+      }),
+    { timeout: 15_000 },
+  );
+
+  test.provider("switches no official Postgres to an extension image", (stack) =>
+    Effect.gen(function* () {
+      on("v0.31.13");
+      yield* stack.deploy(declare({ image: "postgres:17.5" }));
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(stack.deploy(declare({ image: "pgvector/pgvector:pg17" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseImageChangeRefused",
+        reason: "repository",
+      });
+      expect(fake.writes()).toHaveLength(before);
+    }),
+  );
+
+  for (const [created, adopted] of [
+    ["v0.31.13", true],
+    ["v0.31.12", false],
+  ] as const) {
+    test.provider(
+      `${adopted ? "adopts" : "refuses to adopt"} a Postgres 18 one that ${created} created`,
+      (stack) =>
+        Effect.gen(function* () {
+          // The release connected now does not matter, only the row's mount.
+          on(adopted ? "v0.31.12" : "v0.31.13");
+          const image = `${PG18}${DIGEST}`;
+          const { mounts } = pgRow(
+            { postgresId: "pgx", appName: "legacy-db-abc123", dockerImage: image },
+            created,
+          );
+          seed({ dockerImage: image, mounts });
+          if (adopted) {
+            const db = yield* stack.deploy(adopting({ image }));
+            expect(db).toMatchObject({ claimed: true, adopted: true, rollout: { image } });
+            expect(fake.writes()).toEqual(["postgres.update"]);
+            const updated = yield* stack.deploy(adopting({ image: PG18 }));
+            expect(updated.rollout?.image).toBe(PG18);
+          } else {
+            const error = yield* Effect.flip(stack.deploy(adopting({ image })));
+            expect(error).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "mounts" });
+            expect(fake.writes()).toEqual([]);
+          }
+        }),
+    );
+  }
 });
 
 describe("Postgres password", () => {

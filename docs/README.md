@@ -9,6 +9,7 @@ The provider accepts the ten releases from v0.31.4 through v0.31.13, and v0.32.0
 - Starting with v0.31.8, Dokploy writes [database dumps](reference/resources/backup.md#folder) and [volume archives](reference/resources/volume-backup.md) under the prefix first. Old files stay where they are.
 - On v0.31.9 and v0.31.10, the provider [generates SSH keys](reference/resources/ssh-key.md) in memory because Dokploy's generator fails.
 - Starting with v0.31.13, Dokploy refuses to [delete an application](reference/resources/application.md#destroy) while it is being deployed, and [local monitoring](reference/resources/monitoring-configuration.md) runs as another service with other settings.
+- Starting with v0.31.13, you can create a [pgvector, PostGIS, or TimescaleDB database](reference/resources/postgres.md#extension-images) on Postgres 18 or later. Postgres 17 and earlier work on every supported release.
 - Starting with v0.32.0, a [notification](reference/resources/notification.md#projects) can be limited to projects, an [API key](reference/resources/api-key.md#access) can be limited in what it does, and a script can [deploy a preview](reference/preview-actions.md).
 
 ### Upgrade a panel to v0.32.0

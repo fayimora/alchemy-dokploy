@@ -1,3 +1,4 @@
+import { isResolved } from "alchemy/Diff";
 import { Data, Duration, Effect, Redacted } from "effect";
 import type {
   Credentials,
@@ -10,6 +11,7 @@ import type * as DockerApi from "../api/docker.ts";
 import { DatabaseServiceUnsupported, unsupportedService } from "./DatabaseDeploy.ts";
 import { DEFAULT_SETTLE, DEFAULT_TIMEOUT, MAX_SETTLE, MAX_TIMEOUT } from "./Deploy.ts";
 import { envKeys, prepareEnv, type EnvMap } from "./Env.ts";
+import type { ReleaseFeature } from "./Release.ts";
 import { renameUnsupportedMessage } from "./Rename.ts";
 import { UNUSABLE, type UnusableReason } from "./ServerPlacement.ts";
 import { typeChangedMessage } from "./StateRow.ts";
@@ -37,6 +39,7 @@ export interface DatabaseProps {
    * The engine's official image with a full version tag, such as
    * `postgres:17.5-alpine`. After create it only moves up within the same
    * release series, such as a Postgres major version, and variant.
+   * `Dokploy.Postgres` takes some other images too.
    */
   image: string;
   /**
@@ -78,11 +81,32 @@ export type IdentityField = keyof DatabaseIdentity;
 
 /** An image tag this provider accepts, parsed. */
 export interface ParsedImage {
-  readonly version: ReadonlyArray<number>;
-  /** The engine's release series the version belongs to; the data moves only within it. */
+  readonly repository: string;
+  /**
+   * The version that may only move up: the engine's for its official
+   * image, the extension's for an {@link ImageFamily}, or `undefined` for
+   * a tag that states none, such as `pg18`. Two versions compare only
+   * within one repository.
+   */
+  readonly version: ReadonlyArray<number> | undefined;
+  /** The engine's release series the image runs; the data moves only within it. */
   readonly series: string;
   /** The text after the version's `-`, such as `alpine`, or `undefined`. */
   readonly variant: string | undefined;
+}
+
+/** Images of another repository than the official one that run the same engine with an extension. */
+export interface ImageFamily {
+  /** The repository, written bare. */
+  readonly repository: string;
+  /**
+   * Matches a whole tag, with the groups `major`, the engine's major
+   * version, and where the tag states them `version`, the extension's, and
+   * `variant`.
+   */
+  readonly tag: RegExp;
+  /** The forms `tag` matches in words, with an example, for the refusal of another tag. */
+  readonly tagForms: string;
 }
 
 /** A database engine's descriptor. */
@@ -102,6 +126,10 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
    * provider does not support.
    */
   readonly series: (version: ReadonlyArray<number>) => string | undefined;
+  /** The other images this provider runs the engine from. Their digest is optional. */
+  readonly families?: ReadonlyArray<ImageFamily>;
+  /** What creating a database of the image needs a certain Dokploy release for, if anything. */
+  readonly createNeeds?: (image: ParsedImage) => ReleaseFeature | undefined;
   /**
    * The only image variants this provider runs, such as `alpine`, when
    * not every variant shuts the engine down cleanly under Dokploy.
@@ -191,9 +219,11 @@ export class DatabaseInvalidProps extends Data.TaggedError("Dokploy.DatabaseInva
   }
 }
 
-export type ImageChangeReason = "series" | "variant" | "downgrade" | "unparsed";
+export type ImageChangeReason = "repository" | "series" | "variant" | "downgrade" | "unparsed";
 
 const IMAGE_TAILS: Record<ImageChangeReason, string> = {
+  repository:
+    "it moves to an image of another repository, which may lack an extension the database uses or sort text differently under existing indexes",
   series:
     "it moves to another release series, such as a new Postgres major version, which needs a dump and restore into a new database, and for Postgres a data directory Dokploy fixed at create",
   variant:
@@ -966,25 +996,54 @@ const NAME = /^[a-z_][a-z0-9_]{0,62}$/;
  */
 const SHELL_ENV = /^(SHELLOPTS|BASHOPTS|BASH_ENV|ENV)$/;
 
+/** The family of `engine` whose repository `image` names, whatever its tag, or `undefined`. */
+const familyOf = (engine: AnyEngine, image: string) =>
+  engine.families?.find(({ repository }) => image.split(/[:@]/, 1)[0] === repository);
+
 /**
- * Parse `image` as `<repository>:<version>[-<variant>]`, the version with
- * exactly the engine's number of parts, or `undefined`.
+ * Parse `image` as `<repository>:<tag>[@sha256:<digest>]` of `family`, or
+ * `undefined`. Dokploy reads the major version from the tag, so a digest
+ * alone does not do.
+ */
+const parseFamilyTag = (family: ImageFamily, image: string) => {
+  const tag = /^:([^@]+)(?:@sha256:[0-9a-f]{64})?$/.exec(image.slice(family.repository.length));
+  const groups = tag === null ? undefined : family.tag.exec(tag[1]!)?.groups;
+  if (groups === undefined) return undefined;
+  const major = Number(groups.major);
+  const version = groups.version?.split(".").map(Number);
+  if ([major, ...(version ?? [])].some((n) => !Number.isSafeInteger(n))) return undefined;
+  return {
+    repository: family.repository,
+    engineVersion: [major],
+    version,
+    variant: groups.variant,
+  };
+};
+
+/**
+ * Parse `image` as a tag of one of the engine's families, or as
+ * `<repository>:<version>[-<variant>]` of its official image, the version
+ * with exactly the engine's number of parts, or `undefined`.
  */
 const parseTag = (engine: AnyEngine, image: string) => {
+  const family = familyOf(engine, image);
+  if (family !== undefined) return parseFamilyTag(family, image);
   const match = /^([a-z0-9]+):(\d+(?:\.\d+)*)(?:-([a-z][a-z0-9.]*))?$/.exec(image);
   if (match === null || match[1] !== engine.repository) return undefined;
   const version = match[2]!.split(".").map(Number);
   if (version.length !== engine.versionParts || version.some((n) => !Number.isSafeInteger(n))) {
     return undefined;
   }
-  return { version, variant: match[3] };
+  return { repository: engine.repository, engineVersion: version, version, variant: match[3] };
 };
 
 /** Parse `image` as {@link parseTag} does, or `undefined` for a version of no series the engine supports. */
 export const parseImage = (engine: AnyEngine, image: string): ParsedImage | undefined => {
   const tag = parseTag(engine, image);
-  const series = tag === undefined ? undefined : engine.series(tag.version);
-  return series === undefined ? undefined : { ...tag!, series };
+  if (tag === undefined) return undefined;
+  const { engineVersion, ...parsed } = tag;
+  const series = engine.series(engineVersion);
+  return series === undefined ? undefined : { ...parsed, series };
 };
 
 const compareVersions = (a: ReadonlyArray<number>, b: ReadonlyArray<number>) => {
@@ -997,7 +1056,10 @@ const compareVersions = (a: ReadonlyArray<number>, b: ReadonlyArray<number>) => 
 
 /**
  * Why `to` may not replace `from`, or `undefined` when it may: the same
- * image, or the same release series and variant at a higher version.
+ * image, or one of the same repository, release series and variant at a
+ * higher version. An {@link ImageFamily} may also keep its version: a tag
+ * that states none cannot be compared, nor can a digest, so either may
+ * come, change or go.
  */
 export const imageChange = (
   engine: AnyEngine,
@@ -1008,9 +1070,14 @@ export const imageChange = (
   const old = parseImage(engine, from);
   const next = parseImage(engine, to);
   if (old === undefined || next === undefined) return "unparsed";
+  if (old.repository !== next.repository) return "repository";
   if (old.series !== next.series) return "series";
   if (old.variant !== next.variant) return "variant";
-  return compareVersions(next.version, old.version) > 0 ? undefined : "downgrade";
+  if (old.version === undefined || next.version === undefined) return undefined;
+  const moved = compareVersions(next.version, old.version);
+  return moved > 0 || (moved === 0 && next.repository !== engine.repository)
+    ? undefined
+    : "downgrade";
 };
 
 const checkDuration = (
@@ -1070,6 +1137,56 @@ export const checkDeclared = <E extends Engine, Id extends string, P extends Dat
   props: unknown,
 ) => checkSecrets(engine, props);
 
+/** `image` parsed, or {@link DatabaseInvalidProps} unless this provider runs the engine from it. */
+export const checkImage = Effect.fn(function* (engine: AnyEngine, image: unknown) {
+  const invalid = (reason: string) =>
+    Effect.fail(new DatabaseInvalidProps({ engine: engine.engine, field: "image", reason }));
+  const text = typeof image === "string" ? image : "";
+  const family = familyOf(engine, text);
+  if (parseTag(engine, text) === undefined) {
+    if (family !== undefined) {
+      return yield* invalid(
+        `must have a tag that names the ${engine.engine} major version, which decides where the data is kept: ${family.repository}:${family.tagForms}. A digest, @sha256: and 64 lowercase hex digits, may follow the tag but not replace it`,
+      );
+    }
+    const parts = engine.versionParts === 2 ? "major.minor" : "major.minor.patch";
+    const others =
+      engine.families === undefined
+        ? ""
+        : `, or an image of ${engine.families.map(({ repository }) => repository).join(", ")} whose tag names the major version`;
+    return yield* invalid(
+      `must be ${engine.repository}:<${parts}>, optionally with a -<variant> suffix, such as ${engine.repository}:${engine.versionParts === 2 ? "17.5" : "8.4.3"}${others}`,
+    );
+  }
+  const parsed = parseImage(engine, text);
+  if (parsed === undefined) {
+    return yield* invalid(`names a ${engine.repository} version this provider does not support`);
+  }
+  if (engine.variants !== undefined && !engine.variants.includes(parsed.variant ?? "")) {
+    return yield* invalid(
+      `must end in ${engine.variants.map((variant) => `-${variant}`).join(" or ")}: on other variants a redeploy may lose the latest writes`,
+    );
+  }
+  return parsed;
+});
+
+/**
+ * {@link checkDeclared}, and {@link checkImage} unless the image waits on
+ * another resource. A plan reads no resource whose props wait on another one,
+ * which may exist by the time the deploy would refuse the image.
+ */
+export const checkDeclaredImage = <E extends Engine, Id extends string, P extends DatabaseProps>(
+  engine: DatabaseEngine<E, Id, P>,
+  props: unknown,
+) => {
+  const known = typeof props === "object" && props !== null;
+  const image = known ? (props as Readonly<Record<string, unknown>>).image : undefined;
+  return Effect.andThen(
+    checkDeclared(engine, props),
+    known && isResolved(image) ? checkImage(engine, image) : Effect.void,
+  );
+};
+
 /** Check the props without any request. Fails with {@link DatabaseInvalidProps} naming the field. */
 export const checkProps = Effect.fn(function* <
   E extends Engine,
@@ -1078,27 +1195,7 @@ export const checkProps = Effect.fn(function* <
 >(engine: DatabaseEngine<E, Id, P>, props: P) {
   const invalid = (field: string, reason: string) =>
     Effect.fail(new DatabaseInvalidProps({ engine: engine.engine, field, reason }));
-  const parts = engine.versionParts === 2 ? "major.minor" : "major.minor.patch";
-  const tag = typeof props.image === "string" ? parseTag(engine, props.image) : undefined;
-  if (tag === undefined) {
-    return yield* invalid(
-      "image",
-      `must be ${engine.repository}:<${parts}>, optionally with a -<variant> suffix, such as ${engine.repository}:${engine.versionParts === 2 ? "17.5" : "8.4.3"}`,
-    );
-  }
-  const parsed = parseImage(engine, props.image);
-  if (parsed === undefined) {
-    return yield* invalid(
-      "image",
-      `names a ${engine.repository} version this provider does not support`,
-    );
-  }
-  if (engine.variants !== undefined && !engine.variants.includes(parsed.variant ?? "")) {
-    return yield* invalid(
-      "image",
-      `must end in ${engine.variants.map((variant) => `-${variant}`).join(" or ")}: on other variants a redeploy may lose the latest writes`,
-    );
-  }
+  const parsed = yield* checkImage(engine, props.image);
   if (props.name !== undefined && (typeof props.name !== "string" || props.name.trim() === "")) {
     return yield* invalid("name", "must not be empty");
   }

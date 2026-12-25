@@ -74,8 +74,8 @@ interface EngineShape {
   readonly notFound: string;
   /** The columns `create` stores besides the common ones. */
   readonly columns: Record<string, unknown>;
-  /** The data path Dokploy's create gives the mount row. */
-  readonly mountPath: (image: string) => string;
+  /** The data path Dokploy's create gives the mount row on `version`. */
+  readonly mountPath: (image: string, version: string) => string;
   /** The env Dokploy builds before it appends the row's. */
   readonly env: (row: DbRow) => string;
   /** The entrypoint and arguments Dokploy gives the container, when it gives any. */
@@ -86,17 +86,42 @@ interface EngineShape {
   readonly stopGracePeriod: number;
 }
 
+/** The Postgres major version Dokploy v0.31.13 and later read from an extension image's tag. */
+const familyMajor = (image: string) => {
+  if (
+    !/(?:^|\/)(?:postgis\/postgis|pgvector\/pgvector|timescale\/timescaledb)(?::|@|$)/.test(image)
+  ) {
+    return undefined;
+  }
+  const tag = /:([^:/]+)$/.exec(image.split("@")[0]!)?.[1] ?? "";
+  return [/^pg(\d+)(?:$|[-.])/i, /-pg(\d+)(?:$|[-.])/i, /^(\d+)(?:$|[-.])/]
+    .map((form) => form.exec(tag)?.[1])
+    .find((major) => major !== undefined);
+};
+
+/**
+ * Where Dokploy `version` mounts the data volume of a Postgres created
+ * with `image`: `getMountPath` in `services/postgres.ts`, and from
+ * v0.31.13 on in `utils/databases/mount-path.ts`, which also knows the
+ * extension images.
+ */
+export const postgresMountPath = (image: string, version: string) => {
+  const patch = /^v0\.31\.(\d+)$/.exec(version)?.[1];
+  const major = Number(
+    /postgres:(\d+)/.exec(image)?.[1] ??
+      (patch === undefined || Number(patch) >= 13 ? familyMajor(image) : undefined) ??
+      0,
+  );
+  return major >= 18 ? `/var/lib/postgresql/${major}/docker` : "/var/lib/postgresql/data";
+};
+
 const SHAPES: Record<Engine, EngineShape> = {
   postgres: {
     image: "postgres:17.5-alpine",
     port: 5432,
     notFound: "Postgres not found",
     columns: { databaseName: "app", databaseUser: "app" },
-    // `getMountPath`, `services/postgres.ts`.
-    mountPath: (image) => {
-      const major = Number(/postgres:(\d+)/.exec(image)?.[1] ?? 0);
-      return major >= 18 ? `/var/lib/postgresql/${major}/docker` : "/var/lib/postgresql/data";
-    },
+    mountPath: postgresMountPath,
     env: (row) =>
       `POSTGRES_DB="${row.databaseName}"\nPOSTGRES_USER="${row.databaseUser}"\nPOSTGRES_PASSWORD="${row.databasePassword}"`,
     stopGracePeriod: 30_000_000_000,
@@ -156,10 +181,11 @@ const SHAPES: Record<Engine, EngineShape> = {
   },
 };
 
-/** A row of `engine` as Dokploy creates it; `change` overrides any column. */
+/** A row of `engine` as Dokploy `version` creates it; `change` overrides any column. */
 export const databaseRow = (
   engine: Engine,
   change: Partial<DbRow> & { appName: string },
+  version = "v0.31.4",
 ): DbRow => {
   const shape = SHAPES[engine];
   const id = change[ID_FIELDS[engine]] as string;
@@ -201,7 +227,7 @@ export const databaseRow = (
         mountId: `m-${id}`,
         type: "volume",
         volumeName: `${change.appName}-data`,
-        mountPath: shape.mountPath(change.dockerImage ?? shape.image),
+        mountPath: shape.mountPath(change.dockerImage ?? shape.image, version),
       },
     ],
     ...change,
@@ -467,17 +493,21 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
           .filter((column) => body[column] !== undefined)
           .map((column) => [column, body[column]]),
       );
-      const row = databaseRow(engine, {
-        [idField]: id,
-        appName: `${body.appName}-${state.suffix}`,
-        name: body.name,
-        description: body.description ?? null,
-        ...columns,
-        databasePassword: body.databasePassword,
-        dockerImage: body.dockerImage,
-        environmentId: body.environmentId,
-        serverId: body.serverId ?? null,
-      });
+      const row = databaseRow(
+        engine,
+        {
+          [idField]: id,
+          appName: `${body.appName}-${state.suffix}`,
+          name: body.name,
+          description: body.description ?? null,
+          ...columns,
+          databasePassword: body.databasePassword,
+          dockerImage: body.dockerImage,
+          environmentId: body.environmentId,
+          serverId: body.serverId ?? null,
+        },
+        state.version,
+      );
       rows.set(id, row);
       return ok({ ...row });
     },

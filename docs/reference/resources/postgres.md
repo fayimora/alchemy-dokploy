@@ -1,6 +1,6 @@
 # `Dokploy.Postgres`
 
-Postgres runs the official `postgres` image as a Swarm service and keeps its data in a Docker volume. The service runs on the Dokploy server or on a remote server registered with [`Dokploy.Server`](server.md).
+Postgres runs the official `postgres` image, or a pgvector, PostGIS, or TimescaleDB image, as a Swarm service and keeps its data in a Docker volume. The service runs on the Dokploy server or on a remote server registered with [`Dokploy.Server`](server.md).
 
 ```ts
 const db = yield* Dokploy.Postgres("Db", {
@@ -22,9 +22,41 @@ const db = yield* Dokploy.Postgres("Db", {
 
 ### `image`
 
-- `image` must be `postgres:<major>.<minor>`, with an optional `-<variant>` suffix such as `-alpine`, from Postgres 10 on.
-- The provider refuses a floating tag such as `postgres:17`, because it has to know which major version holds the data.
-- The provider refuses versions before 10. Their major version took two numbers, so a move from `9.5` to `9.6` would look like a minor update.
+`image` takes these repositories. Write them as shown, without a registry such as `docker.io`.
+
+| Repository | Tags | Examples |
+|---|---|---|
+| `postgres` | `<major>.<minor>`, with an optional `-<variant>` | `postgres:17.5-alpine` |
+| `pgvector/pgvector` | `pg<major>` or `<version>-pg<major>`, with an optional `-<variant>` | `pgvector/pgvector:pg18`, `pgvector/pgvector:0.8.7-pg18-trixie` |
+| `postgis/postgis` | `<major>-<version>`, with an optional `-<variant>` | `postgis/postgis:18-3.6`, `postgis/postgis:18-3.6-alpine` |
+| `timescale/timescaledb` | `latest-pg<major>` or `<version>-pg<major>`, with an optional `-oss` | `timescale/timescaledb:latest-pg18`, `timescale/timescaledb:2.32.3-pg18-oss` |
+
+- The provider refuses versions before Postgres 10. Their major version took two numbers, so a move from `9.5` to `9.6` would look like a minor update.
+- For `postgres`, the provider refuses a tag without a minor version, such as `postgres:17`, and a digest.
+- The provider refuses every other repository, such as `supabase/postgres` or `timescale/timescaledb-ha`. It also refuses the `-bitnami` tags of `timescale/timescaledb`, because those images keep their data on another path.
+
+See [Extension images](#extension-images) for digests, the Dokploy release, and `CREATE EXTENSION`.
+
+### Extension images
+
+These rules apply to the pgvector, PostGIS, and TimescaleDB images.
+
+- **The tag must name the Postgres major version.** Dokploy reads the major version from the tag when it creates the database, and chooses the [data path](#single-node-and-the-data-mount) from it. The provider refuses `pgvector/pgvector:latest`. It also refuses a digest without a tag, because Dokploy would mount the volume on the wrong path for Postgres 18.
+- **Postgres 18 or later needs Dokploy v0.31.13 or later.** An earlier release mounts the volume on the wrong path for these images. The provider fails with `DokployReleaseRequired` before it sends the create. Postgres 17 and earlier work on every supported release. An existing database does not need the release: the provider checks its data mount before each deploy and adoption.
+- **Run `CREATE EXTENSION` yourself.** The provider does not create or update an extension. Connect to the database and run, for example, `CREATE EXTENSION IF NOT EXISTS vector`. After you deploy a newer extension version, run `ALTER EXTENSION ... UPDATE` as that extension's documentation describes.
+- **An existing `postgres` database cannot switch to one of these images.** See [Image changes](#image-changes). Declare a new database and move the data.
+
+A digest after the tag is optional, and recommended:
+
+```ts
+image: "pgvector/pgvector:0.8.7-pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+```
+
+A publisher can rebuild any of these tags on another Postgres minor version or another Debian or Alpine release. A new operating system release can sort text differently, which breaks existing indexes on text columns. With a digest, a later deploy runs the same build.
+
+**Copy the digest from the tag it follows.** Docker runs the build that the digest names and ignores the tag, while Dokploy and the provider read the Postgres major version from the tag. The provider asks no registry, so it cannot tell that the two disagree. With `pg18` and the digest of a Postgres 17 build, the database keeps its data outside the named volume, and the next deploy starts it empty. A wrong digest also gets past the variant and version checks in [Image changes](#image-changes). To look up a digest, run `docker buildx imagetools inspect pgvector/pgvector:0.8.7-pg18`.
+
+The provider passes the whole reference to Dokploy unchanged.
 
 ### `password`
 
@@ -165,20 +197,25 @@ Dokploy keeps one deploy status per database. A deploy whose answer was lost may
 
 ### Image changes
 
-The image moves only up, within its major version and variant. A move from `postgres:17.5-alpine` to `postgres:17.6-alpine` is an update with one write and one deploy.
+The image moves only up, within its repository, Postgres major version, and variant. A move from `postgres:17.5-alpine` to `postgres:17.6-alpine` is an update with one write and one deploy.
+
+For an [extension image](#extension-images), the version that moves up is the extension's. You can also add, remove, or change the digest, and move between a tag with a version and one without, such as `pgvector/pgvector:0.8.7-pg18` and `pgvector/pgvector:pg18`.
 
 These changes fail with `DatabaseImageChangeRefused` before any write:
 
 | Reason | Change |
 |---|---|
+| `repository` | An image of another repository, such as `postgres` to `pgvector/pgvector` or back. The other image may lack an extension the database uses, or sort text differently. |
 | `series` | A new major version. A new major version cannot start on the old data directory. |
 | `variant` | Another image variant. |
-| `downgrade` | A lower version. An older version may not read files that a newer version wrote. |
+| `downgrade` | A lower version. An older version may not read files that a newer version wrote. For an extension image, the provider compares the extension versions only when both tags state one. |
+| `unparsed` | The database runs an image that `image` cannot name, such as a digest without a tag. |
 
 - The rule holds before the first deploy succeeds too, because nothing proves that the volume is still empty.
 - The provider compares the declared image with the image that the service runs. If that image is not available, it compares with the image that the last verified deploy ran.
 - After a dashboard deploy of a missing tag, the row names an image that never ran. Declaring the running image repairs it.
 - A tag is not a build. If the publisher rebuilds `postgres:17.5-alpine`, the next deploy that pulls the tag runs the new build. For example, the publisher can rebuild it on a new Alpine release. The provider cannot tell that the build changed.
+- The tag of an extension image does not show the Postgres minor version. The provider therefore cannot detect a move to a lower one, for example through an older digest.
 
 To move to a new major version:
 
@@ -313,10 +350,12 @@ Starting with v0.31.5, Dokploy can add a temporary shared-memory mount at `/dev/
 
 Dokploy mounts the whole volume for every engine. A mount of only a subdirectory, Docker's `VolumeOptions.Subpath`, fails with `DatabaseDataOutsideVolume` (field `subpath`) before any label or config write. If the service mounts a subdirectory after the deploy, the deploy fails with `DatabaseDeployFailed` (reason `config-changed`).
 
-The data path comes from the image and never from the row:
+The provider takes the data path from the Postgres major version in the image's tag, and never from the row:
 
 - `/var/lib/postgresql/data` before version 18.
 - `/var/lib/postgresql/<major>/docker` from version 18 on.
+
+Dokploy chooses the path of the mount once, when it creates the database, and never changes it. If that path is not the one above, the provider fails with `DatabaseUnsupported` (field `mounts`) and deploys nothing. For example, a pgvector database on Postgres 18 that Dokploy v0.31.12 created has the wrong path.
 
 The running service must also keep its data on that path. Any of these overrides fails with `DatabaseDataOutsideVolume`, which names the override:
 

@@ -45,7 +45,7 @@ Dokploy checks some fields before it writes. Each of these errors means that Dok
 | `ProviderKeyRestricted` | The API key that the provider acts with has restricted access. The provider needs an API key with full access. Nothing was written. |
 | `TargetMismatch` | The credentials reach another Dokploy instance or organization than the one that a resource's state records. The error names the part that differs. Use the credentials of the original target, from the selected profile or from `DOKPLOY_URL` and `DOKPLOY_API_KEY`. |
 | `UntestedDokployVersion` | The instance runs a release that the provider was not tested against, so the provider refuses to write. Set `DOKPLOY_ALLOW_UNTESTED_VERSION=1` to write anyway. |
-| `DokployReleaseRequired` | The declaration or action uses something that Dokploy has only from v0.32.0 on, and the instance runs an earlier release. Nothing was sent. The error names the feature and both releases. |
+| `DokployReleaseRequired` | The declaration or action uses something that Dokploy has only from a later release on. That is v0.31.13 for a new pgvector, PostGIS, or TimescaleDB database on Postgres 18 or later, and v0.32.0 for the other features. Nothing was sent for that resource or action. The error names the feature and both releases. |
 | `NukeOriginMismatch` | `DOKPLOY_NUKE_ORIGIN` is not set, or names another origin than the credentials reach. The `origin` field and the message give the origin they reach. |
 
 ## Gone objects
@@ -143,6 +143,8 @@ The domains of an application on a remote server add these errors. See [`Dokploy
 The five database resources share these errors. See [`Dokploy.Postgres`](resources/postgres.md).
 
 `DatabaseReplacementRefused`, `DatabaseImageChangeRefused`, `DatabaseRenameUnsupported`, `DatabaseTypeChanged`, `DatabaseAdoptionWithdrawn`, `DatabaseOwnedElsewhere`, `DatabaseManagedElsewhere`, `DatabaseOwnershipChanged`, `DatabaseUnsupported`, `DatabaseDataOutsideVolume`, `DatabaseSingleNodeRequired`, `DatabaseConfigChanged`, `DatabasePortUnpublished`, `DatabasePortStillPublished`, `DatabaseVolumeMissing`, `DatabaseServiceRollingOut`
+
+`DatabaseInvalidProps` names the prop in `field`. A field of `image` means that the provider does not run that image. See the [accepted images](resources/postgres.md#image). `DatabaseImageChangeRefused` gives a `reason` of `repository`, `series`, `variant`, `downgrade`, or `unparsed`. See [Image changes](resources/postgres.md#image-changes).
 
 A database on a remote server adds `DatabaseNotOnServer`, `DatabaseCreateUnrecorded`, `DatabaseRepairNeedsDeploy`, `DatabaseNodeChanged`, `DatabaseNodeUnverified`, `DatabaseServiceRemovalUnconfirmed`, and `WorkloadServerUnusable`.
 

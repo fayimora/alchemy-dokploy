@@ -64,7 +64,9 @@ Two limits come from how Dokploy v0.31.4 handles a Compose's directories:
 ## Databases
 
 - A database's data volume outlives it. Destroy and nuke keep the volume, and nothing in the provider removes it.
-- A database deploys only to a single-node Swarm, from the engine's official image.
+- A database deploys only to a single-node Swarm.
+- A database runs only the engine's official image. Postgres also runs the [pgvector, PostGIS, and TimescaleDB images](resources/postgres.md#extension-images).
+- The provider does not create or update Postgres extensions, and it cannot move an existing database from the `postgres` image to one of those images.
 - A database never moves to a new major version, to another environment, or to another server.
 - Postgres, MySQL, MariaDB, Mongo, and Redis all run on a remote server. The remote live test of each has run on a real remote server.
 

@@ -30,7 +30,7 @@ Two rules apply to every resource: [Renames](#renames) and [Unfinished destroys]
 
 | Resource | What it manages |
 |---|---|
-| [`Dokploy.Postgres`](postgres.md) | A Postgres database. The page holds the rules that all five databases share. |
+| [`Dokploy.Postgres`](postgres.md) | A Postgres database, also with pgvector, PostGIS, or TimescaleDB. The page holds the rules that all five databases share. |
 | [`Dokploy.MySQL`](mysql.md) | A MySQL database. |
 | [`Dokploy.MariaDB`](mariadb.md) | A MariaDB database. |
 | [`Dokploy.Mongo`](mongo.md) | A Mongo database. |
