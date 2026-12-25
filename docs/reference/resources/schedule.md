@@ -16,12 +16,19 @@ yield* Dokploy.Schedule("Cleanup", {
 
 ## Props
 
-The provider reads `cron` before any request, the way Dokploy's scheduler reads it. That scheduler uses cron-parser 4.9.0, through node-schedule.
+The provider reads `cron` before any request, the way Dokploy's scheduler reads it. That scheduler uses cron-parser 4.9.0 through v0.31.13, and cron-parser 5.11.0 from v0.32.0 on. The provider accepts only an expression that both read, whichever release it is connected to. An accepted schedule therefore keeps running after an upgrade of the panel.
 
 - `cron` accepts five fields, six fields with seconds first, or a macro such as `@daily`. It can be at most 1,000 characters long.
-- `cron` also accepts a shorter form such as `* *`. The parser fills in the missing leading fields with `*`, and reads the given fields as the last fields.
-- `* *` runs every minute. `0 3` is refused, because its `0` lands in the month field.
-- An expression that the parser rejects fails with `ScheduleInvalidProps`. So does an expression with no next run, such as `0 0 30 2 *`.
+- A shorter form such as `* *` is refused, because Dokploy v0.32.0 refuses it. Write `*` for each leading field that is missing: `* * * * *`.
+- A field that names a value twice is refused, because Dokploy v0.32.0 refuses it. Examples are `*,5` and, for the day of week, `0,7`. Name each value once.
+- An expression that only one of the two parsers reads is refused. Examples are `@weekdays` and `H`, which only v0.32.0 reads.
+- An expression that neither parser reads is refused. So is an expression with no next run, such as `0 0 30 2 *`.
+- The provider sends the expression without spaces around it, as Dokploy v0.32.0 stores it.
+
+A refused `cron` fails with `ScheduleInvalidProps`, and the message says what to change. Provider versions through v0.1.1 accepted short forms and repeated values. Dokploy v0.32.0 does not run a schedule that an earlier release saved with a repeated value, so change such a `cron` before you upgrade the panel.
+
+The two parsers can place an expression on different days if it restricts both the day of month and the day of week, and one of them only with a step, such as `*/1`. Use `*` for a field that you do not restrict.
+
 - A `timezone` that `Intl` does not know fails with `ScheduleInvalidProps`.
 - `command` sits in state and attributes as given. Keep secrets in the workload's env and read them from there.
 

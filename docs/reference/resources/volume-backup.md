@@ -249,7 +249,7 @@ The row must meet these conditions. Otherwise destroy fails and deletes nothing.
 
 Dokploy's delete leaves the job running. Destroy therefore runs these steps:
 
-1. It writes the row disabled and reads it back. It does so also when the row already reads disabled. A disable whose answer was lost may have saved the row before Dokploy cancelled the job.
+1. It writes the row disabled and reads it back. It does so also when the row already reads disabled. A disable whose answer was lost may have saved the row before Dokploy cancelled the job. If Dokploy v0.32.0 would refuse the row's stored `schedule`, this write replaces it with `@daily`.
 2. If the row is still enabled, destroy fails with `VolumeBackupDisableUnconfirmed` and does not delete the row.
 3. It deletes the row. A row that is still there after the delete fails with `VolumeBackupDeleteUnconfirmed`.
 

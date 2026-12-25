@@ -7,7 +7,7 @@ import { Stage } from "alchemy/Stage";
 import { Data, Effect } from "effect";
 import type { ApiError } from "./api/errors.ts";
 import * as SettingsApi from "./api/settings.ts";
-import { nextRun } from "./internal/Cron.ts";
+import { CRON_REFUSALS, nextRun } from "./internal/Cron.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { currentScope } from "./internal/OrgScope.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
@@ -309,7 +309,9 @@ export const cronProblem = (value: unknown): string | undefined => {
       return `has a ${name} field that is not a list of *, numbers and ranges from ${min} to ${max}, each with an optional step of at least 1.`;
     }
   }
-  return nextRun(value, undefined).ok ? undefined : "names a date that never comes.";
+  const run = nextRun(value, undefined);
+  if (run.ok) return undefined;
+  return run.reason === "never" ? "names a date that never comes." : CRON_REFUSALS[run.reason];
 };
 
 /** Why `value` is not valid for `field`, or `undefined`. */

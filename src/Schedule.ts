@@ -9,7 +9,7 @@ import { Data, Effect } from "effect";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as ScheduleApi from "./api/schedule.ts";
-import { MAX_CRON_LENGTH, nextRun } from "./internal/Cron.ts";
+import { CRON_REFUSALS, nextRun, sameCron } from "./internal/Cron.ts";
 import { confirmedExists, existsNow, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
@@ -53,8 +53,9 @@ export interface ScheduleProps {
    */
   workload: ScheduleWorkload;
   /**
-   * When to run, as a cron expression Dokploy's scheduler reads: five
-   * fields, or six with seconds first, or a macro such as `@daily`.
+   * When to run, as a cron expression every supported Dokploy release
+   * reads: five fields, or six with seconds first, or a macro such as
+   * `@daily`, with no value named twice in a field.
    */
   cron: string;
   /**
@@ -472,16 +473,7 @@ export const checkProps = Effect.fn(function* (props: ScheduleProps) {
   }
   if (!isText(props.cron)) return yield* invalid("cron", "must be a non-empty string.");
   const run = nextRun(props.cron, props.timezone);
-  if (!run.ok) {
-    return yield* invalid(
-      "cron",
-      {
-        parse: "is not a cron expression Dokploy's scheduler reads.",
-        never: "has no next run, so Dokploy would never run it.",
-        "too-long": `must be at most ${MAX_CRON_LENGTH} characters.`,
-      }[run.reason],
-    );
-  }
+  if (!run.ok) return yield* invalid("cron", CRON_REFUSALS[run.reason]);
   if (!isText(props.command)) return yield* invalid("command", "must be a non-empty string.");
   if (props.shell !== undefined && props.shell !== "sh" && props.shell !== "bash") {
     return yield* invalid("shell", "must be sh or bash.");
@@ -494,7 +486,8 @@ export const checkProps = Effect.fn(function* (props: ScheduleProps) {
   }
   return {
     workload,
-    cron: props.cron,
+    // Dokploy v0.32.0 stores it without blanks around it.
+    cron: props.cron.trim(),
     command: props.command,
     shell: props.shell ?? "sh",
     timezone: props.timezone,
@@ -541,7 +534,7 @@ const unapplied = (row: ScheduleApi.ScheduleRow, write: ScheduleApi.ScheduleWrit
   const fields: Array<string> = [];
   if (row.name !== write.name) fields.push("name");
   if (keepsDescription(row) && row.description !== write.description) fields.push("description");
-  if (row.cronExpression !== write.cronExpression) fields.push("cron");
+  if (!sameCron(row.cronExpression, write.cronExpression)) fields.push("cron");
   if (row.command !== write.command) fields.push("command");
   if (row.shellType !== write.shellType) fields.push("shell");
   if (row.timezone !== write.timezone) fields.push("timezone");

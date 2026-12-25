@@ -3,10 +3,12 @@ import { describe, expect, it } from "@effect/vitest";
 import CronParser from "cron-parser";
 import {
   backupRun,
+  CRON_REFUSALS,
   MAX_CRON_LENGTH,
   nextRun,
   runsBetween,
   runsBetweenInAnyZone,
+  sameCron,
 } from "../src/internal/Cron.ts";
 
 // The schedule the backup probe saved and Dokploy accepted with a 200,
@@ -59,6 +61,65 @@ describe("nextRun", () => {
     ["the 31st of February or April", "0 0 31 2,4 *", "never"],
   ])("refuses %s", (_, cron, reason) => {
     expect(nextRun(cron, undefined)).toEqual({ ok: false, reason });
+  });
+});
+
+describe("the releases' two parsers", () => {
+  it.each([
+    ["a value listed twice", "5,5 * * * *", "repeated"],
+    ["a value a * already holds", "*,5 * * * *", "repeated"],
+    ["a value a range already holds", "1-5,3 * * * *", "repeated"],
+    ["Sunday as 0 and 7", "0 0 * * 0,7", "repeated"],
+    ["two fields", "* *", "fields"],
+    ["one field", "*", "fields"],
+    ["no field", " ", "fields"],
+    ["a last weekday in the day of month", "0 0 5L * *", "release"],
+    ["a hashed value, which only 5.11.0 reads", "H * * * *", "parse"],
+    ["a macro only 5.11.0 reads", "@weekdays", "parse"],
+    ["a macro neither reads", "@midnight", "parse"],
+    ["seven fields", "* * * * * * *", "parse"],
+  ])("refuses %s, for a schedule and a backup", (_, cron, reason) => {
+    expect(nextRun(cron, undefined)).toEqual({ ok: false, reason });
+    expect(backupRun(cron)).toEqual({ ok: false, reason });
+  });
+
+  it("compares two expressions without the blanks around them", () => {
+    expect(sameCron(" 0 3 * * * ", "0 3 * * *")).toBe(true);
+    expect(sameCron("0  3 * * *", "0 3 * * *")).toBe(false);
+  });
+
+  it("says what to change in what an earlier version accepted", () => {
+    expect(CRON_REFUSALS.fields).toContain("Write * for each leading field");
+    expect(CRON_REFUSALS.repeated).toContain("Name each value once");
+    expect(CRON_REFUSALS.release).toContain("Write it with numbers");
+  });
+
+  it.each([
+    "*/15 * * * *",
+    "0 0 29 2 *",
+    "0 0 * * 7",
+    "0,30 8-18/2 1-7 1-12 1-5",
+    "0 0 0 * JAN THU",
+    "0 0 L * *",
+    " 0  3 * * * ",
+    "@hourly",
+    "@yearly",
+  ])("reads %j", (cron) => {
+    expect(nextRun(cron, "Europe/Berlin").ok).toBe(true);
+  });
+
+  it("counts a run of either parser near a window", () => {
+    // 4.9.0 runs it on Sundays only, 5.11.0 every day.
+    const cron = "0 0 */1 * 0";
+    const saturday = Date.parse("2027-01-16T00:00:00Z");
+    expect(
+      CronParser.parseExpression(cron, { currentDate: new Date(saturday - 1), tz: "UTC" })
+        .next()
+        .getTime(),
+    ).not.toBe(saturday);
+    expect(runsBetween(cron, saturday, saturday)).toBe(true);
+    // One only the older parser reads is still read by it.
+    expect(runsBetween("0,0 3 * * *", saturday, saturday)).toBe(false);
   });
 });
 

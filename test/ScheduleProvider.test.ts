@@ -661,6 +661,8 @@ describe("Schedule refusals before any write", () => {
   for (const [title, change, expected] of [
     ["a cron field out of range", { cron: "61 * * * *" }, { field: "cron" }],
     ["a cron that never runs", { cron: "0 0 30 2 *" }, { field: "cron" }],
+    ["a cron that names a value twice", { cron: "*,5 * * * *" }, { field: "cron" }],
+    ["a cron of two fields", { cron: "* *" }, { field: "cron" }],
     ["a date in place of a cron", { cron: "2027-01-01T00:00:00Z" }, { field: "cron" }],
     ["an unknown time zone", { timezone: "Mars/Olympus" }, { field: "timezone" }],
     ["an unknown shell", { shell: "zsh" as never }, { field: "shell" }],
@@ -685,6 +687,48 @@ describe("Schedule refusals before any write", () => {
       }),
     );
   }
+
+  test.provider("sends the cron without blanks around it, as Dokploy v0.32.0 stores it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      expect((yield* stack.deploy(declare({ cron: " 0 3 * * * " }))).cron).toBe("0 3 * * *");
+      expect(fake.schedules.get("sch1")!.cronExpression).toBe("0 3 * * *");
+      yield* stack.deploy(declare({ cron: "0 3 * * *" }));
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider("plans no change for a cron an earlier version stored with blanks", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const cron = " 0 3 * * * ";
+      yield* stack.deploy(declare({ cron }));
+      fake.schedules.get("sch1")!.cronExpression = cron;
+      expect((yield* stack.plan(declare({ cron }))).resources.Job?.action).toBe("noop");
+      fake.schedules.get("sch1")!.cronExpression = "0 4 * * *";
+      expect((yield* stack.plan(declare({ cron }))).resources.Job?.action).toBe("update");
+    }),
+  );
+
+  test.provider("destroys a schedule whose cron an earlier version accepted", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.schedules.get("sch1")!.cronExpression = "*,5 * * * *";
+      const state = yield* yield* State.State;
+      const at = { stack: stack.name, stage: stack.stage, fqn: "Job" };
+      const row = (yield* state.get(at)) as any;
+      const cron = "*,5 * * * *";
+      yield* state.set({
+        ...at,
+        value: { ...row, props: { ...row.props, cron }, attr: { ...row.attr, cron } },
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ cron })));
+      expect(error.message).toContain("Name each value once");
+      yield* stack.destroy();
+      expect(fake.schedules.size).toBe(0);
+    }),
+  );
 
   test.provider("refuses a bad cron before the old schedule of a move goes", (stack) =>
     Effect.gen(function* () {
@@ -795,11 +839,11 @@ describe("Schedule refusals before any write", () => {
     }),
   );
 
-  it.effect("reads a short cron as its last fields", () =>
+  it.effect("says which fields a short cron lacks", () =>
     Effect.gen(function* () {
-      expect(yield* checkProps(props({ cron: "* *" }))).toMatchObject({ cron: "* *" });
-      const error = yield* Effect.flip(checkProps(props({ cron: "0 3" })));
+      const error = yield* Effect.flip(checkProps(props({ cron: "* *" })));
       expect(error).toMatchObject({ _tag: "Dokploy.ScheduleInvalidProps", field: "cron" });
+      expect(error.message).toContain("Write * for each leading field left out");
     }),
   );
 

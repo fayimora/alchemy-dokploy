@@ -1205,6 +1205,22 @@ describe("InstanceMaintenancePolicy props", () => {
     }),
   );
 
+  test.provider("refuses a schedule Dokploy v0.32.0 refuses, and says what to change", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const stack = yield* claimed;
+      for (const cron of ["*,5 * * * *", "0 0 * * 0,7"]) {
+        const error = yield* failure(stack.deploy(declare({ logCleanupCron: cron })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.InstanceMaintenancePolicyInvalidProps",
+          field: "logCleanupCron",
+        });
+        expect(error.message).toContain("Name each value once");
+      }
+      expect(writes()).toEqual([]);
+    }),
+  );
+
   test.provider("checks resolved props while others wait on a resource", () =>
     Effect.gen(function* () {
       fake.reset();

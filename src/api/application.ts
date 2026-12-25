@@ -2,7 +2,7 @@ import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { EnvironmentNotFound } from "./environment.ts";
 import { RequestFailed } from "./errors.ts";
-import { mutation, query, whenKnown, whenNotFound } from "./operation.ts";
+import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
 import { PortRow } from "./port.ts";
 
 /** No application with this id exists in the caller's organization. */
@@ -11,6 +11,20 @@ export class ApplicationNotFound extends Data.TaggedError("Dokploy.ApplicationNo
 }> {
   override get message() {
     return `Dokploy has no application ${this.applicationId}.`;
+  }
+}
+
+/**
+ * Dokploy refused to delete the application while it deploys. Nothing of it
+ * was deleted.
+ */
+export class ApplicationStillDeploying extends Data.TaggedError(
+  "Dokploy.ApplicationStillDeploying",
+)<{
+  readonly applicationId: string;
+}> {
+  override get message() {
+    return `Dokploy did not delete application ${this.applicationId}, because it is being deployed. Nothing was deleted. Wait for the deploy to finish, or stop it with Kill Build in the dashboard, then run the destroy again.`;
   }
 }
 
@@ -711,9 +725,19 @@ export const dropDeployment = (input: {
 
 /**
  * Delete an application with its ports, domains, deployment rows, queued
- * jobs and Swarm service. Dokploy swallows every cleanup error.
+ * jobs and Swarm service. Dokploy swallows every cleanup error. From
+ * v0.31.13 on it refuses first, before it deletes anything, while the
+ * application's status is `running` (`R/application.ts` `delete`).
  */
 export const remove = (applicationId: string) =>
   DokployApplication.deleteApplication({ applicationId }).pipe(
-    mutation("application.delete", DeletedApplication, missingApplication(applicationId)),
+    mutation(
+      "application.delete",
+      DeletedApplication,
+      missingApplication(applicationId),
+      whenBadRequest(
+        /^The application is being deployed\. /,
+        () => new ApplicationStillDeploying({ applicationId }),
+      ),
+    ),
   );

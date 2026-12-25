@@ -191,6 +191,9 @@ importers:
       cron-parser:
         specifier: 4.9.0
         version: 4.9.0
+      cron-parser-5:
+        specifier: npm:cron-parser@5.11.0
+        version: cron-parser@5.11.0
       dotenv:
         specifier: 16.4.5
         version: 16.4.5
@@ -1131,6 +1134,10 @@ packages:
     resolution: {integrity: sha512-p0SaNjrHOnQeR8/VnfGbmg9te2kfyYSQ7Sc/j/6DtPL3JQvKxmjO9TSjNFpujqV3vEYYBvNNvXSxzyksBWAx1Q==}
     engines: {node: '>=12.0.0'}
     deprecated: v4 is no longer maintained, upgrade to v5
+
+  cron-parser@5.11.0:
+    resolution: {integrity: sha512-xdyeE3iQWwgRPaS3DJfVD/ZJ5doAdR6xZ8nSXxwWhfupKAUJ32kJKSYGycYl7BWNWoZUXsXKnizs/GcR2DkHyA==}
+    engines: {node: '>=18'}
 
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
@@ -2080,6 +2087,10 @@ snapshots:
       readdirp: 5.1.1
 
   cron-parser@4.9.0:
+    dependencies:
+      luxon: 3.7.2
+
+  cron-parser@5.11.0:
     dependencies:
       luxon: 3.7.2
 

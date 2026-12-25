@@ -20,7 +20,7 @@ import {
   withPrefixes,
   type PrefixRecord,
 } from "./internal/BackupPrefixes.ts";
-import { backupRun, MAX_CRON_LENGTH } from "./internal/Cron.ts";
+import { backupRun, CRON_REFUSALS, sameCron } from "./internal/Cron.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
@@ -566,17 +566,7 @@ export const checkProps = Effect.fn(function* (props: BackupProps) {
   }
   if (!isText(props.schedule)) return yield* invalid("schedule", "must be a non-empty string.");
   const run = backupRun(props.schedule);
-  if (!run.ok) {
-    return yield* invalid(
-      "schedule",
-      {
-        parse: "is not a cron expression Dokploy's scheduler reads.",
-        never: "has no next run, so Dokploy would never run it.",
-        "sub-minute": "runs more than once a minute.",
-        "too-long": `must be at most ${MAX_CRON_LENGTH} characters.`,
-      }[run.reason],
-    );
-  }
+  if (!run.ok) return yield* invalid("schedule", CRON_REFUSALS[run.reason]);
   if (props.enabled !== undefined && typeof props.enabled !== "boolean") {
     return yield* invalid("enabled", "must be a boolean.");
   }
@@ -594,7 +584,8 @@ export const checkProps = Effect.fn(function* (props: BackupProps) {
   return {
     database,
     destinationId: props.destinationId,
-    schedule: props.schedule,
+    // Dokploy v0.32.0 stores it without blanks around it.
+    schedule: props.schedule.trim(),
     enabled: props.enabled ?? true,
     databaseName: props.databaseName,
     databaseRevision: props.databaseRevision,
@@ -624,7 +615,7 @@ const writeOf = (
 const unapplied = (row: BackupApi.BackupRow, write: BackupApi.BackupWrite) => {
   const fields: Array<string> = [];
   if (row.customName !== write.customName) fields.push("customName");
-  if (row.schedule !== write.schedule) fields.push("schedule");
+  if (!sameCron(row.schedule, write.schedule)) fields.push("schedule");
   if (row.enabled !== write.enabled) fields.push("enabled");
   if (row.prefix !== write.prefix) fields.push("prefix");
   if (row.destinationId !== write.destinationId) fields.push("destinationId");

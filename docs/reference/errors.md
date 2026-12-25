@@ -126,6 +126,7 @@ The domains of an application on a remote server add these errors. See [`Dokploy
 | `MarkerTagRefused` | The tag is a project's ownership marker, which only `Dokploy.Project` manages. A `Dokploy.ProjectTag` cannot attach it. |
 | `EnvironmentNameReserved` | Dokploy reserves the name `production` for a project's default environment. |
 | `DefaultEnvironmentProtected` | Dokploy refuses to rename or remove a project's default environment. The `change` field is `rename` or `remove`. |
+| `ApplicationStillDeploying` | Dokploy v0.31.13 or later refused to delete an application or Service while it deploys. Nothing was deleted. Wait for the deploy or stop it, then run the destroy again. |
 | `ApplicationDeleteUnconfirmed` | Dokploy answered the delete but still lists the application. Run the destroy again. |
 | `PortCreateFailed` | Dokploy refused to add a port to an application. It gives the same answer when the application is missing or not permitted. |
 | `InvalidRollout` | The rollout asks for something that the provider cannot verify. `replicas` must be a whole number of at least 1. `queueTimeout` and `timeout` must be positive and at most 1 hour. `settle` must be positive and at most 5 minutes. |

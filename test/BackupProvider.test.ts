@@ -861,10 +861,29 @@ describe("Backup database changes", () => {
   );
 });
 
+describe("Backup schedules of earlier provider versions", () => {
+  test.provider("plans no change for one stored with blanks around it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const schedule = " 0 3 * * * ";
+      const made = yield* stack.deploy(declare({ schedule }));
+      const row = fake.backups.get(made.backupId)!;
+      row.schedule = schedule;
+      const plan = yield* stack.plan(declare({ schedule }));
+      expect(Object.values(plan.resources).map((node) => node?.action)).toEqual(["noop"]);
+      row.schedule = "0 4 * * *";
+      yield* stack.deploy(declare({ schedule }));
+      expect(row.schedule).toBe("0 3 * * *");
+    }),
+  );
+});
+
 describe("Backup refusals before any write", () => {
   for (const [title, change, expected] of [
     ["a cron that runs every second", { schedule: "* * * * * *" }, { field: "schedule" }],
     ["a cron that never runs", { schedule: "0 0 30 2 *" }, { field: "schedule" }],
+    ["a cron that names a value twice", { schedule: "*,5 * * * *" }, { field: "schedule" }],
+    ["a cron of two fields", { schedule: "0 *" }, { field: "schedule" }],
     ["a date in place of a cron", { schedule: "2027-01-01T00:00:00Z" }, { field: "schedule" }],
     ["a prefix that climbs out of its folder", { prefix: "../mine" }, { field: "prefix" }],
     ["a retention count", { keepLatestCount: 3 }, { field: "keepLatestCount" }],

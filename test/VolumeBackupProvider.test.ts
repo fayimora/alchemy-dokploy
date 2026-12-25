@@ -1273,9 +1273,43 @@ describe("VolumeBackup target changes", () => {
   );
 });
 
+describe("VolumeBackup schedules of earlier provider versions", () => {
+  test.provider("plans no change for one stored with blanks around it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const schedule = " 0 3 * * * ";
+      const made = yield* stack.deploy(declare({ schedule }));
+      const row = fake.volumeBackups.get(made.volumeBackupId)!;
+      row.cronExpression = schedule;
+      const plan = yield* stack.plan(declare({ schedule }));
+      expect(Object.values(plan.resources).map((node) => node?.action)).toEqual(["noop"]);
+      row.cronExpression = "0 4 * * *";
+      yield* stack.deploy(declare({ schedule }));
+      expect(row.cronExpression).toBe("0 3 * * *");
+    }),
+  );
+
+  test.provider("destroys one whose schedule Dokploy v0.32.0 refuses to save", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.volumeBackups.get("vb1")!.cronExpression = "*,5 * * * *";
+      fake.intercepts["volumeBackups.update"] = (body, _url, real) =>
+        body.cronExpression === "*,5 * * * *"
+          ? refusal("volumeBackups.update", 400, "Input validation failed")
+          : real();
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+});
+
 describe("VolumeBackup refusals before any write", () => {
   for (const [title, change, expected] of [
     ["a cron that runs every second", { schedule: "* * * * * *" }, { field: "schedule" }],
+    ["a cron that names a value twice", { schedule: "*,5 * * * *" }, { field: "schedule" }],
+    ["a cron of two fields", { schedule: "0 *" }, { field: "schedule" }],
     ["a date in place of a cron", { schedule: "2027-01-01T00:00:00Z" }, { field: "schedule" }],
     ["a prefix that climbs out of its folder", { prefix: "../mine" }, { field: "prefix" }],
     ["a retention count", { keepLatestCount: 3 }, { field: "keepLatestCount" }],

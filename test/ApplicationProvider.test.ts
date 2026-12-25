@@ -3401,6 +3401,26 @@ describe("Application delete", () => {
     }),
   );
 
+  it.effect("fails clearly when a deploy starts right before the delete, and deletes nothing", () =>
+    Effect.gen(function* () {
+      const fake = instance({
+        ...routes(),
+        "application.delete": refusal(
+          "application.delete",
+          400,
+          "The application is being deployed. Wait for it to finish or kill the build before deleting it.",
+        ),
+      });
+      const error = yield* Effect.flip(destroy(output).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationStillDeploying",
+        applicationId: "a1",
+      });
+      expect((error as { readonly message?: string }).message).toContain("Nothing was deleted");
+      expect(written(fake.calls)).toEqual({ "application.delete": 1 });
+    }),
+  );
+
   it.effect(
     "waits for a queued deploy before it deletes, and keeps the app when it does not end",
     () =>

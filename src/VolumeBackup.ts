@@ -32,7 +32,13 @@ import {
   type ComposeIdentity,
 } from "./internal/ComposeDeploy.ts";
 import { parseRenderedFile, type ComposeModel } from "./internal/ComposeFile.ts";
-import { backupRun, MAX_CRON_LENGTH, runsBetweenInAnyZone } from "./internal/Cron.ts";
+import {
+  backupRun,
+  CRON_REFUSALS,
+  nextRun,
+  runsBetweenInAnyZone,
+  sameCron,
+} from "./internal/Cron.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
@@ -728,17 +734,7 @@ export const checkProps = Effect.fn(function* (props: VolumeBackupProps) {
   }
   if (!isText(props.schedule)) return yield* invalid("schedule", "must be a non-empty string.");
   const run = backupRun(props.schedule);
-  if (!run.ok) {
-    return yield* invalid(
-      "schedule",
-      {
-        parse: "is not a cron expression Dokploy's scheduler reads.",
-        never: "has no next run, so Dokploy would never run it.",
-        "sub-minute": "runs more than once a minute.",
-        "too-long": `must be at most ${MAX_CRON_LENGTH} characters.`,
-      }[run.reason],
-    );
-  }
+  if (!run.ok) return yield* invalid("schedule", CRON_REFUSALS[run.reason]);
   if (props.enabled !== undefined && typeof props.enabled !== "boolean") {
     return yield* invalid("enabled", "must be a boolean.");
   }
@@ -747,7 +743,8 @@ export const checkProps = Effect.fn(function* (props: VolumeBackupProps) {
   return {
     ...target,
     destinationId: props.destinationId,
-    schedule: props.schedule,
+    // Dokploy v0.32.0 stores it without blanks around it.
+    schedule: props.schedule.trim(),
     enabled: props.enabled ?? true,
     prefix: props.prefix,
   } satisfies DesiredVolumeBackup;
@@ -789,7 +786,7 @@ const unapplied = (
 ) => {
   const fields: Array<string> = [];
   if (row.name !== write.name) fields.push("name");
-  if (row.cronExpression !== write.cronExpression) fields.push("schedule");
+  if (!sameCron(row.cronExpression, write.cronExpression)) fields.push("schedule");
   if (row.enabled !== write.enabled) fields.push("enabled");
   if (row.prefix !== write.prefix) fields.push("prefix");
   if (row.destinationId !== write.destinationId) fields.push("destinationId");
@@ -1473,7 +1470,11 @@ const disableAndDelete = Effect.fn(function* (
     volumeName: live.volumeName,
     prefix: live.prefix,
     serviceName: service,
-    cronExpression: live.cronExpression,
+    // Dokploy v0.32.0 refuses to save some expressions earlier releases
+    // stored, a disabled row's too. Disabled, `@daily` is not scheduled, but
+    // a Dokploy that starts at that moment may still schedule it, until its
+    // next start.
+    cronExpression: nextRun(live.cronExpression, undefined).ok ? live.cronExpression : "@daily",
     destinationId: live.destinationId,
     enabled: false,
   });

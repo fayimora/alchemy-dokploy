@@ -168,7 +168,7 @@ export {
   ApplicationTypeChanged,
   ApplicationUnsupported,
 } from "./Application.ts";
-export { ApplicationNotFound } from "./api/application.ts";
+export { ApplicationNotFound, ApplicationStillDeploying } from "./api/application.ts";
 export { MountNotFound } from "./api/mount.ts";
 export {
   readApplicationLogs,
