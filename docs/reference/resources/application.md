@@ -450,6 +450,8 @@ Destroy runs these checks first:
 - Destroy fails with `ServiceUnverifiable` when the provider can neither find the service nor show it absent.
 - After either service error, nothing is deleted and state is kept.
 
+Dokploy deletes the application's [previews](../preview-actions.md) with it, before the application itself.
+
 After the delete, the provider confirms that the application is gone. On the Dokploy server, it waits up to 30 seconds for the tasks to stop. Named Docker volumes, the managed ones included, and pulled images stay. Remove a volume with `docker volume rm` once you no longer need its data.
 
 Special cases:

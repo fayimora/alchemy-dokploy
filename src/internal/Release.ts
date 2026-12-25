@@ -2,7 +2,7 @@ import { Data, Effect } from "effect";
 import { Target } from "./Target.ts";
 
 /** What a declaration or an action asks for that Dokploy has only from {@link SINCE} on. */
-export type ReleaseFeature = "Notification projectIds" | "ApiKey access";
+export type ReleaseFeature = "Notification projectIds" | "ApiKey access" | "deployPreview";
 
 const SINCE = "v0.32.0";
 
@@ -19,7 +19,7 @@ export class DokployReleaseRequired extends Data.TaggedError("Dokploy.DokployRel
   /** The first release that has it. */
   readonly required = SINCE;
   override get message() {
-    return `${this.feature} needs Dokploy ${SINCE} or later, and this instance runs ${this.version}, which would ignore it. Nothing was sent. Upgrade Dokploy, or remove it from the declaration.`;
+    return `${this.feature} needs Dokploy ${SINCE} or later, and this instance runs ${this.version}. Nothing was sent. Upgrade Dokploy, or do without it.`;
   }
 }
 

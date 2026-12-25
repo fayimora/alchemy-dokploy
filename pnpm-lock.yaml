@@ -185,6 +185,9 @@ importers:
 
   .:
     dependencies:
+      '@distilled.cloud/core':
+        specifier: 1.0.0-rc.25
+        version: 1.0.0-rc.25(effect@4.2.1)
       '@distilled.cloud/dokploy':
         specifier: 1.0.0-rc.25
         version: 1.0.0-rc.25(effect@4.2.1)

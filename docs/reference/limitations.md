@@ -110,6 +110,10 @@ Deploys:
 - A change to the published ports deploys twice and restarts the tasks twice.
 - `replicas` must be at least 1, and only replicated mode is supported. The provider refuses global mode and scaling to zero.
 
+Previews:
+
+- [`deployPreview`](preview-actions.md) deploys a preview, and nothing in the provider removes one. Remove it in the dashboard. Dokploy also removes it with its application.
+
 ## Remote servers
 
 A remote server is a machine that Dokploy deploys to over SSH. See [`Dokploy.Server`](resources/server.md).

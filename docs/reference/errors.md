@@ -203,6 +203,12 @@ A create attempt recorded on another Dokploy instance or organization than the c
 
 See [Runtime logs](runtime-logs.md). `readApplicationLogs` and `readComposeLogs` add `RuntimeLogsInvalidOptions` and `RuntimeLogsUnavailable`.
 
+### Preview action
+
+See [Preview action](preview-actions.md). `deployPreview` adds these errors:
+
+`PreviewInvalidOptions`, `PreviewSourceMismatch`, `PreviewDataAtRisk`, `PreviewLimitReached`, `PreviewBeingCreated`, `PreviewFailed`, `PreviewTimedOut`, `PreviewUnconfirmed`, `PreviewNotFound`
+
 ### `Dokploy.Service`
 
 See [`Dokploy.Service`](resources/service.md).

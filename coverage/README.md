@@ -22,4 +22,4 @@ node coverage/report.ts --check  # validate only, prints nothing on success
 
 The script exits 1 and names the line when the header, a column count, a
 status or a category is wrong, when a procedure appears twice, or when the
-file does not have 661 rows.
+file does not have 663 rows.

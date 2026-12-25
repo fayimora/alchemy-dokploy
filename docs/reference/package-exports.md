@@ -11,6 +11,7 @@ The main entry exports the following items. `src/index.ts` lists every export.
 - `providers()`, the `Providers` collection that it provides, and the `DokployAuth` layer.
 - The backup actions `runBackup` and `listBackupFiles`.
 - The volume backup action `runVolumeBackup`.
+- The [preview action](preview-actions.md) `deployPreview`, with its option and result types.
 - The [runtime log](runtime-logs.md) actions `readApplicationLogs` and `readComposeLogs`, with their option and result types.
 - The Service database bindings `ConnectPostgres`, `ConnectMySQL`, `ConnectMongo`, and `ConnectRedis`.
 - The layers for those bindings: `ConnectPostgresLive`, `ConnectMySQLLive`, `ConnectMongoLive`, and `ConnectRedisLive`.

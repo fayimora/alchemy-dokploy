@@ -87,6 +87,7 @@
     "probes:remote": "sh -c 'node probes/remote.ts \"$@\" && oxfmt probes/fixtures/remote' --"
   },
   "dependencies": {
+    "@distilled.cloud/core": "1.0.0-rc.25",
     "@distilled.cloud/dokploy": "1.0.0-rc.25",
     "cron-parser": "4.9.0",
     "cron-parser-5": "npm:cron-parser@5.11.0",

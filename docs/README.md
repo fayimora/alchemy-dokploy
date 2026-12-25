@@ -29,6 +29,7 @@ Each guide covers one task.
 
 - [Resources](reference/resources/README.md) lists every resource, with one page for each.
 - [Backup actions](reference/backup-actions.md) describes `runBackup`, `listBackupFiles`, and `runVolumeBackup`.
+- [Preview action](reference/preview-actions.md) describes `deployPreview`.
 - [Runtime logs](reference/runtime-logs.md) describes `readApplicationLogs` and `readComposeLogs`.
 - [Errors](reference/errors.md) lists the error classes by resource.
 - [Package exports](reference/package-exports.md) describes the three entry points.

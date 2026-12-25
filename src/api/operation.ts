@@ -42,6 +42,12 @@ export const whenNotFound = statusRule("NotFound");
 /** A 400 whose message matches. */
 export const whenBadRequest = statusRule("BadRequest");
 
+/** A 409 whose message matches. */
+export const whenConflict = statusRule("Conflict");
+
+/** A refusal with a status the SDK has no class for, such as a 412, whose message matches. */
+export const whenUnclassified = statusRule("UnknownDokployError");
+
 /**
  * A failure with a fixed server message this provider recognizes. It becomes
  * {@link RequestFailed} with `description`, which the provider writes; the

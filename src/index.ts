@@ -383,6 +383,23 @@ export {
   type BackupProps,
 } from "./Backup.ts";
 export {
+  deployPreview,
+  PreviewDataAtRisk,
+  PreviewFailed,
+  PreviewInvalidOptions,
+  PreviewSourceMismatch,
+  PreviewTimedOut,
+  PreviewUnconfirmed,
+  type PreviewDeployment,
+  type PreviewOptions,
+  type PreviewSource,
+} from "./PreviewActions.ts";
+export {
+  PreviewBeingCreated,
+  PreviewLimitReached,
+  PreviewNotFound,
+} from "./api/previewDeployment.ts";
+export {
   BackupListingUnconfirmed,
   BackupRunUnconfirmed,
   listBackupFiles,
