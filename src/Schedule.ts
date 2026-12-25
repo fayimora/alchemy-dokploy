@@ -14,6 +14,13 @@ import { confirmedExists, existsNow, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import {
+  attemptText,
+  holdsToken,
+  isWitnessed,
+  keepsDescription,
+  mayBeUnidentified,
+} from "./internal/RowOwnership.ts";
 import { serverPlacement } from "./internal/ServerPlacement.ts";
 import {
   checkpointAttributes,
@@ -88,17 +95,21 @@ export interface ScheduleAttributes {
   /** That server's Swarm node, which each write and delete checks again. */
   nodeId?: string;
   /**
-   * The exact ownership marker the row's `description` holds. Destroy and
-   * every write go ahead only while it still does.
+   * The ownership marker. Where the row has a `description`, it holds this
+   * marker, and destroy and every write go ahead only while it still does.
+   * Dokploy v0.32.0 has no such field, so there `scheduleId` alone names
+   * the row.
    */
   markerValue?: string;
-  /** The create's random token, kept until the marker replaces it in `description`. */
+  /** The create's random token, kept until the name and the marker replace it in the row. */
   attempt?: string;
+  /** Whether the create sent that token in the row's name; kept as long as `attempt`. */
+  tokenInName?: true;
 }
 
 /**
  * What state holds from right before the create is sent until Dokploy
- * answers it: the random token the create puts in `description`, which is
+ * answers it: the random token the create puts in the row, which is
  * the only thing a retry claims a schedule by, and the server and Swarm
  * node checked for the workload, which a retry checks again.
  */
@@ -108,6 +119,12 @@ interface ScheduleAttempt {
   readonly workload: ScheduleWorkload;
   readonly serverId?: string;
   readonly nodeId?: string;
+  /**
+   * The create sends the token in `name` too, which every release keeps.
+   * Absent in state an older provider version wrote, whose create sent it
+   * only in `description`.
+   */
+  readonly tokenInName?: true;
   readonly scheduleId?: undefined;
   readonly markerValue?: undefined;
 }
@@ -130,7 +147,8 @@ export type Schedule = Resource<
  * SSH; the schedule records the server and refuses to follow the workload
  * to another one.
  *
- * Ownership is the row's `description`, which holds the marker. A change
+ * Ownership is the row's `description`, which holds the marker, and on
+ * Dokploy v0.32.0, which has no such field, the id state records. A change
  * of workload replaces the schedule, deleting the old one first, so the
  * two never run side by side. Existing schedules cannot be adopted.
  *
@@ -207,6 +225,24 @@ export class ScheduleOwnershipAmbiguous extends Data.TaggedError(
 }
 
 /**
+ * An older provider version may have sent a create and kept its token only
+ * in the row's `description`, and the Dokploy release that runs now has
+ * dropped that field, so nothing shows whether one of the workload's
+ * schedules is that one. Nothing was sent.
+ */
+export class ScheduleAttemptUnidentifiable extends Data.TaggedError(
+  "Dokploy.ScheduleAttemptUnidentifiable",
+)<{
+  readonly workloadId: string;
+  /** The workload's schedules, one of which may be the create's. */
+  readonly scheduleIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `An older version of this provider may have created a schedule for Dokploy workload ${this.workloadId}, and marked it only in its description, which Dokploy v0.32.0 removed. So the provider cannot tell whether it is one of the workload's schedules (${this.scheduleIds.join(", ")}), and nothing was sent. That create left its schedule disabled. Look for it in the dashboard and delete it if you find it. Then remove only this Schedule declaration and deploy, which forgets the attempt, and restore the declaration.`;
+  }
+}
+
+/**
  * The row no longer holds the description or the workload state
  * recorded, so it is not shown to be this resource's. Nothing was changed.
  */
@@ -240,7 +276,7 @@ export class ScheduleWorkloadMoved extends Data.TaggedError("Dokploy.ScheduleWor
   readonly live: string | null;
   /**
    * For a create whose answer state does not hold yet: its token, which the
-   * `description` of the row it made holds, as `alchemy-create-attempt/v1/<token>`.
+   * row it made holds as `alchemy-create-attempt/v1/<token>`.
    */
   readonly attempt?: string;
 }> {
@@ -251,11 +287,11 @@ export class ScheduleWorkloadMoved extends Data.TaggedError("Dokploy.ScheduleWor
     const restore =
       "remove only this Schedule declaration, apply that removal, then restore the declaration: the deploy makes the schedule where the workload runs now.";
     if (this.attempt !== undefined) {
-      const token = attemptDescription(this.attempt);
+      const token = attemptText(this.attempt);
       if (this.scheduleId === undefined) {
         return `${moved}, where this schedule's create was checked, so nothing was written or deleted. No schedule of the workload holds the create's token (${token}), so none was made. To make it, ${restore}`;
       }
-      return `${moved}, where this schedule's create was sent, so nothing was written or deleted. That create made schedule ${this.scheduleId}, disabled, with the description ${token}. Delete that schedule in the dashboard, then ${restore}`;
+      return `${moved}, where this schedule's create was sent, so nothing was written or deleted. That create made schedule ${this.scheduleId}, disabled, with ${token} as its name or description. Delete that schedule in the dashboard, then ${restore}`;
     }
     const schedule =
       this.scheduleId === undefined ? "this schedule" : `schedule ${this.scheduleId}`;
@@ -467,9 +503,6 @@ export const checkProps = Effect.fn(function* (props: ScheduleProps) {
   } satisfies DesiredSchedule;
 });
 
-/** The description a create sends: a random token only this attempt knows. */
-const attemptDescription = (token: string) => `alchemy-create-attempt/v1/${token}`;
-
 /** The full write that gives the row the declared settings, `description` and workload. */
 const writeOf = (
   desired: DesiredSchedule,
@@ -503,11 +536,11 @@ const runsIn = (row: ScheduleApi.ScheduleRow, workload: ScheduleWorkload) =>
       row.serviceName === workload.service &&
       row.applicationId === null;
 
-/** The fields of `write` the row does not hold. */
+/** The fields of `write` the row does not hold. A row without a `description` lacks none. */
 const unapplied = (row: ScheduleApi.ScheduleRow, write: ScheduleApi.ScheduleWrite) => {
   const fields: Array<string> = [];
   if (row.name !== write.name) fields.push("name");
-  if (row.description !== write.description) fields.push("description");
+  if (keepsDescription(row) && row.description !== write.description) fields.push("description");
   if (row.cronExpression !== write.cronExpression) fields.push("cron");
   if (row.command !== write.command) fields.push("command");
   if (row.shellType !== write.shellType) fields.push("shell");
@@ -678,15 +711,15 @@ const checkPlace = Effect.fn(function* (
 });
 
 /**
- * Fail unless the row's description is one `owns` accepts, it runs in
+ * Fail unless `owns` accepts the row as this resource's, it runs in
  * exactly the recorded workload, and it passes {@link checkPlace}.
  */
 const checkRow = Effect.fn(function* (
   live: ScheduleApi.ScheduleDetail,
   recorded: Placed & { readonly workload: ScheduleWorkload },
-  owns: (description: string | null) => boolean,
+  owns: (row: ScheduleApi.ScheduleRow) => boolean,
 ) {
-  if (!owns(live.description)) {
+  if (!owns(live)) {
     return yield* new ScheduleOwnershipChanged({
       scheduleId: live.scheduleId,
       reason: "description",
@@ -711,7 +744,7 @@ const checkRow = Effect.fn(function* (
 const authorize = Effect.fn(function* (
   scheduleId: string,
   recorded: Placed & { readonly workload: ScheduleWorkload },
-  owns: (description: string | null) => boolean,
+  owns: (row: ScheduleApi.ScheduleRow) => boolean,
 ) {
   yield* checkNode(recorded);
   const live = yield* findSchedule(scheduleId);
@@ -739,16 +772,25 @@ const placedFields = (placed: Placed): Placed => ({
   ...(placed.nodeId === undefined ? {} : { nodeId: placed.nodeId }),
 });
 
-/** The schedule an interrupted create made: the one row of the workload whose description is the token. */
+/**
+ * The schedule an interrupted create made: the one row of the workload
+ * that holds the token. Fails with {@link ScheduleAttemptUnidentifiable}
+ * when the create sent the token only in `description` and the workload's
+ * rows no longer have that field.
+ */
 const findAttempt = Effect.fn(function* (recorded: Recorded) {
   if (recorded.attempt === undefined) return undefined;
-  const description = attemptDescription(recorded.attempt);
-  const found = (yield* workloadSchedules(recorded.workload)).filter(
-    (row) => row.description === description,
-  );
+  const rows = yield* workloadSchedules(recorded.workload);
+  const found = rows.filter((row) => holdsToken(row, recorded));
   if (found.length > 1) {
     return yield* new ScheduleOwnershipAmbiguous({
       scheduleIds: found.map((row) => row.scheduleId),
+    });
+  }
+  if (found.length === 0 && mayBeUnidentified(rows, recorded)) {
+    return yield* new ScheduleAttemptUnidentifiable({
+      workloadId: idOf(recorded.workload),
+      scheduleIds: rows.map((row) => row.scheduleId),
     });
   }
   return found[0];
@@ -760,8 +802,8 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
  * an established schedule is deleted in the dashboard, a row that holds
  * the token is named by it, and with no row there is nothing to delete.
  * With the schedule's id known, the row is read again, and named by the
- * token only while its description still holds it: once the marker write
- * landed, it is an established schedule.
+ * token only while it still holds it: once the full write landed, it is an
+ * established schedule.
  */
 const attemptMoved = (recorded: Recorded | undefined) =>
   Effect.fn(function* (moved: ScheduleWorkloadMoved) {
@@ -772,7 +814,7 @@ const attemptMoved = (recorded: Recorded | undefined) =>
         : yield* findSchedule(recorded.scheduleId);
     if (
       recorded.scheduleId !== undefined &&
-      found?.description !== attemptDescription(recorded.attempt)
+      (found === undefined || !holdsToken(found, recorded))
     ) {
       return yield* moved;
     }
@@ -798,7 +840,11 @@ const replacedStillEnabled = Effect.fn(function* (fqn: string) {
   while (old !== undefined) {
     const attr = old.attr as Recorded | undefined;
     if (attr !== undefined) {
-      const scheduleId = attr.scheduleId ?? (yield* findAttempt(attr))?.scheduleId;
+      // One that cannot be told apart was created disabled, and still is.
+      const attempted = findAttempt(attr).pipe(
+        Effect.catchTag("Dokploy.ScheduleAttemptUnidentifiable", () => Effect.undefined),
+      );
+      const scheduleId = attr.scheduleId ?? (yield* attempted)?.scheduleId;
       const live = scheduleId === undefined ? undefined : yield* findSchedule(scheduleId);
       if (live?.enabled === true) return live.scheduleId;
     }
@@ -806,17 +852,6 @@ const replacedStillEnabled = Effect.fn(function* (fqn: string) {
   }
   return undefined;
 });
-
-/**
- * Whether the row's description is this resource's witness: the marker
- * state recorded, or, before the marker was recorded, the create's token
- * or the marker a write whose answer was lost left.
- */
-const witnessed = (description: string | null, recorded: Recorded, expected: string) =>
-  recorded.markerValue !== undefined
-    ? recorded.markerValue === expected && description === expected
-    : description === expected ||
-      (recorded.attempt !== undefined && description === attemptDescription(recorded.attempt));
 
 /** The attributes of a row, as Dokploy answers it. */
 const toAttributes = (
@@ -874,7 +909,7 @@ const converge = Effect.fn(function* (input: {
       : Effect.succeed(live),
   );
   const live = yield* readLive;
-  const owns = (description: string | null) => witnessed(description, current, expected);
+  const owns = (row: ScheduleApi.ScheduleRow) => isWitnessed(row, current, expected);
   const recorded = { workload: current.workload, ...placed };
   // A row that still holds the create's token is named by it.
   yield* checkRow(live, recorded, owns).pipe(
@@ -1022,8 +1057,9 @@ export const ScheduleProvider = () =>
     /**
      * Every schedule an Alchemy stack created on the target, from any stack
      * and stage: those whose description is a `created` marker naming the
-     * schedule's own id. Refuses unless `DOKPLOY_NUKE_ORIGIN` is the origin
-     * of the target.
+     * schedule's own id. None on Dokploy v0.32.0, whose rows have no
+     * description, so nothing shows which are a stack's. Refuses unless
+     * `DOKPLOY_NUKE_ORIGIN` is the origin of the target.
      */
     list: Effect.fn(function* () {
       const stamp = yield* (yield* Target).bind();
@@ -1053,7 +1089,7 @@ export const ScheduleProvider = () =>
         ),
       );
       const owned = rows.flat().filter((row) => {
-        const marker = row.description === null ? undefined : decodeMarker(row.description);
+        const marker = decodeMarker(row.description ?? "");
         return marker?.origin === "created" && marker.projectId === row.scheduleId;
       });
       // Each with the server its workload runs on now, which the delete
@@ -1115,43 +1151,53 @@ export const ScheduleProvider = () =>
         return yield* new ScheduleUnsupported({ reason: "retained", id: retained });
       }
       let current = recorded?.scheduleId === undefined ? undefined : recorded;
+      // What a create's row is named once its id is in state, never the token.
+      const name = desired.name ?? (yield* createPhysicalName({ id, instanceId }));
+      const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       if (current === undefined) {
         const found = recorded === undefined ? undefined : yield* findAttempt(recorded);
         if (found !== undefined) {
           current = {
             ...toAttributes(found, desired.workload, stamp),
+            name,
             ...placedFields(placed),
             attempt: recorded!.attempt,
+            ...(recorded!.tokenInName === true ? { tokenInName: true } : {}),
           };
+          // Recorded before the full write replaces the token it is found by.
+          yield* checkpoint(current);
         } else {
           // The token is in state before the create is sent, and a retry
           // claims only a row that holds it: never one by its name.
           const token = recorded?.attempt ?? randomUUID();
-          const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
           yield* target.assertWritable;
           const attempt = {
             attempt: token,
             target: stamp,
             workload: desired.workload,
             ...placedFields(placed),
-          };
+            // Also for a token an older provider version drew: this create
+            // sends it in the name.
+            tokenInName: true,
+          } satisfies ScheduleAttempt;
           if (!(yield* checkpoint(attempt))) {
             return yield* new ScheduleRepairNeedsDeploy({ fqn });
           }
-          const name = desired.name ?? (yield* createPhysicalName({ id, instanceId }));
           yield* authorizeCreate(desired.workload, attempt).pipe(
             Effect.catchTag("Dokploy.ScheduleWorkloadMoved", attemptMoved(attempt)),
           );
           // Disabled until the full write, so an interrupted create leaves
           // no job running.
           const created = yield* ScheduleApi.create({
-            ...writeOf(desired, name, attemptDescription(token)),
+            ...writeOf(desired, attemptText(token), attemptText(token)),
             enabled: false,
           });
           current = {
             ...toAttributes(created, desired.workload, stamp),
+            name,
             ...placedFields(placed),
             attempt: token,
+            tokenInName: true,
           };
           yield* checkpoint(current);
         }
@@ -1164,16 +1210,23 @@ export const ScheduleProvider = () =>
       const target = yield* Target;
       const recorded = output as Recorded;
       yield* target.bind(recorded.target);
-      const scheduleId = recorded.scheduleId ?? (yield* findAttempt(recorded))?.scheduleId;
+      const attempted = findAttempt(recorded).pipe(
+        Effect.catchTag("Dokploy.ScheduleAttemptUnidentifiable", (error) =>
+          Effect.logWarning(
+            `The Dokploy schedule of ${fqn} was forgotten before its id was known. If its create reached Dokploy, it is one of the disabled schedules of workload ${error.workloadId} (${error.scheduleIds.join(", ")}), and nothing shows which. Delete it in the dashboard.`,
+          ),
+        ),
+      );
+      const scheduleId = recorded.scheduleId ?? (yield* attempted)?.scheduleId;
       if (scheduleId === undefined) return;
       const live = yield* findSchedule(scheduleId);
       if (live === undefined) return;
-      let owns: (description: string | null) => boolean;
+      let owns: (row: ScheduleApi.ScheduleRow) => boolean;
       if (force === true) {
         // Nuke passes what `list` saw: a created marker naming this id.
         const listed =
           recorded.markerValue === undefined ? undefined : decodeMarker(recorded.markerValue);
-        owns = (description) => description === recorded.markerValue;
+        owns = (row) => row.description === recorded.markerValue;
         if (listed?.origin !== "created" || listed.projectId !== scheduleId) {
           return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "description" });
         }
@@ -1191,7 +1244,7 @@ export const ScheduleProvider = () =>
         }
       } else {
         const expected = workloadMarker(yield* currentOwner(fqn), "created", scheduleId);
-        owns = (description) => witnessed(description, recorded, expected);
+        owns = (row) => isWitnessed(row, recorded, expected);
       }
       // The row as first read, then once more after the node, right
       // before the delete.

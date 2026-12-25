@@ -55,7 +55,7 @@ case "$DOKPLOY_VERSION" in
   *) printf 'error: unsupported DOKPLOY_TEST_VERSION: %s\n' "$DOKPLOY_VERSION" >&2; exit 1 ;;
 esac
 INSTALLER_URL="https://dokploy.com/install.sh"
-INSTALLER_SHA256="9793e1c3b1d7586064e4e513a092f7c4a6362cf16a6e00503286704fd5672bf1"
+INSTALLER_SHA256="03f7cfb2e445f474b22add2df3564cb2f177d4f01fcec1a3a9575b679c803a3a"
 
 # ssh ignores the user's own config, agent and known hosts. It trusts only the
 # host key recorded when the server was created.

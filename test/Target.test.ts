@@ -34,7 +34,7 @@ describe("compareTargets", () => {
 });
 
 describe("version gate", () => {
-  it.each(["v0.31.3", "v0.31.13", "v0.31.12-rc.1", "0.31.12", "v0.32.0", "latest"])(
+  it.each(["v0.31.3", "v0.31.14", "v0.32.0-rc.1", "0.32.0", "v0.32.1", "latest"])(
     "requires the explicit override for %s",
     (version) => {
       expect(isVersionAllowed(version, false)).toBe(false);
@@ -44,20 +44,20 @@ describe("version gate", () => {
 
   it.effect("refuses an untested release", () =>
     Effect.gen(function* () {
-      const error = yield* Effect.flip(checkVersion("v0.32.0").pipe(withEnv({})));
+      const error = yield* Effect.flip(checkVersion("v0.32.1").pipe(withEnv({})));
       expect(error._tag).toBe("Dokploy.UntestedDokployVersion");
       expect(error.message).toContain("DOKPLOY_ALLOW_UNTESTED_VERSION");
     }),
   );
 
   it.effect.each(["1", "true", "TRUE"])("accepts the override %j", (value) =>
-    checkVersion("v0.32.0").pipe(withEnv({ DOKPLOY_ALLOW_UNTESTED_VERSION: value })),
+    checkVersion("v0.32.1").pipe(withEnv({ DOKPLOY_ALLOW_UNTESTED_VERSION: value })),
   );
 
   it.effect("ignores other override values", () =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(
-        checkVersion("v0.32.0").pipe(withEnv({ DOKPLOY_ALLOW_UNTESTED_VERSION: "yes" })),
+        checkVersion("v0.32.1").pipe(withEnv({ DOKPLOY_ALLOW_UNTESTED_VERSION: "yes" })),
       );
       expect(error._tag).toBe("Dokploy.UntestedDokployVersion");
     }),
@@ -145,7 +145,7 @@ describe("Target", () => {
           const target = yield* Target;
           yield* target.assertWritable;
           yield* target.assertDeletable;
-          version = "v0.32.0";
+          version = "v0.32.1";
           // Writes keep the version read at first use; a delete reads it again.
           yield* target.assertWritable;
           const refused = yield* Effect.flip(target.assertDeletable);

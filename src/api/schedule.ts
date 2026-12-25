@@ -38,7 +38,8 @@ const missingWorkload = (kind: ScheduleKind, id: string) =>
 export const ScheduleRow = Schema.Struct({
   scheduleId: Schema.String,
   name: Schema.String,
-  description: Schema.NullOr(Schema.String),
+  /** Absent from Dokploy v0.32.0 on, which dropped the column. */
+  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
   cronExpression: Schema.String,
   appName: Schema.String,
   serviceName: Schema.NullOr(Schema.String),
@@ -79,6 +80,7 @@ export type ScheduleDetail = typeof ScheduleDetail.Type;
 /** The fields a create and a full update both send. */
 export interface ScheduleWrite {
   readonly name: string;
+  /** Ignored from v0.32.0 on. */
   readonly description: string;
   readonly cronExpression: string;
   readonly command: string;

@@ -3,6 +3,7 @@ import { expect } from "@effect/vitest";
 import * as State from "alchemy/State";
 import { Effect, Redacted } from "effect";
 import * as ServerApi from "../../../src/api/server.ts";
+import { keepsDescription } from "../../../src/internal/RowOwnership.ts";
 import { Server } from "../../../src/Server.ts";
 import { SshKey } from "../../../src/SshKey.ts";
 import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
@@ -38,30 +39,20 @@ const guardRemote = Effect.gen(function* () {
   });
 });
 
-interface Registration {
-  readonly serverId: string;
-  readonly description: string;
-}
-
-/** The id and create token the state row of `Edge` records, once it has both. */
-const recordedRegistration = (stack: StackName) =>
+/** The id the state row of `Edge` records, once it has one. */
+const recordedServerId = (stack: StackName) =>
   Effect.gen(function* () {
     const state = yield* yield* State.State;
     const row = yield* state.get(stateKey(stack, "Edge"));
     const attr = (row !== undefined && "attr" in row ? row.attr : undefined) as
-      | { readonly serverId?: unknown; readonly attempt?: unknown }
+      | { readonly serverId?: unknown }
       | undefined;
-    return typeof attr?.serverId === "string" && typeof attr.attempt === "string"
-      ? ({
-          serverId: attr.serverId,
-          description: `alchemy-create-attempt/v1/${attr.attempt}`,
-        } satisfies Registration)
-      : undefined;
+    return typeof attr?.serverId === "string" ? attr.serverId : undefined;
   });
 
-/** The rows holding `own`'s create token. */
-const holding = (own: Registration) =>
-  Effect.map(ServerApi.rows(), (rows) => rows.filter((row) => row.description === own.description));
+/** The rows with the id, none once it is removed. */
+const rowsOf = (serverId: string) =>
+  Effect.map(ServerApi.rows(), (rows) => rows.filter((row) => row.serverId === serverId));
 
 test.provider("looks up the recorded server with its one Swarm node", (stack) =>
   Effect.gen(function* () {
@@ -110,12 +101,16 @@ test.provider(
       expect(yield* own).toEqual([
         expect.objectContaining({
           name: NAME,
-          description: server.markerValue,
           enableDockerCleanup: false,
           serverType: "deploy",
           serverStatus: "active",
         }),
       ]);
+
+      // The marker, on the releases that keep a description.
+      for (const row of yield* own) {
+        if (keepsDescription(row)) expect(row.description).toBe(server.markerValue);
+      }
 
       const renamed = yield* stack.deploy(declare(`${NAME}-renamed`));
       expect(renamed.serverId).toBe(server.serverId);
@@ -124,9 +119,7 @@ test.provider(
       ]);
 
       yield* stack.destroy();
-      expect(yield* own).toEqual([
-        expect.objectContaining({ name: `${NAME}-renamed`, description: server.markerValue }),
-      ]);
+      expect(yield* own).toEqual([expect.objectContaining({ name: `${NAME}-renamed` })]);
       expect((yield* ServerApi.rows()).map((row) => row.serverId)).toContain(remote.serverId);
     }),
 );
@@ -148,13 +141,11 @@ test.provider("keeps a registration on a port where nothing answers SSH", (stack
       ),
     );
     expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "connection" });
-    const own = (yield* recordedRegistration(stack))!;
-    expect(yield* holding(own)).toEqual([
-      expect.objectContaining({ serverId: own.serverId, port: 1 }),
-    ]);
+    const serverId = (yield* recordedServerId(stack))!;
+    expect(yield* rowsOf(serverId)).toEqual([expect.objectContaining({ name: NAME, port: 1 })]);
     // Destroy sends nothing: the row stays.
     yield* stack.destroy();
-    expect((yield* holding(own)).map((row) => row.serverId)).toEqual([own.serverId]);
+    expect((yield* rowsOf(serverId)).map((row) => row.serverId)).toEqual([serverId]);
   }),
 );
 
@@ -172,13 +163,13 @@ test.provider("keeps a registration whose key the host does not authorize", (sta
       ),
     );
     expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "authentication" });
-    const own = (yield* recordedRegistration(stack))!;
-    expect(yield* holding(own)).toEqual([
-      expect.objectContaining({ serverId: own.serverId, sshKeyId: key.sshKeyId }),
+    const serverId = (yield* recordedServerId(stack))!;
+    expect(yield* rowsOf(serverId)).toEqual([
+      expect.objectContaining({ name: NAME, sshKeyId: key.sshKeyId }),
     ]);
     // Destroying the server sends nothing: the row stays.
     yield* stack.deploy(keyOf);
-    expect((yield* holding(own)).map((row) => row.serverId)).toEqual([own.serverId]);
+    expect((yield* rowsOf(serverId)).map((row) => row.serverId)).toEqual([serverId]);
     // The kept row names the key, so it stays too: the live sweep removes it
     // once `infra/remote-down.sh` has removed the row.
     const state = yield* yield* State.State;

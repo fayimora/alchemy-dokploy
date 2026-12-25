@@ -3,6 +3,7 @@ import { expect } from "@effect/vitest";
 import { Effect } from "effect";
 import * as ScheduleApi from "../../src/api/schedule.ts";
 import { Compose } from "../../src/Compose.ts";
+import { keepsDescription } from "../../src/internal/RowOwnership.ts";
 import { Project } from "../../src/Project.ts";
 import { Schedule, type ScheduleProps } from "../../src/Schedule.ts";
 import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
@@ -71,13 +72,17 @@ test.provider(
       yield* guardResolvedCredentials;
       const created = yield* stack.deploy(job());
       const live = yield* ScheduleApi.one(created.scheduleId);
+      // The marker, on the releases that keep a description.
+      if (keepsDescription(live)) expect(live.description).toBe(created.markerValue);
       expect(live).toMatchObject({
-        description: created.markerValue,
+        name: `${TEST_PREFIX}schedule`,
         enabled: true,
         scheduleType: "compose",
         serviceName: "box",
         shellType: "sh",
       });
+      // A second deploy changes nothing, whatever shows the ownership.
+      expect(yield* stack.deploy(job())).toEqual(created);
       expect(yield* awaitRun(created.scheduleId, 0)).toBe(true);
 
       // Disabled, it leaves no row in the next minute.

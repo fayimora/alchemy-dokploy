@@ -49,18 +49,21 @@ The ownership marker sits in the row's `description`. These rows fail with `Sche
 - A row that runs in another workload than state records.
 - A row that runs in another workload when it is read right after a write.
 
+Dokploy v0.32.0 removed the `description` of schedules. On that release, the `scheduleId` in state is the proof of ownership, together with the target and the workload checks. A schedule from an earlier release stays as it is after an upgrade. On a release that has the field, an empty `description` still fails with `ScheduleOwnershipChanged`.
+
 ## Writes
 
 A create runs these steps:
 
 1. The provider records a random token in state.
-2. It sends the schedule disabled, with the token in its `description`.
-3. It sends a full write with every field, the ownership marker in `description`, and the declared `enabled`.
+2. It sends the schedule disabled, with the token in its `name` and `description`.
+3. It records the schedule's id, then sends a full write with every field, the real name, the ownership marker in `description`, and the declared `enabled`.
 4. It reads the row. A field that the row does not hold fails with `ScheduleWriteNotApplied`.
 
 That read shows the configuration that Dokploy saved, not a running job, because Dokploy keeps its jobs in memory.
 
-- After an interrupted create, the provider finds the schedule again only in the declared workload and only by that token, never by its name. Two matches fail with `ScheduleOwnershipAmbiguous`.
+- After an interrupted create, the provider finds the schedule again only in the declared workload and only by that token, never by its declared name. Two matches fail with `ScheduleOwnershipAmbiguous`.
+- Provider versions through v0.1.1 sent the token only in `description`. If such a create was never confirmed and the panel has since been upgraded to Dokploy v0.32.0, nothing shows which schedule it made. While the workload has any schedule, the deploy fails with `ScheduleAttemptUnidentifiable` and sends nothing. Delete the leftover schedule in the dashboard; the create left it disabled. Then remove only the Schedule declaration, deploy, and restore the declaration.
 
 ## Remote servers
 
@@ -87,7 +90,7 @@ Dokploy can already run an enabled job in the new place after a transfer. The pr
 
 If the provider had already written the ownership marker, delete the schedule in the dashboard. The next deploy makes it where the workload runs now, and a destroy finds it gone. Logs of earlier runs stay where Dokploy wrote them.
 
-If the first full write did not land, `ScheduleWorkloadMoved` gives the token `alchemy-create-attempt/v1/<token>`. It gives the token even if state already has the schedule's id. If the create made a row, its `description` holds that token. Once the marker write lands, the error gives the advice for an established schedule instead.
+If the first full write did not land, `ScheduleWorkloadMoved` gives the token `alchemy-create-attempt/v1/<token>`. It gives the token even if state already has the schedule's id. If the create made a row, its `name` or `description` holds that token. Once the marker write lands, the error gives the advice for an established schedule instead.
 
 For a create whose first full write did not land:
 
@@ -151,6 +154,8 @@ A schedule under `RemovalPolicy.retain()` cannot move to another workload, becau
 For `alchemy unsafe nuke`, `list` returns every schedule that an Alchemy stack created on the target. It finds them by their `created` marker, under the same `DOKPLOY_NUKE_ORIGIN` check as [`Dokploy.Compose`](compose.md#nuke).
 
 The result includes the server where the workload runs.
+
+Schedules on Dokploy v0.32.0 have no field for the marker, so nuke cannot tell which schedules a stack created. It lists none there. Destroy the stacks that declare them, or delete them in the dashboard. Nuke of the application or Compose also removes its schedules.
 
 Nuke deletes schedules before applications, Compose services, environments, and projects.
 

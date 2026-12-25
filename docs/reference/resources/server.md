@@ -53,11 +53,13 @@ Dokploy's responses include the server's metrics token and setup command. The pr
 
 ## Ownership
 
-The provider uses the create token to find a row after an unconfirmed create. It never claims a row by name. Two matches fail with `ServerOwnershipAmbiguous`. A matching row besides the registered one also fails with that error. In either case the provider writes nothing.
+The provider uses the create token to find a row after an unconfirmed create. It never claims a row by the declared name. Two matches fail with `ServerOwnershipAmbiguous`. A matching row besides the registered one also fails with that error. In either case the provider writes nothing.
 
 The provider checks for another row with the same token before the plan accepts a registration as unchanged or plans a replacement. It also searches before registering again.
 
 The provider owns a verified server through the marker in its `description`. If that marker no longer matches, the provider fails with `ServerOwnershipChanged` and changes nothing. Before the marker is recorded, the provider can use the create token or the expected marker from a write whose response was lost.
+
+Dokploy v0.32.0 removed the `description` of servers. On that release, the `serverId` in state is the proof of ownership, together with the target and the registration checks. A registration from an earlier release stays as it is after an upgrade. On a release that has the field, an empty `description` still fails with `ServerOwnershipChanged`.
 
 ## Adoption
 
@@ -69,15 +71,19 @@ A create and every deploy of a registered server need an owner's or admin's API 
 
 The provider creates and marks a server in this order:
 
-1. It records a random token in state and sends the create with the token in `description`.
-2. It records the id Dokploy returns and checks the host.
-3. The host checks take time, so the provider reads the row again just before the marker and name write. It checks the marker or token, the registration, and the status.
-4. It sends every registration field. Dokploy rewrites all fields on update and enables nightly Docker cleanup if the update leaves out the flag. The provider sends the flag from the fresh row.
-5. It reads the row again. A mismatch in any field it sent, even if it sent the old value, fails with `ServerWriteNotApplied`. A row that reads back inactive fails with `ServerUnusable`.
+1. It records a random token in state and sends the create with the token in both `name` and `description`.
+2. It records the id that Dokploy returns.
+3. It writes the real name and the marker. It sends every registration field, because Dokploy rewrites all fields on update and enables nightly Docker cleanup if the update leaves out the flag. The provider sends the flag that the row holds.
+4. It reads the row again. A mismatch in any field it sent, even if it sent the old value, fails with `ServerWriteNotApplied`. A row that reads back inactive fails with `ServerUnusable`.
+5. It checks the host, then reads the row once more and checks the marker, the registration, and the status.
+
+A later change of name checks the host first, then writes. If a deploy stops before the third step, the dashboard shows the token as the server's name until the next deploy.
 
 ### Unconfirmed creates
 
 If no row holds the token after the create's response is lost, the provider fails with `ServerCreateUnconfirmed`. The provider does not retry the create while the first request may still insert its row. A later deploy claims the row once it appears. If none appears, remove the declaration and deploy to forget the attempt. Then declare the server again.
+
+Provider versions through v0.1.1 sent the token only in `description`. If such a create was never confirmed and the panel has since been upgraded to Dokploy v0.32.0, nothing shows which server is that registration. The deploy fails with `ServerAttemptUnidentifiable` and sends nothing. Look in the dashboard for a server at the address in the error and remove it if you find it. Then remove the declaration, deploy, and declare the server again.
 
 The provider retries only a create that Dokploy refused before inserting the row:
 
@@ -184,7 +190,7 @@ Drift repair does not register a missing server or send a setup. If either actio
 
 Destroy forgets the registration without sending a write to Dokploy. The row stays, nothing on the host changes, and destroy logs the server id.
 
-If the provider never learned the id after a lost create response, destroy logs the logical id and the `description` sent by the create. If the row appears later, find it in the dashboard by `alchemy-create-attempt/v1/<token>`.
+If the provider never learned the id after a lost create response, destroy logs the logical id, the address, and the token that the create sent. If the row appears later, find it in the dashboard by `alchemy-create-attempt/v1/<token>`.
 
 Dokploy's removal deletes the host's Vector and cAdvisor monitoring services, which another registration of the same host may run. It also deletes linked records such as certificates, schedules, and setup records. The provider therefore never removes a server. If the registration is no longer needed, remove it in the dashboard. A kept registration blocks later `setup: "install"` at the same address with `ServerSetupRefused` and reason `shared` until someone removes it.
 

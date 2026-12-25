@@ -136,11 +136,11 @@ describe("Backup across Dokploy releases", () => {
     Effect.gen(function* () {
       reset();
       const backup = yield* stack.deploy(declare({ enabled: false }));
-      fake.backupState.version = "v0.31.13";
+      fake.backupState.version = "v0.32.1";
       yield* Effect.gen(function* () {
         expect(yield* Effect.flip(runBackup(backup))).toMatchObject({
           _tag: "Dokploy.UntestedDokployVersion",
-          version: "v0.31.13",
+          version: "v0.32.1",
         });
         expect(fake.count("backup.manualBackupPostgres")).toBe(0);
         expect(yield* listBackupFiles(backup)).toEqual([]);

@@ -114,7 +114,8 @@ const CommandSet = Schema.NullOr(Schema.Unknown).pipe(
 export const ServerRow = Schema.Struct({
   serverId: Schema.String,
   name: Schema.String,
-  description: Schema.NullOr(Schema.String),
+  /** Absent from Dokploy v0.32.0 on, which dropped the column. */
+  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
   ipAddress: Schema.String,
   port: Schema.Number,
   username: Schema.String,
@@ -186,6 +187,7 @@ const readServer = <A>(serverId: string, schema: Schema.Decoder<A>) =>
 /** The registration fields `server.create` and `server.update` require. */
 export interface Registration {
   readonly name: string;
+  /** Required through v0.31.13; v0.32.0 ignores it. */
   readonly description: string;
   readonly ipAddress: string;
   readonly port: number;

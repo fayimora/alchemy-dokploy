@@ -67,7 +67,8 @@ Nuke lists these resources, by the ownership marker that a create wrote:
 
 - Projects and applications, but never adopted ones.
 - Services, Compose services, and databases.
-- Schedules, backups, and volume backups.
+- Backups and volume backups.
+- Schedules, on releases before Dokploy v0.32.0. Later releases have no field for the marker, so nuke lists no schedule there.
 - SSH keys, certificates, notifications, and Git connections.
 - AI, DNS, and telemetry providers.
 
@@ -80,6 +81,7 @@ Remove these in the dashboard when you no longer need them:
 - Tags, links between tags and projects, and domains.
 - Networks.
 - Servers.
+- Schedules on Dokploy v0.32.0. Dokploy removes a schedule with its application or Compose.
 - Organizations, API keys, members, and invitations.
 - Vault providers.
 - The instance maintenance policy, which has nothing to delete.

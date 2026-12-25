@@ -523,6 +523,7 @@ export {
   ScheduleInvalidProps,
   ScheduleNukeRemoteRefused,
   ScheduleOwnershipAmbiguous,
+  ScheduleAttemptUnidentifiable,
   ScheduleOwnershipChanged,
   ScheduleRenameUnsupported,
   ScheduleRepairNeedsDeploy,
@@ -579,6 +580,7 @@ export { SshKeyInputRefused, SshKeyNotFound } from "./api/sshKey.ts";
 export {
   Server,
   ServerChangeRefused,
+  ServerAttemptUnidentifiable,
   ServerCreateUnconfirmed,
   ServerInvalidProps,
   ServerMarkerBlocked,

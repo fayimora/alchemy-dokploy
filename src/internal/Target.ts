@@ -52,6 +52,8 @@ export const TESTED_DOKPLOY_VERSIONS: ReadonlyArray<string> = [
   "v0.31.10",
   "v0.31.11",
   "v0.31.12",
+  "v0.31.13",
+  "v0.32.0",
 ];
 
 export const ALLOW_UNTESTED_VERSION_ENV = "DOKPLOY_ALLOW_UNTESTED_VERSION";

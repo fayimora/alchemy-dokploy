@@ -133,6 +133,8 @@ describe("Schedule create, update and destroy", () => {
       const [create] = fake.bodies("schedule.create");
       expect(create).toMatchObject({ enabled: false, scheduleType: "compose", serviceName: "box" });
       expect(create.description).toMatch(TOKEN);
+      // Every release keeps the name, so a lost create is found by it.
+      expect(create.name).toBe(create.description);
       expect(fake.bodies("schedule.update")).toEqual([
         {
           scheduleId: "sch1",
@@ -1369,6 +1371,210 @@ describe("Schedule on a remote server", () => {
   );
 });
 
+describe("Schedule on Dokploy v0.32.0, whose rows have no description", () => {
+  const ATTEMPT = "3f0c9a6e-4b1d-4b57-9a53-0d2c1f6d7e88";
+
+  /** Rewrite the state row of `Job` as an interrupted create of an older provider version. */
+  const olderAttempt = (stack: ScratchStack, attr: object = {}) =>
+    Effect.gen(function* () {
+      const state = yield* yield* State.State;
+      const at = { stack: stack.name, stage: stack.stage, fqn: "Job" };
+      const row = (yield* state.get(at)) as any;
+      yield* state.set({
+        ...at,
+        value: {
+          ...row,
+          status: "creating",
+          attr: { attempt: ATTEMPT, target: stamp, workload: props().workload, ...attr },
+        },
+      });
+    });
+
+  test.provider("creates, updates and destroys", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.upgrade();
+      const job = yield* stack.deploy(declare({ name: "nightly" }));
+      expect(job).toMatchObject({ name: "nightly", markerValue: markerOf(stack), enabled: true });
+      expect(fake.schedules.get("sch1")).toMatchObject({ name: "nightly", enabled: true });
+      expect(fake.schedules.get("sch1")).not.toHaveProperty("description");
+      yield* stack.deploy(declare({ name: "nightly" }));
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      yield* stack.deploy(declare({ name: "nightly", command: "echo next" }));
+      expect(fake.schedules.get("sch1")!.command).toBe("echo next");
+      yield* stack.destroy();
+      expect(fake.schedules.size).toBe(0);
+    }),
+  );
+
+  test.provider("keeps a schedule an older release made, with no change", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const before = yield* stack.deploy(declare());
+      fake.upgrade();
+      expect(yield* stack.deploy(declare())).toEqual(before);
+      expect((yield* repair(stack, Drift.detect)).resources.Job?.action).toBe("unchanged");
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      const changed = yield* stack.deploy(declare({ command: "echo next" }));
+      expect(changed).toEqual({ ...before, command: "echo next" });
+      yield* stack.destroy();
+      expect(fake.schedules.size).toBe(0);
+    }),
+  );
+
+  test.provider("still refuses a schedule that runs in another workload", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.upgrade();
+      fake.schedules.get("sch1")!.composeId = "cmp2";
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.ScheduleOwnershipChanged",
+        reason: "workload",
+      });
+      expect(fake.schedules.has("sch1")).toBe(true);
+    }),
+  );
+
+  for (const [title, upgraded] of [
+    ["on that release", true],
+    ["after an upgrade between two deploys", false],
+  ] as const) {
+    test.provider(`claims the row of a lost create by its name, ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        if (upgraded) fake.upgrade();
+        once("schedule.create", appliedThenLost);
+        yield* Effect.flip(stack.deploy(declare()));
+        expect(fake.schedules.get("sch1")).toMatchObject({
+          name: expect.stringMatching(TOKEN),
+          enabled: false,
+        });
+        fake.upgrade();
+        const job = yield* stack.deploy(declare());
+        expect(job.scheduleId).toBe("sch1");
+        expect(job.name).not.toMatch(TOKEN);
+        expect(fake.schedules.get("sch1")!.name).toBe(job.name);
+        expect(fake.count("schedule.create")).toBe(1);
+      }),
+    );
+  }
+
+  test.provider("never records the token as the name when the second write fails", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.upgrade();
+      once("schedule.update", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const { name } = (yield* recorded(stack))!.attr;
+      expect(name).not.toMatch(TOKEN);
+      expect(fake.schedules.get("sch1")!.name).toMatch(TOKEN);
+      expect((yield* stack.deploy(declare())).name).toBe(name);
+      expect(fake.schedules.get("sch1")!.name).toBe(name);
+    }),
+  );
+
+  for (const release of ["v0.31", "v0.32.0"]) {
+    test.provider(
+      `keeps one job when a create's and then the next write's answer is lost on ${release}`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          if (release === "v0.32.0") fake.upgrade();
+          once("schedule.create", appliedThenLost);
+          yield* Effect.flip(stack.deploy(declare()));
+          once("schedule.update", appliedThenLost);
+          yield* Effect.flip(stack.deploy(declare()));
+          expect((yield* stack.deploy(declare())).scheduleId).toBe("sch1");
+          expect([...fake.schedules.keys()]).toEqual(["sch1"]);
+          expect([...fake.jobs]).toEqual(["sch1"]);
+          expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+        }),
+    );
+  }
+
+  test.provider("matches a token by name only when its create sent it there", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      yield* olderAttempt(stack);
+      fake.schedules.get("sch1")!.name = attemptOf(ATTEMPT);
+      fake.upgrade();
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.ScheduleAttemptUnidentifiable",
+      });
+    }),
+  );
+
+  test.provider("sends nothing for a create an older version recorded without its id", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      yield* olderAttempt(stack);
+      fake.upgrade();
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleAttemptUnidentifiable",
+        workloadId: "cmp1",
+        scheduleIds: ["sch1"],
+      });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      // What the error asks: delete the leftover, forget the attempt, declare again.
+      yield* stack.destroy();
+      expect([...fake.schedules.keys()]).toEqual(["sch1"]);
+      fake.schedules.delete("sch1");
+      expect((yield* stack.deploy(declare())).scheduleId).toBe("sch2");
+    }),
+  );
+
+  test.provider(
+    "claims the row of its own create retried from an older version's attempt",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        yield* olderAttempt(stack);
+        fake.schedules.clear();
+        fake.upgrade();
+        once("schedule.create", appliedThenLost);
+        yield* Effect.flip(stack.deploy(declare()));
+        expect((yield* recorded(stack))!.attr).toMatchObject({
+          attempt: ATTEMPT,
+          tokenInName: true,
+        });
+        const job = yield* stack.deploy(declare());
+        expect([...fake.schedules.keys()]).toEqual([job.scheduleId]);
+        expect(fake.count("schedule.create")).toBe(2);
+      }),
+  );
+
+  test.provider("finishes a create an older version recorded with its id", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { name, appName } = yield* stack.deploy(declare());
+      yield* olderAttempt(stack, { scheduleId: "sch1", name, appName });
+      fake.upgrade();
+      expect(yield* stack.deploy(declare())).toMatchObject({
+        scheduleId: "sch1",
+        name,
+        markerValue: markerOf(stack),
+      });
+      expect(fake.count("schedule.create")).toBe(1);
+    }),
+  );
+
+  test.provider("keeps an older version's token in the description findable", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      yield* olderAttempt(stack);
+      fake.schedules.get("sch1")!.description = attemptOf(ATTEMPT);
+      expect((yield* stack.deploy(declare())).scheduleId).toBe("sch1");
+      expect(fake.schedules.get("sch1")!.description).toBe(markerOf(stack));
+    }),
+  );
+});
+
 describe("Schedule secrets", () => {
   test.provider("keeps the workload's env out of state, errors, logs and spans", (stack) =>
     Effect.gen(function* () {
@@ -1490,6 +1696,31 @@ describe("Schedule hooks", () => {
       expect([...fake.schedules.keys()]).toEqual(["sch2", "sch3", "sch4"]);
     }),
   );
+
+  it.effect("lists no schedule for nuke on Dokploy v0.32.0", () =>
+    Effect.gen(function* () {
+      reset();
+      const owner = { stack: "other-stack", stage: "prod", logicalId: "Nightly" };
+      const description = workloadMarker(owner, "created", "sch1");
+      fake.schedules.set(
+        "sch1",
+        scheduleRow(
+          { name: description, description, composeId: "cmp1", serviceName: "box" },
+          "sch1",
+        ),
+      );
+      fake.upgrade();
+      const listed = yield* Effect.flatMap(hooks, (provider) => provider.list!()).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+        ),
+        provide,
+      );
+      expect(listed).toEqual([]);
+    }),
+  );
+
   it.effect("lists a schedule with its workload's server, and nuke never deletes it", () =>
     Effect.gen(function* () {
       reset();

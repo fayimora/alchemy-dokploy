@@ -16,7 +16,10 @@ export { lost, type Intercept };
 // delete cancels it. A tick runs every job where Dokploy runs it: on the
 // server its workload runs on at that moment, read from the workload
 // (`utils/schedules/utils.ts:59-109`). Remote servers answer
-// `server.one` and `cluster.getNodes`. Every request is recorded.
+// `server.one` and `cluster.getNodes`. `upgrade()` turns the instance into
+// v0.32.0, whose schedules and servers have no `description` and whose
+// writes ignore one (`db/schema/schedule.ts`, migration 0222). Every request
+// is recorded.
 
 export const ENVIRONMENT_ID = "e1";
 
@@ -32,7 +35,7 @@ const fixture = (name: string) =>
 export type ScheduleRecord = Record<string, any> & {
   scheduleId: string;
   name: string;
-  description: string | null;
+  description?: string | null;
   applicationId: string | null;
   composeId: string | null;
   serviceName: string | null;
@@ -108,7 +111,14 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
   const intercepts: Record<string, Intercept> = {};
   /** The ids of the schedules Dokploy holds a job for. */
   const jobs = new Set<string>();
-  const state = { ids: 0, peakJobs: 0 };
+  const state = { ids: 0, peakJobs: 0, description: true };
+
+  /** Dokploy v0.32.0: the `description` column is dropped, and stays so. */
+  const upgrade = () => {
+    state.description = false;
+    for (const row of schedules.values()) delete row.description;
+    all["settings.getDokployVersion"] = { status: 200, body: "v0.32.0" };
+  };
 
   const register = (row: ScheduleRecord) => {
     jobs.delete(row.scheduleId);
@@ -187,6 +197,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
       }
       const { scheduleId: _, ...fields } = body;
       const row = scheduleRow(fields, `sch${++state.ids}`);
+      if (!state.description) delete row.description;
       schedules.set(row.scheduleId, row);
       if (row.enabled) register(row);
       return ok(row);
@@ -205,6 +216,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
       if (target.some((key) => fields[key] !== undefined && (fields[key] || null) !== row[key])) {
         return refusal("schedule.update", 400, "The target of a schedule cannot be changed");
       }
+      if (!state.description) delete fields.description;
       Object.assign(row, fields);
       register(row);
       return ok(row);
@@ -236,7 +248,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
         : ok({
             serverId,
             name: `server-${serverId}`,
-            description: null,
+            ...(state.description ? { description: null } : {}),
             ipAddress: "192.0.2.10",
             port: 22,
             username: "root",
@@ -321,7 +333,22 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
       },
     ]),
   );
-  const fake = recordingDokploy({ ...wired, ...routes });
+  const all: Record<string, Route> = {
+    "settings.getDokployVersion": { status: 200, body: "v0.31.4" },
+    ...wired,
+    ...routes,
+  };
+  const fake = recordingDokploy(
+    Object.fromEntries(
+      Object.keys(all).map((procedure) => [
+        procedure,
+        (body: any, url: URL) => {
+          const route = all[procedure]!;
+          return typeof route === "function" ? route(body, url) : route;
+        },
+      ]),
+    ),
+  );
   /** Every request that changes a schedule, by procedure. */
   const writes = () =>
     fake.sent
@@ -353,7 +380,8 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     jobs.clear();
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
-    Object.assign(state, { ids: 0, peakJobs: 0 });
+    Object.assign(state, { ids: 0, peakJobs: 0, description: true });
+    all["settings.getDokployVersion"] = { status: 200, body: "v0.31.4" };
   };
   return {
     ...fake,
@@ -366,6 +394,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     intercepts,
     state,
     writes,
+    upgrade,
     tick,
     reset,
   };

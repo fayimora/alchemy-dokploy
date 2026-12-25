@@ -224,7 +224,7 @@ A Compose that joins a network on another server has `NetworkOnOtherServer`.
 
 See [`Dokploy.Schedule`](resources/schedule.md).
 
-`ScheduleInvalidProps`, `ScheduleUnsupported`, `ScheduleOwnershipAmbiguous`, `ScheduleOwnershipChanged`, `ScheduleWriteNotApplied`, `ScheduleDeleteUnconfirmed`, `ScheduleRepairNeedsDeploy`, `ScheduleRenameUnsupported`, `ScheduleTypeChanged`
+`ScheduleInvalidProps`, `ScheduleUnsupported`, `ScheduleOwnershipAmbiguous`, `ScheduleAttemptUnidentifiable`, `ScheduleOwnershipChanged`, `ScheduleWriteNotApplied`, `ScheduleDeleteUnconfirmed`, `ScheduleRepairNeedsDeploy`, `ScheduleRenameUnsupported`, `ScheduleTypeChanged`
 
 A schedule in a workload on a remote server adds `ScheduleWorkloadMoved`, `ScheduleServerOverridden`, `ScheduleNukeRemoteRefused`, and `WorkloadServerUnusable`.
 
@@ -264,7 +264,7 @@ See [`Dokploy.SshKey`](resources/ssh-key.md).
 
 See [`Dokploy.Server`](resources/server.md).
 
-`ServerInvalidProps`, `ServerSshKeyNotFound`, `ServerChangeRefused`, `ServerRegistrationChanged`, `ServerUnusable`, `ServerNotVerified`, `ServerSetupFailed`, `ServerSetupRunning`, `ServerSetupRefused`, `ServerNodeChanged`, `ServerOwnershipAmbiguous`, `ServerOwnershipChanged`, `ServerCreateUnconfirmed`, `ServerMarkerBlocked`, `ServerRenameBlocked`, `ServerWriteNotApplied`, `ServerRepairNeedsDeploy`, `ServerRenameUnsupported`, `ServerTypeChanged`
+`ServerInvalidProps`, `ServerSshKeyNotFound`, `ServerChangeRefused`, `ServerRegistrationChanged`, `ServerUnusable`, `ServerNotVerified`, `ServerSetupFailed`, `ServerSetupRunning`, `ServerSetupRefused`, `ServerNodeChanged`, `ServerOwnershipAmbiguous`, `ServerOwnershipChanged`, `ServerCreateUnconfirmed`, `ServerAttemptUnidentifiable`, `ServerMarkerBlocked`, `ServerRenameBlocked`, `ServerWriteNotApplied`, `ServerRepairNeedsDeploy`, `ServerRenameUnsupported`, `ServerTypeChanged`
 
 The API layer adds `ServerAccessDenied`, `ServerUnreachable`, `ServerHasServices`, `ServerInputRefused`, `ServerCreateRefused`, and `ServerNotFound`.
 
