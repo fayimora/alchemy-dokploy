@@ -54,7 +54,6 @@ const CertificateFields = {
   name: Schema.String,
   /** The folder under Traefik's `dynamic/certificates/` that holds the files. */
   certificatePath: Schema.String,
-  autoRenew: Schema.NullOr(Schema.Boolean),
   serverId: Schema.NullOr(Schema.String),
 };
 
@@ -70,7 +69,6 @@ export interface CertificateRow {
   readonly name: string;
   /** The folder under Traefik's `dynamic/certificates/` that holds the files. */
   readonly certificatePath: string;
-  readonly autoRenew: boolean | null;
   readonly serverId: string | null;
   /**
    * The SHA-256 of the chain, or `unknown` when it holds anything but
@@ -101,8 +99,9 @@ const row = <Rules extends ReadonlyArray<ErrorRule<any>>>(operation: string, ...
  * inserts the row and writes the files in separate steps, and answers the
  * row; a failed SSH write fails the request after the row is inserted
  * (`createCertificate` in `P/services/certificate.ts`). Never renewed by
- * Dokploy. The private key is unwrapped only into the request. Sent once,
- * never retried.
+ * Dokploy: `autoRenew` is off, and v0.32.0 dropped the field and ignores
+ * it. The private key is unwrapped only into the request. Sent once, never
+ * retried.
  */
 export const create = (input: {
   readonly name: string;

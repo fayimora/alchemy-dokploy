@@ -227,6 +227,8 @@ export interface ExpectedSpec {
   readonly command: string | null;
   /** The arguments, empty for the image's. Redis holds its password here. */
   readonly args: Redacted.Redacted<ReadonlyArray<string>>;
+  /** The arguments another supported release gives the container, accepted as well. */
+  readonly otherArgs?: Redacted.Redacted<ReadonlyArray<string>>;
   /** Every port the service publishes; the set is compared whole. */
   readonly ports: ReadonlyArray<PublishedPort>;
   /** The data volume, mounted whole: a subdirectory of it does not count. */
@@ -381,7 +383,9 @@ export const runsConfig = (service: Service, expected: Omit<ExpectedSpec, "marke
   service.image === expected.image &&
   service.replicas === 1 &&
   service.command === expected.command &&
-  sameJson(Redacted.value(service.args), Redacted.value(expected.args)) &&
+  [expected.args, expected.otherArgs].some(
+    (args) => args !== undefined && sameJson(Redacted.value(service.args), Redacted.value(args)),
+  ) &&
   sameJson(Redacted.value(service.env), Redacted.value(expected.env).toSorted()) &&
   service.ports.length === expected.ports.length &&
   expected.ports.every((port) => service.ports.some((other) => samePort(port, other))) &&

@@ -91,6 +91,44 @@ describe("Redis", () => {
     }),
   );
 
+  for (const [title, before, after] of [
+    ["on Dokploy v0.32.0", "v0.32.0", "v0.32.0"],
+    ["across an upgrade to Dokploy v0.32.0", "v0.31.12", "v0.32.0"],
+  ] as const) {
+    test.provider(`deploys, plans no change, redeploys and is adopted ${title}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.state.version = before;
+        const first = yield* stack.deploy(declare());
+        const args = (secret: string, version: string) => [
+          "-c",
+          `${version === "v0.32.0" ? "exec " : ""}redis-server --requirepass ${secret}`,
+        ];
+        const running = () => serviceOf(first).Spec.TaskTemplate.ContainerSpec.Args;
+        expect(running()).toEqual(args(PASSWORD, before));
+        // The service keeps its command line until its next deploy.
+        fake.state.version = after;
+        const writes = fake.writes().length;
+        expect(yield* stack.deploy(declare())).toEqual(first);
+        expect(fake.writes().length).toBe(writes);
+        expect(running()).toEqual(args(PASSWORD, before));
+        const second = yield* stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) }));
+        expect(fake.writes().slice(writes)).toEqual(["redis.update", "redis.deploy"]);
+        expect(running()).toEqual(args(NEW_PASSWORD, after));
+        expect(second.rollout?.password).toBe(second.passwordRevision);
+        yield* stack.destroy();
+
+        // A Redis made in the dashboard, whichever command line it runs.
+        fake.reset();
+        fake.state.version = before;
+        seed();
+        fake.state.version = after;
+        expect((yield* stack.deploy(adopting())).rollout).toBeDefined();
+        expect(fake.writes()).toEqual(["redis.update"]);
+      }),
+    );
+  }
+
   test.provider(
     "changes the password by writing it and deploying, never by changePassword",
     (stack) =>
@@ -200,6 +238,12 @@ describe("Redis", () => {
   );
 
   for (const [title, args] of [
+    [
+      "another data directory after exec",
+      ["-c", `exec redis-server --requirepass ${PASSWORD} --dir /srv`],
+    ],
+    ["exec twice", ["-c", `exec exec redis-server --requirepass ${PASSWORD}`]],
+    ["another program before Redis", ["-c", `nice redis-server --requirepass ${PASSWORD}`]],
     ["another data directory", ["-c", `redis-server --requirepass ${PASSWORD} --dir /srv`]],
     [
       "a snapshot file elsewhere",

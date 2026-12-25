@@ -80,6 +80,8 @@ test.provider(
         created = database;
         expect(database).toMatchObject({ claimed: true, adopted: false, externalPort: PORT });
         expect(yield* use(first, (redis) => redis.info("server"))).toMatch(/redis_version:7\.4\.7/);
+        // The running command line reads as the row's, on either release line.
+        expect(yield* stack.deploy(db({ password: first }))).toEqual(database);
         // Not saved: only the snapshot Redis writes when it is stopped keeps
         // it across the restart the rotation needs. On redis:7.4.7, Debian,
         // the same steps lost it.

@@ -79,7 +79,10 @@ interface EngineShape {
   /** The env Dokploy builds before it appends the row's. */
   readonly env: (row: DbRow) => string;
   /** The entrypoint and arguments Dokploy gives the container, when it gives any. */
-  readonly command?: (row: DbRow) => { Command?: Array<string>; Args?: Array<string> };
+  readonly command?: (
+    row: DbRow,
+    exec: boolean,
+  ) => { Command?: Array<string>; Args?: Array<string> };
   readonly stopGracePeriod: number;
 }
 
@@ -136,7 +139,7 @@ const SHAPES: Record<Engine, EngineShape> = {
     mountPath: () => "/data",
     env: (row) => `REDIS_PASSWORD="${row.databasePassword}"`,
     // `command || args` replaces the default entrypoint, even with no arguments.
-    command: (row) =>
+    command: (row, exec) =>
       row.command || row.args
         ? {
             ...(row.command ? { Command: row.command.split(" ") } : {}),
@@ -144,7 +147,10 @@ const SHAPES: Record<Engine, EngineShape> = {
           }
         : {
             Command: ["/bin/sh"],
-            Args: ["-c", `redis-server --requirepass ${row.databasePassword}`],
+            Args: [
+              "-c",
+              `${exec ? "exec " : ""}redis-server --requirepass ${row.databasePassword}`,
+            ],
           },
     stopGracePeriod: 10_000_000_000,
   },
@@ -245,7 +251,14 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   const intercepts: Record<string, Intercept> = {};
   /** Ports another container publishes, which `saveExternalPort` refuses. */
   const usedPorts = new Set<number>();
-  const state = { nodes: 1 as number | undefined, ids: 0, tasks: 0, suffix: "x1y2z3" };
+  const state = {
+    nodes: 1 as number | undefined,
+    ids: 0,
+    tasks: 0,
+    suffix: "x1y2z3",
+    /** The release Dokploy runs; from v0.32.0 on it starts Redis with `exec`. */
+    version: "v0.31.4",
+  };
   /** Services whose newest task starts after this many more task listings. */
   const starting = new Map<string, number>();
   /**
@@ -343,7 +356,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
           ContainerSpec: {
             Image: row.dockerImage,
             Env: Redacted.value(env),
-            ...(shape.command?.(row) ?? {
+            ...(shape.command?.(row, state.version === "v0.32.0") ?? {
               ...(row.command ? { Command: row.command.split(" ") } : {}),
               ...(row.args?.length > 0 ? { Args: row.args } : {}),
             }),
@@ -446,6 +459,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       .map((row) => ({ [idField]: row[idField], appName: row.appName, name: row.name }));
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
+    "settings.getDokployVersion": () => ok(state.version),
     [`${engine}.create`]: (body) => {
       const id = `${ID_PREFIXES[engine]}${++state.ids}`;
       const columns = Object.fromEntries(
@@ -718,7 +732,13 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     volumeBackups.length = 0;
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
-    Object.assign(state, { nodes: 1, ids: 0, tasks: 0, suffix: "x1y2z3" });
+    Object.assign(state, {
+      nodes: 1,
+      ids: 0,
+      tasks: 0,
+      suffix: "x1y2z3",
+      version: "v0.31.4",
+    });
   };
   /** Register the remote server `serverId`, reachable, with one node `node-remote`. */
   const addServer = (serverId: string, change: Partial<DbServer> = {}) => {

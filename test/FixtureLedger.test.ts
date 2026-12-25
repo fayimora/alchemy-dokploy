@@ -208,7 +208,6 @@ const certificate = (
   certificateId,
   name,
   certificatePath: certificateId,
-  autoRenew: false,
   serverId,
   certificateData,
 });

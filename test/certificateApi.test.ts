@@ -39,12 +39,16 @@ describe("certificates", () => {
           certificateId: "cert1",
           name: "alchemy-test-cert",
           certificatePath: "certificate-cert1",
-          autoRenew: false,
           serverId: null,
           certificateDataSha256: CertificateApi.certificateDataSha256(real.certificate),
           chainDigest: expect.anything(),
         });
         expect(Redacted.value(row.chainDigest)).toBe(row.certificateDataSha256);
+        // Dokploy v0.32.0 answers a row without `autoRenew`.
+        const { autoRenew, ...stored } = fake.certificates.get("cert1")!;
+        expect(autoRenew).toBe(false);
+        fake.certificates.set("cert1", stored as typeof stored & { autoRenew: never });
+        expect(yield* run(CertificateApi.one("cert1"))).toEqual(row);
       }),
   );
 

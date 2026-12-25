@@ -154,6 +154,12 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   /** The arguments Dokploy gives the container, from the row's columns. */
   readonly args: (row: DatabaseDetail) => ReadonlyArray<string>;
   /**
+   * The arguments another supported release gives it instead, which run the
+   * same program. A service keeps its arguments until its next deploy, so
+   * after an upgrade either may run.
+   */
+  readonly otherArgs?: (row: DatabaseDetail) => ReadonlyArray<string>;
+  /**
    * Whether a running service's arguments are the ones Dokploy gives the
    * container, whatever password they carry. Without it, a running service
    * may have none.

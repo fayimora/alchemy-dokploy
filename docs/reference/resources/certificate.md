@@ -85,7 +85,7 @@ You cannot adopt an existing certificate. A `certificateId` prop fails with `Cer
 
 - The provider makes a certificate on the server that `serverId` selects. For example, `serverId: edge.serverId` places it on the server named by `edge.serverId`. If you omit `serverId`, the provider makes the certificate on the Dokploy server.
 - The provider makes certificates only on a self-hosted instance. Dokploy Cloud fails with `CertificateUnsupported` (reason `cloud`) before any write.
-- The provider leaves Dokploy's own renewal, `autoRenew`, off.
+- The provider leaves Dokploy's own renewal, `autoRenew`, off. Dokploy v0.32.0 removed that setting.
 
 Traefik on that server serves the certificate by SNI for every name that its leaf covers, whatever a domain's `certificateType` is.
 

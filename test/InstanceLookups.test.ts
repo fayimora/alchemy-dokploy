@@ -186,6 +186,13 @@ const monitoringService = swarmService(
   ]),
 );
 
+/** `docker inspect dokploy-agent`: the agent of v0.31.13 and later, with its token in the env. */
+const agentService = swarmService(
+  "dokploy-agent",
+  "dokploy/agent:latest",
+  serviceEnv([`TOKEN=${METRICS_TOKEN}`, `HEADERS=${METRICS_CALLBACK}`]),
+);
+
 /** A line of `docker service ps` as Dokploy parses it. */
 const task = (name: string, currentState: string, node = "manager-1") => ({
   containerId: "gsyyke0t2uonx3sdqj66742s9",
@@ -228,6 +235,7 @@ const READS = new Set([
   "settings.getDokployVersion",
   "settings.getWebServerSettings",
   "settings.haveActivateRequests",
+  "admin.getAgentSettings",
   "docker.getConfig",
   "docker.getServiceContainersByAppName",
 ]);
@@ -779,6 +787,95 @@ describe("MonitoringConfiguration", () => {
         operation: "docker.getServiceContainersByAppName",
         reason: "Forbidden",
       });
+    }),
+  );
+});
+
+describe("MonitoringConfiguration from Dokploy v0.31.13 on", () => {
+  /** The settings row without the dropped `metricsConfig`. */
+  const agentRow = () => {
+    const { metricsConfig: _, ...rest } = row();
+    return rest;
+  };
+
+  /** What `admin.getAgentSettings` answers: v0.31.13 has `url` and `headers` too. */
+  const AGENT = {
+    url: `https://user:${CALLBACK}@monitor.invalid/api/agent/metrics`,
+    headers: ENV,
+    token: TOKEN,
+    interval: 60,
+    retentionDays: 30,
+    thresholds: { cpu: 80, memory: 90 },
+  };
+
+  const AGENT_ATTRIBUTES = {
+    refreshRate: 60,
+    retentionDays: 30,
+    thresholds: { cpu: 80, memory: 90 },
+    target: stamp,
+  };
+
+  const release = (change: Record<string, Route> = {}) =>
+    reset({
+      "settings.getDokployVersion": ok("v0.32.0"),
+      "settings.getWebServerSettings": ok(agentRow()),
+      "admin.getAgentSettings": ok(AGENT),
+      ...change,
+    });
+
+  it.effect("reads the agent's settings, without a port or a container rate", () =>
+    Effect.gen(function* () {
+      release();
+      expect(yield* run("MonitoringConfiguration")).toEqual({
+        installed: "unknown",
+        running: "unknown",
+        ...AGENT_ATTRIBUTES,
+      });
+      expectOnlyReads();
+    }),
+  );
+
+  it.effect("proves the agent's service, and keeps its token out of everything it leaves", () =>
+    Effect.gen(function* () {
+      release({
+        "docker.getConfig": inspects({
+          "dokploy-agent": agentService,
+          // Left from before the upgrade: no proof of the agent.
+          "dokploy-monitoring": monitoringService,
+        }),
+        "docker.getServiceContainersByAppName": (url) =>
+          ok(
+            url.searchParams.get("appName") === "dokploy-agent"
+              ? [task("dokploy-agent.1", "Running 2 minutes ago")]
+              : [],
+          ),
+      });
+      const left = yield* trail("MonitoringConfiguration");
+      expect(left.value).toEqual({ installed: true, running: true, ...AGENT_ATTRIBUTES });
+      expectNoMarker(left.text);
+      expectOnlyReads();
+    }),
+  );
+
+  it.effect("does not count the service of an earlier release", () =>
+    Effect.gen(function* () {
+      release({ "docker.getConfig": inspects({ "dokploy-monitoring": monitoringService }) });
+      expect(yield* run("MonitoringConfiguration")).toMatchObject({
+        installed: "unknown",
+        running: "unknown",
+      });
+    }),
+  );
+
+  it.effect("fails without Dokploy's text when the key may not read the agent's settings", () =>
+    Effect.gen(function* () {
+      release({ "admin.getAgentSettings": refusedWithMarkers("admin.getAgentSettings") });
+      const left = yield* trail("MonitoringConfiguration");
+      expect(left.error).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        operation: "admin.getAgentSettings",
+      });
+      expectNoMarker(left.text);
     }),
   );
 });

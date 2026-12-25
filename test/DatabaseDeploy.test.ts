@@ -848,6 +848,24 @@ describe("the expected spec", () => {
     }),
   );
 
+  it.effect("accepts the other release's arguments exactly, and nothing near them", () =>
+    Effect.gen(function* () {
+      const exec = ["-c", `exec redis-server --requirepass ${CANARY}`];
+      const expected = { ...REDIS, otherArgs: Redacted.make(exec) };
+      for (const [args, accepted] of [
+        [exec, true],
+        [["-c", `redis-server --requirepass ${CANARY}`], true],
+        [["-c", "exec redis-server --requirepass old-password"], false],
+        [[...exec, "x"], false],
+      ] as const) {
+        const { reads, send } = scripted(world({ args: Redacted.make([...args]) }));
+        const exit = yield* run(reads, send, { engine: "redis", expected });
+        expect(Exit.isSuccess(exit)).toBe(accepted);
+        expect(JSON.stringify(exit)).not.toContain("canary");
+      }
+    }),
+  );
+
   it.effect.each([
     ["image", { image: "redis:7.4.5" }],
     ["arguments", { args: Redacted.make(["-c", "redis-server --requirepass old-password"]) }],

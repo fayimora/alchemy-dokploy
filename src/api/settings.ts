@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import * as DokployAdmin from "@distilled.cloud/dokploy/admin";
 import * as DokploySettings from "@distilled.cloud/dokploy/settings";
 import { Data, Effect, Schema } from "effect";
 import { TraefikText } from "./application.ts";
@@ -75,19 +76,22 @@ export const readPanel = () =>
  * port, refresh rates, retention and thresholds
  * (`settings-risky/reads/settings.getWebServerSettings.json`). The token,
  * the callback URL, which can carry credentials, and the container lists
- * are not decoded.
+ * are not decoded. From v0.31.13 on the row has no `metricsConfig`, and
+ * {@link readAgent} reads what replaced it.
  */
 export const MonitoringSettings = Schema.Struct({
   id: Schema.String,
-  metricsConfig: Schema.Struct({
-    server: Schema.Struct({
-      port: Schema.Int,
-      refreshRate: Schema.Number,
-      retentionDays: Schema.Number,
-      thresholds: Schema.Struct({ cpu: Schema.Number, memory: Schema.Number }),
+  metricsConfig: Schema.optionalKey(
+    Schema.Struct({
+      server: Schema.Struct({
+        port: Schema.Int,
+        refreshRate: Schema.Number,
+        retentionDays: Schema.Number,
+        thresholds: Schema.Struct({ cpu: Schema.Number, memory: Schema.Number }),
+      }),
+      containers: Schema.Struct({ refreshRate: Schema.Number }),
     }),
-    containers: Schema.Struct({ refreshRate: Schema.Number }),
-  }),
+  ),
 });
 export type MonitoringSettings = typeof MonitoringSettings.Type;
 
@@ -95,6 +99,23 @@ export const readMonitoring = () =>
   DokploySettings.getWebServerSettings({}).pipe(
     query("settings.getWebServerSettings", MonitoringSettings),
   );
+
+/**
+ * The settings of the monitoring agent on the Dokploy server, from v0.31.13
+ * on: how often it reports, in seconds, how long reports are kept, and the
+ * thresholds. Dokploy answers the agent's token beside them, or a new one
+ * it does not store while none is saved (`findAgentSettings` in
+ * `P/setup/monitoring-setup.ts`), and v0.31.13 its URL and headers. None
+ * is decoded. Needs an owner's or an admin's API key.
+ */
+export const AgentSettings = Schema.Struct({
+  interval: Schema.Number,
+  retentionDays: Schema.Number,
+  thresholds: Schema.Struct({ cpu: Schema.Number, memory: Schema.Number }),
+});
+
+export const readAgent = () =>
+  DokployAdmin.getAdminAgentSettings({}).pipe(query("admin.getAgentSettings", AgentSettings));
 
 /**
  * Dokploy ran `cat` on a Traefik file of a remote server and it exited 1:

@@ -617,6 +617,7 @@ const expectedSpec = (
     env: swarmEnv(Redacted.make(`${engine.containerEnv(live)}${env === "" ? "" : `\n${env}`}`)),
     command: engine.command,
     args: Redacted.make(engine.args(live)),
+    ...(engine.otherArgs === undefined ? {} : { otherArgs: Redacted.make(engine.otherArgs(live)) }),
     ports:
       port === null
         ? []

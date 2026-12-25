@@ -1,6 +1,7 @@
 import * as Test from "@alchemy.run/test/Vitest";
 import { expect } from "@effect/vitest";
 import { Effect } from "effect";
+import * as SettingsApi from "../../src/api/settings.ts";
 import { InstancePanelSettings } from "../../src/InstancePanelSettings.ts";
 import type { TargetStamp } from "../../src/internal/Target.ts";
 import { MonitoringConfiguration } from "../../src/MonitoringConfiguration.ts";
@@ -76,10 +77,13 @@ test.provider("reads the panel, Traefik and monitoring of the fresh instance", (
     expect(Array.isArray(traefik.extraPorts) && traefik.extraPorts.length === 0).toBe(true);
     expectSameTarget(traefik.target, panel.target);
 
+    // From v0.31.13 on, the agent publishes no port and has one rate.
+    const agent = !["port", "containerRefreshRate"].some((key) => key in monitoring);
+    expect(agent).toBe(!/^v0\.31\.(?:[4-9]|1[0-2])$/.test(yield* SettingsApi.getDokployVersion()));
     expect(Object.keys(monitoring).sort()).toEqual([
-      "containerRefreshRate",
+      ...(agent ? [] : ["containerRefreshRate"]),
       "installed",
-      "port",
+      ...(agent ? [] : ["port"]),
       "refreshRate",
       "retentionDays",
       "running",
@@ -88,10 +92,12 @@ test.provider("reads the panel, Traefik and monitoring of the fresh instance", (
     ]);
     expect(monitoring.installed).toBe("unknown");
     expect(monitoring.running).toBe("unknown");
-    expect(monitoring.port).toBe(4500);
+    if (!agent) {
+      expect(monitoring.port).toBe(4500);
+      expect(monitoring.containerRefreshRate).toBe(60);
+    }
     expect(monitoring.refreshRate).toBe(60);
-    expect(monitoring.containerRefreshRate).toBe(60);
-    expect(monitoring.retentionDays).toBe(2);
+    expect(monitoring.retentionDays).toBe(agent ? 30 : 2);
     expect(Object.keys(monitoring.thresholds).sort()).toEqual(["cpu", "memory"]);
     expect(monitoring.thresholds.cpu).toBe(0);
     expect(monitoring.thresholds.memory).toBe(0);
