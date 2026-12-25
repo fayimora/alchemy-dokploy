@@ -42,6 +42,7 @@ Dokploy checks some fields before it writes. Each of these errors means that Dok
 |---|---|
 | `CredentialsRequired` | Alchemy could not resolve usable Dokploy credentials. Check the selected profile or set both `DOKPLOY_URL` and `DOKPLOY_API_KEY`. |
 | `InvalidCredentials` | `DOKPLOY_URL` or `DOKPLOY_API_KEY` is missing or unusable. The error names the variable and the rule that it breaks, never the value. |
+| `ProviderKeyRestricted` | The API key that the provider acts with has restricted access. The provider needs an API key with full access. Nothing was written. |
 | `TargetMismatch` | The credentials reach another Dokploy instance or organization than the one that a resource's state records. The error names the part that differs. Use the credentials of the original target, from the selected profile or from `DOKPLOY_URL` and `DOKPLOY_API_KEY`. |
 | `UntestedDokployVersion` | The instance runs a release that the provider was not tested against, so the provider refuses to write. Set `DOKPLOY_ALLOW_UNTESTED_VERSION=1` to write anyway. |
 | `DokployReleaseRequired` | The declaration or action uses something that Dokploy has only from v0.32.0 on, and the instance runs an earlier release. Nothing was sent. The error names the feature and both releases. |
@@ -310,7 +311,7 @@ The API layer adds `OrganizationIsCredentialScope`, `OrganizationNotFound`, and 
 
 See [`Dokploy.ApiKey`](resources/api-key.md).
 
-`ApiKeyInvalidProps`, `ApiKeyUnsupported`, `ApiKeyOrganizationNotJoined`, `ApiKeyIssuerChanged`, `ApiKeyCreateLost`, `ApiKeyIdentityChanged`, `ApiKeyIsCredential`, `ApiKeyDeleteUnconfirmed`, `ApiKeyPropsChanged`, `ApiKeyGone`, `ApiKeyRepairNeedsDeploy`, `ApiKeyRenameUnsupported`, `ApiKeyTypeChanged`
+`ApiKeyInvalidProps`, `ApiKeyUnsupported`, `ApiKeyOrganizationNotJoined`, `ApiKeyIssuerChanged`, `ApiKeyCreateLost`, `ApiKeyAccessNotApplied`, `ApiKeyRoleRefused`, `ApiKeyResourcesRefused`, `ApiKeyIdentityChanged`, `ApiKeyIsCredential`, `ApiKeyDeleteUnconfirmed`, `ApiKeyPropsChanged`, `ApiKeyGone`, `ApiKeyRepairNeedsDeploy`, `ApiKeyRenameUnsupported`, `ApiKeyTypeChanged`
 
 The API layer adds `ApiKeyOfAnotherUser` and `NotAMember`.
 

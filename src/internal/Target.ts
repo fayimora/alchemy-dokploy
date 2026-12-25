@@ -100,7 +100,7 @@ export const checkVersion = (version: string) =>
       : Effect.fail(new UntestedDokployVersion({ version, tested: TESTED_DOKPLOY_VERSIONS })),
   );
 
-export type TargetError = ApiError | InvalidCredentials;
+export type TargetError = ApiError | InvalidCredentials | UserApi.ProviderKeyRestricted;
 
 const resolveStamp = Effect.gen(function* () {
   const config = yield* yield* Credentials;

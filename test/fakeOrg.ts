@@ -13,7 +13,11 @@ export { lost, type Intercept };
 // calling key acts as {@link SCOPE}; an
 // API key minted here returns {@link KEY_CANARY} as its secret, and an
 // invitation id carries {@link INVITATION_CANARY}, so a test can search
-// for either. Every request is recorded.
+// for either. With `instance.version` at v0.32.0 a key keeps the `access` it
+// is made with, a custom role is refused unless `instance.roles` has it, as
+// is a resource other than `instance.resources`, and `user.get` lists each
+// key's access; an earlier release drops the field (`routers/user.ts`,
+// `services/api-key-access.ts`). Every request is recorded.
 
 export const KEY_CANARY = "alchemy-test-key-canary-5b0e";
 export const INVITATION_CANARY = "alchemy-test-invitation-canary-a91c";
@@ -86,7 +90,14 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
   const channels = new Map<string, "email" | "other">();
   const intercepts: Record<string, Intercept> = {};
   /** The instance owner of v0.31.5 and later; `undefined` answers as v0.31.4. */
-  const instance: { ownerId: string | undefined } = { ownerId: undefined };
+  const instance = {
+    ownerId: undefined as string | undefined,
+    version: "v0.31.4",
+    /** The custom roles a license lets a key act with. */
+    roles: [] as Array<string>,
+    /** The projects, environments and services the user reaches. */
+    resources: [] as Array<string>,
+  };
   const state = { ids: 0 };
   const next = (kind: string) => `${kind}-${++state.ids}`;
 
@@ -137,6 +148,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
     );
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
+    "settings.getDokployVersion": () => ok(instance.version),
     "user.get": () => {
       const caller = members.get(SCOPE.id)!;
       return ok({
@@ -207,6 +219,22 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
       if (memberOf(organizationId, SCOPE.userId) === undefined) {
         return failure("user.createApiKey", 403, "You are not a member of this organization");
       }
+      const limits = instance.version === "v0.32.0" ? (body.access ?? null) : undefined;
+      if (limits?.type === "role" && !instance.roles.includes(limits.role)) {
+        return failure(
+          "user.createApiKey",
+          403,
+          "Custom roles on API keys require an enterprise license and an owner or admin",
+        );
+      }
+      const wanted = Object.values(limits?.resources ?? {}).flat() as Array<string>;
+      if (!wanted.every((id) => instance.resources.includes(id))) {
+        return failure(
+          "user.createApiKey",
+          403,
+          "You don't have access to some of the selected resources",
+        );
+      }
       const id = next("key");
       const key = {
         id,
@@ -216,7 +244,11 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
         expiresAt: body.expiresIn === undefined ? null : "2099-12-31T00:00:00.000Z",
         createdAt: "2026-12-02T00:00:00.000Z",
       };
-      apiKeys.set(id, { ...key, organizationId });
+      apiKeys.set(id, {
+        ...key,
+        organizationId,
+        ...(limits === undefined ? {} : { access: structuredClone(limits) }),
+      });
       return ok({
         ...key,
         start: KEY_CANARY.slice(0, 6),
@@ -376,7 +408,12 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
     channels.clear();
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
-    instance.ownerId = undefined;
+    Object.assign(instance, {
+      ownerId: undefined,
+      version: "v0.31.4",
+      roles: [],
+      resources: [],
+    });
     state.ids = 0;
     seed();
   };

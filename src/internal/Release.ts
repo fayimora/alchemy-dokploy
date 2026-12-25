@@ -2,7 +2,7 @@ import { Data, Effect } from "effect";
 import { Target } from "./Target.ts";
 
 /** What a declaration or an action asks for that Dokploy has only from {@link SINCE} on. */
-export type ReleaseFeature = "Notification projectIds";
+export type ReleaseFeature = "Notification projectIds" | "ApiKey access";
 
 const SINCE = "v0.32.0";
 

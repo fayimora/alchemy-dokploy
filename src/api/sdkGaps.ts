@@ -4,6 +4,7 @@
 // Remove an entry, and this file with the last one, once the SDK lists it:
 //
 // - `projectIds` of `notification.update*`.
+// - `access` of `user.createApiKey`.
 
 /**
  * `input` with fields the SDK's request type does not list yet. The SDK

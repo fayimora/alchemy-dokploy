@@ -745,6 +745,7 @@ export {
 } from "./api/organization.ts";
 export {
   ApiKey,
+  ApiKeyAccessNotApplied,
   ApiKeyCreateLost,
   ApiKeyDeleteUnconfirmed,
   ApiKeyGone,
@@ -758,11 +759,22 @@ export {
   ApiKeyRepairNeedsDeploy,
   ApiKeyTypeChanged,
   ApiKeyUnsupported,
+  type ApiKeyAccess,
   type ApiKeyAttributes,
+  type ApiKeyCapabilities,
   type ApiKeyProps,
   type ApiKeyRateLimit,
+  type ApiKeyResources,
 } from "./ApiKey.ts";
-export { AccountExists, ApiKeyNotFound, ApiKeyOfAnotherUser, NotAMember } from "./api/user.ts";
+export {
+  AccountExists,
+  ApiKeyNotFound,
+  ApiKeyOfAnotherUser,
+  ApiKeyResourcesRefused,
+  ApiKeyRoleRefused,
+  NotAMember,
+  ProviderKeyRestricted,
+} from "./api/user.ts";
 export {
   Member,
   MemberAccountExists,

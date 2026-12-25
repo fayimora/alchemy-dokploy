@@ -5,6 +5,8 @@ import { ProfileStoreLive } from "alchemy/Auth/Profile";
 import * as Provider from "alchemy/Provider";
 import * as State from "alchemy/State";
 import { Effect, Layer, Redacted } from "effect";
+import type * as HttpClient from "effect/http/HttpClient";
+import * as ProjectApi from "../../src/api/project.ts";
 import * as UserApi from "../../src/api/user.ts";
 import {
   ApiKey,
@@ -17,8 +19,9 @@ import { fromAuthProvider } from "../../src/Credentials.ts";
 import { Target } from "../../src/internal/Target.ts";
 import { transport } from "../../src/internal/Transport.ts";
 import { Providers } from "../../src/Providers.ts";
-import { failure, guardResolvedCredentials, liveTest, stateKey } from "./helpers.ts";
+import { failure, guardResolvedCredentials, liveTest, since032, stateKey } from "./helpers.ts";
 import { secondOrganization } from "./orgFixtures.ts";
+import { TEST_PREFIX } from "./testRows.ts";
 
 /**
  * The key the provider acts with in place of the suite's, while set: a
@@ -50,15 +53,19 @@ const { test } = liveTest({
 
 const declare = (props: ApiKeyProps = {}) => ApiKey("Key", props);
 
-/** The scope a key acts in, read through that key. */
-const actingAs = (key: ApiKeyAttributes) =>
+/** Run `call` with `key` in place of the suite's. */
+const through = <A, E>(
+  key: ApiKeyAttributes,
+  call: Effect.Effect<A, E, Credentials | HttpClient.HttpClient>,
+) =>
   Effect.flatMap(Credentials, (resolve) => resolve).pipe(
     Effect.flatMap(({ url }) =>
-      UserApi.scope().pipe(
-        Effect.provide(Layer.mergeAll(credentials({ url, apiKey: key.key }), transport)),
-      ),
+      call.pipe(Effect.provide(Layer.mergeAll(credentials({ url, apiKey: key.key }), transport))),
     ),
   );
+
+/** The scope a key acts in, read through that key. */
+const actingAs = (key: ApiKeyAttributes) => through(key, UserApi.scope());
 
 const listed = (apiKeyId: string) =>
   Effect.map(UserApi.apiKeys(), (keys) => keys.find((key) => key.id === apiKeyId));
@@ -189,6 +196,89 @@ test.provider(
       yield* stack.destroy();
       expect(yield* listed(key.apiKeyId)).toBeUndefined();
     }).pipe(Effect.ensuring(Effect.suspend(() => removeMade(made, suiteKeys)).pipe(Effect.ignore)));
+  },
+  { timeout: 120_000 },
+);
+
+test.provider(
+  "limits a key to what is declared, replaces it on a change, and refuses it before v0.32.0",
+  (stack) => {
+    const made = new Map<string, string>();
+    const projects: Array<string> = [];
+    let suiteKeys: ReadonlySet<string> = new Set();
+    return Effect.gen(function* () {
+      yield* guardResolvedCredentials;
+      suiteKeys = yield* suiteKeyIds;
+      if (!(yield* since032)) {
+        const refused = yield* failure(stack.deploy(declare({ access: { type: "readOnly" } })));
+        expect(refused).toMatchObject({ _tag: "Dokploy.DokployReleaseRequired" });
+        expect((yield* suiteKeyIds).size).toBe(suiteKeys.size);
+        return;
+      }
+      for (const name of ["key-in", "key-out"]) {
+        const { project } = yield* ProjectApi.create({ name: `${TEST_PREFIX}${name}` });
+        projects.push(project.projectId);
+      }
+      const [inside, outside] = projects as [string, string];
+
+      const reader = yield* stack.deploy(declare({ access: { type: "readOnly" } }));
+      made.set(reader.apiKeyId, reader.name);
+      expect(UserApi.storedAccess((yield* listed(reader.apiKeyId))!)).toEqual({
+        type: "readOnly",
+        resources: null,
+      });
+      const ids = Effect.map(ProjectApi.all(), (rows) => rows.map((row) => row.projectId));
+      expect(yield* through(reader, ids)).toEqual(expect.arrayContaining([inside, outside]));
+      // It neither writes nor reads its own user, as the provider would.
+      expect(
+        yield* failure(through(reader, ProjectApi.create({ name: `${TEST_PREFIX}never` }))),
+      ).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "Forbidden" });
+      expect(yield* failure(actingAs(reader))).toMatchObject({
+        _tag: "Dokploy.ProviderKeyRestricted",
+      });
+
+      // A limited one replaces it, and reaches the project it creates too.
+      const limited = {
+        access: {
+          type: "custom",
+          capabilities: { canCreateProjects: true },
+          resources: { accessedProjects: [inside] },
+        },
+      } as const;
+      const maker = yield* stack.deploy(declare(limited));
+      made.set(maker.apiKeyId, maker.name);
+      expect(maker.apiKeyId).not.toBe(reader.apiKeyId);
+      expect(yield* listed(reader.apiKeyId)).toBeUndefined();
+      expect(yield* through(maker, ids)).toEqual([inside]);
+      const { project } = yield* through(
+        maker,
+        ProjectApi.create({ name: `${TEST_PREFIX}key-own` }),
+      );
+      projects.push(project.projectId);
+      expect([...(yield* through(maker, ids))].sort()).toEqual([inside, project.projectId].sort());
+      expect((yield* stack.deploy(declare(limited))).apiKeyId).toBe(maker.apiKeyId);
+
+      const unreachable = yield* failure(
+        stack.deploy(
+          declare({
+            access: { type: "readOnly", resources: { accessedServices: ["alchemy-test-none"] } },
+          }),
+        ),
+      );
+      expect(unreachable).toMatchObject({ _tag: "Dokploy.ApiKeyResourcesRefused" });
+
+      yield* stack.destroy();
+      expect(yield* listed(maker.apiKeyId)).toBeUndefined();
+    }).pipe(
+      Effect.ensuring(
+        Effect.suspend(() =>
+          Effect.andThen(
+            removeMade(made, suiteKeys),
+            Effect.forEach(projects, (projectId) => Effect.ignore(ProjectApi.remove(projectId))),
+          ),
+        ).pipe(Effect.ignore),
+      ),
+    );
   },
   { timeout: 120_000 },
 );
