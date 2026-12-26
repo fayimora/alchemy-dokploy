@@ -410,7 +410,7 @@ The two Hetzner stacks in `infra/*.run.ts` run separately from the provider and 
 
 ## Support a new Dokploy release
 
-Each provider version supports one Dokploy release. To move to a newer one:
+Each provider version supports one Dokploy release. `.github/workflows/dokploy-release.yml` checks once a day and opens an issue when Dokploy has a newer one. To skip a release, close its issue. To move to a newer release:
 
 1. Read the diff between the two Dokploy tags. Check every procedure and builder that `src/api/` and the source comments name.
 2. Change `SUPPORTED_DOKPLOY_VERSION` in `src/internal/Target.ts` and `DOKPLOY_VERSION` in `infra/lib.sh`. Set `cron-parser` to the version that the release uses.

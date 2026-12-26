@@ -1,0 +1,55 @@
+name: Dokploy release
+
+# Opens one issue when Dokploy's latest release is not the one the provider
+# supports. An issue closed to skip a release is not opened again.
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: dokploy-release
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open an issue for a new Dokploy release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          supported="$(sed -nE 's/^export const SUPPORTED_DOKPLOY_VERSION = "(v[0-9.]+)";$/\1/p' src/internal/Target.ts)"
+          if [ -z "$supported" ]; then
+            echo "::error::src/internal/Target.ts names no supported Dokploy version."
+            exit 1
+          fi
+          latest="$(gh api repos/Dokploy/dokploy/releases/latest --jq .tag_name)"
+          if [ "$latest" = "$supported" ]; then
+            echo "The provider supports the latest release, $latest."
+            exit 0
+          fi
+
+          title="Support Dokploy $latest"
+          found="$(gh issue list --state all --limit 200 --search "in:title \"$title\"" \
+            --json title --jq "map(select(.title == \"$title\")) | length")"
+          if [ "$found" != 0 ]; then
+            echo "An issue for $latest exists."
+            exit 0
+          fi
+
+          gh issue create --title "$title" --body "The provider supports $supported.
+
+          - Release notes: https://github.com/Dokploy/dokploy/releases/tag/$latest
+          - Changes: https://github.com/Dokploy/dokploy/compare/$supported...$latest
+          - Steps: \"Support a new Dokploy release\" in CONTRIBUTING.md"
