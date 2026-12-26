@@ -121,7 +121,7 @@ deployment.killProcess	POST	killDeploymentProcess	action	yes	Signal running PID.
 deployment.removeDeployment	POST	removeDeployment	internal	yes	Delete history, not workload state. `apps/dokploy/server/api/routers/deployment.ts:262`	missing
 deployment.readLogs	GET	readDeploymentLogs	action	yes	Fetch deployment build/task log tail. `apps/dokploy/server/api/routers/deployment.ts:284`	implemented
 previewDeployment.all	GET	listPreviewDeployments	internal	yes	PR-generated preview inventory, not declared resources. `apps/dokploy/server/api/routers/preview-deployment.ts:18`	tested
-previewDeployment.create	POST		action	no	Make or update the preview of a branch or tag and queue its deploy (v0.32.0). `apps/dokploy/server/api/routers/preview-deployment.ts:26`	implemented
+previewDeployment.create	POST		action	no	Make or update the preview of a branch or tag and queue its deploy (v0.32.0). `apps/dokploy/server/api/routers/preview-deployment.ts:26`	tested
 previewDeployment.one	GET	getPreviewDeployment	internal	yes	Read PR-generated preview. `apps/dokploy/server/api/routers/preview-deployment.ts:27`	missing
 previewDeployment.delete	POST	deletePreviewDeployment	action	yes	Tear down preview and history. `apps/dokploy/server/api/routers/preview-deployment.ts:41`	missing
 previewDeployment.redeploy	POST	redeployPreviewDeployment	action	yes	Rebuild preview. `apps/dokploy/server/api/routers/preview-deployment.ts:61`	missing
@@ -560,7 +560,7 @@ ai.analyzeLogs	POST	analyzeAiLogs	internal	yes	On-demand inference (`apps/dokplo
 ai.testConnection	POST	testAiConnection	action	yes	Send model probe (`apps/dokploy/server/api/routers/ai.ts:361`). Never sent: it calls the model.	missing
 ai.suggest	POST	suggestAi	internal	yes	Prompt-based deployment suggestion (`apps/dokploy/server/api/routers/ai.ts:397`).	missing
 ai.deploy	POST	deployAi	internal	yes	UI AI deployment workflow; use normal deploy resources (`apps/dokploy/server/api/routers/ai.ts:418`).	missing
-admin.getAgentSettings	GET	getAdminAgentSettings	binding	no	Read the local monitoring agent's settings, token included (v0.31.13; `apps/dokploy/server/api/routers/admin.ts:29`).	implemented
+admin.getAgentSettings	GET	getAdminAgentSettings	binding	no	Read the local monitoring agent's settings, token included (v0.31.13; `apps/dokploy/server/api/routers/admin.ts:29`).	tested
 admin.setupMonitoring	POST	setupAdminMonitoring	binding	yes	Write local monitoring configuration and install (`apps/dokploy/server/api/routers/admin.ts:12`).	missing
 stripe.getCurrentPlan	GET	getStripeCurrentPlan	out-of-scope	yes	Cloud plan read (`apps/dokploy/server/api/routers/stripe.ts:43`).	missing
 stripe.getBillingStatus	GET	getStripeBillingStatus	out-of-scope	yes	Billing status (`apps/dokploy/server/api/routers/stripe.ts:47`).	missing

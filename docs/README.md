@@ -4,7 +4,7 @@
 
 This version of the provider supports Dokploy v0.32.0 only. The [table in the README](../README.md#status) lists the Dokploy release for each provider version. On another release, every write fails with [`UnsupportedDokployVersion`](reference/errors.md#credential-and-target-errors).
 
-The live results cited in these pages are for v0.31.4.
+The live test suite passed on v0.32.0. It does not cover remote servers: the tests and probes on a real remote server ran on v0.31.4. So did the API probes that these pages cite.
 
 ## Upgrade to Dokploy v0.32.0
 
