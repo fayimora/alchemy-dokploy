@@ -1874,7 +1874,7 @@ describe("an interrupted Service replacement", () => {
 });
 
 describe("Service preflight", () => {
-  test.provider("writes nothing to an untested release, and still plans a noop there", (stack) =>
+  test.provider("writes nothing to an unsupported release, and still plans a noop there", (stack) =>
     Effect.gen(function* () {
       fresh();
       yield* deploy(stack, declare());
@@ -1884,7 +1884,10 @@ describe("Service preflight", () => {
       expect(writesSince(before)).toEqual([]);
       setVersion("b");
       const error = yield* Effect.flip(deploy(stack, declare()));
-      expect(error).toMatchObject({ _tag: "Dokploy.UntestedDokployVersion", version: "v0.99.0" });
+      expect(error).toMatchObject({
+        _tag: "Dokploy.UnsupportedDokployVersion",
+        version: "v0.99.0",
+      });
       expect(writesSince(before)).toEqual([]);
     }),
   );

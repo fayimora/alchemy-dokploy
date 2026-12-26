@@ -285,7 +285,7 @@ describe("judge", () => {
     expect(error?.message).not.toMatch(/serv/);
   });
 
-  // v0.31.8+ waits for the Swarm update before setting the final row status.
+  // Dokploy waits for the Swarm update before setting the final row status.
   it.each([
     ["paused", 6, "update-paused"],
     ["rollback_paused", 5, "update-paused"],

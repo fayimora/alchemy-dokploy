@@ -9,7 +9,7 @@ import { ok } from "./recordingDokploy.ts";
 export { lost, type Intercept };
 
 // A Dokploy instance with its one settings row in memory, answering as
-// Dokploy v0.31.4 does (`probes/fixtures/settings/`). Every organization's
+// Dokploy v0.32.0 does (`probes/fixtures/settings/`). Every organization's
 // key reads and writes the same row, and every write moves `updatedAt`.
 // The row carries {@link METRICS_CANARY} as its metrics token, so a test
 // can search for it. Each request is recorded with the key that sent it.
@@ -94,18 +94,11 @@ export const fakeMaintenanceSettings = () => {
     logCleanupCron: row.logCleanupCron,
     telemetryProviderIds: [],
     vectorAgentOrganizationId: null,
-    metricsConfig: {
-      server: {
-        type: "Dokploy",
-        refreshRate: 60,
-        port: 4500,
-        token: METRICS_CANARY,
-        urlCallback: "",
-        retentionDays: 2,
-        cronJob: "",
-        thresholds: { cpu: 0, memory: 0 },
-      },
-      containers: { refreshRate: 60, services: { include: [], exclude: [] } },
+    agentConfig: {
+      token: METRICS_CANARY,
+      interval: 60,
+      retentionDays: 30,
+      thresholds: { cpu: 0, memory: 0 },
     },
     whitelabelingConfig: null,
     remoteServersOnly: false,
@@ -125,9 +118,10 @@ export const fakeMaintenanceSettings = () => {
         organizationId: member.organizationId,
         userId: member.userId,
         role: member.role,
+        isInstanceOwner: member.role === "owner",
       }),
     "settings.isCloud": () => ok(state.cloud),
-    "settings.getDokployVersion": () => ok("v0.31.4"),
+    "settings.getDokployVersion": () => ok("v0.32.0"),
     "settings.getWebServerSettings": () => ok(state.cloud ? null : wireRow()),
     "settings.getLogCleanupStatus": () =>
       ok({ enabled: row.logCleanupCron !== null, cronExpression: row.logCleanupCron }),

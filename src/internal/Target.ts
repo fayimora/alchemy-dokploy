@@ -41,30 +41,53 @@ export class TargetMismatch extends Data.TaggedError("Dokploy.TargetMismatch")<{
   }
 }
 
-/** Only reviewed release tags. Even a patch can change where Dokploy writes backups. */
-export const TESTED_DOKPLOY_VERSIONS: ReadonlyArray<string> = [
-  "v0.31.4",
-  "v0.31.5",
-  "v0.31.6",
-  "v0.31.7",
-  "v0.31.8",
-  "v0.31.9",
-  "v0.31.10",
-  "v0.31.11",
-  "v0.31.12",
-  "v0.31.13",
-  "v0.32.0",
-];
+/** The one Dokploy release this provider version supports. */
+export const SUPPORTED_DOKPLOY_VERSION = "v0.32.0";
 
-export const ALLOW_UNTESTED_VERSION_ENV = "DOKPLOY_ALLOW_UNTESTED_VERSION";
+const ALLOW_UNTESTED_VERSION_ENV = "DOKPLOY_ALLOW_UNTESTED_VERSION";
 
-/** A write was refused because the instance runs a release that was not tested. */
-export class UntestedDokployVersion extends Data.TaggedError("Dokploy.UntestedDokployVersion")<{
+const releaseParts = (version: string) => {
+  const match = /^v?(\d+)\.(\d+)(?:\.(\d+))?(.*)$/s.exec(version);
+  if (match === null) return undefined;
+  const [, major, minor, patch = "0", suffix = ""] = match;
+  return { numbers: [Number(major), Number(minor), Number(patch)], suffix };
+};
+
+/**
+ * How `version` compares with the supported release, by its numbers. A
+ * pre-release comes before its release, so `v0.32.0-rc.1` is older than
+ * `v0.32.0`. `unrecognized` is a tag with no such order, as `canary` or
+ * `latest`.
+ */
+const compareToSupported = (version: string): "older" | "supported" | "newer" | "unrecognized" => {
+  if (version === SUPPORTED_DOKPLOY_VERSION) return "supported";
+  const running = releaseParts(version);
+  if (running === undefined) return "unrecognized";
+  const supported = releaseParts(SUPPORTED_DOKPLOY_VERSION)!;
+  const index = running.numbers.findIndex((part, at) => part !== supported.numbers[at]);
+  if (index !== -1) return running.numbers[index]! < supported.numbers[index]! ? "older" : "newer";
+  return running.suffix.startsWith("-") ? "older" : "unrecognized";
+};
+
+/** A write was refused because the instance does not run the supported release. */
+export class UnsupportedDokployVersion extends Data.TaggedError(
+  "Dokploy.UnsupportedDokployVersion",
+)<{
+  /** The release the instance runs. */
   readonly version: string;
-  readonly tested: ReadonlyArray<string>;
+  /** The one release this provider version supports. */
+  readonly supported: string;
 }> {
   override get message() {
-    return `Dokploy ${this.version} is not a tested release (tested: ${this.tested.join(", ")}). Set ${ALLOW_UNTESTED_VERSION_ENV}=1 to write to it anyway.`;
+    const order = compareToSupported(this.version);
+    const override = `set ${ALLOW_UNTESTED_VERSION_ENV}=1 to write to it anyway`;
+    if (order === "older") {
+      return `This instance runs Dokploy ${this.version}, which is older than ${this.supported}, the one release this provider version supports. The write was not sent. Upgrade Dokploy to ${this.supported}.`;
+    }
+    if (order === "unrecognized") {
+      return `This instance reports ${this.version} as its Dokploy version, which is not a release tag this provider recognizes. It supports only ${this.supported}. The write was not sent. Install that release, or ${override}.`;
+    }
+    return `This instance runs Dokploy ${this.version}, which is newer than ${this.supported}, the one release this provider version supports. The write was not sent. Upgrade the provider if a version of it supports ${this.version}, or ${override}.`;
   }
 }
 
@@ -79,26 +102,23 @@ export const compareTargets = (
   return undefined;
 };
 
-/** Whether `version` may be written to. */
-export const isVersionAllowed = (version: string, allowUntested: boolean): boolean =>
-  allowUntested || TESTED_DOKPLOY_VERSIONS.includes(version);
-
 /** `DOKPLOY_ALLOW_UNTESTED_VERSION` is `1` or `true`. */
-export const allowUntestedVersion: Effect.Effect<boolean> = Config.String(
-  ALLOW_UNTESTED_VERSION_ENV,
-).pipe(
+const allowUntestedVersion: Effect.Effect<boolean> = Config.String(ALLOW_UNTESTED_VERSION_ENV).pipe(
   Config.withDefault(""),
   Effect.map((value) => ["1", "true"].includes(value.trim().toLowerCase())),
   Effect.orElseSucceed(() => false),
 );
 
-/** Fail unless `version` is tested or the override is set. */
-export const checkVersion = (version: string) =>
-  Effect.flatMap(allowUntestedVersion, (allowed) =>
-    isVersionAllowed(version, allowed)
-      ? Effect.void
-      : Effect.fail(new UntestedDokployVersion({ version, tested: TESTED_DOKPLOY_VERSIONS })),
-  );
+/**
+ * Fail unless `version` is the supported release. The override also lets a
+ * newer release and an unrecognized tag pass, and never an older release:
+ * the code that served those is gone.
+ */
+export const checkVersion = Effect.fn(function* (version: string) {
+  const order = compareToSupported(version);
+  if (order === "supported" || (order !== "older" && (yield* allowUntestedVersion))) return;
+  return yield* new UnsupportedDokployVersion({ version, supported: SUPPORTED_DOKPLOY_VERSION });
+});
 
 export type TargetError = ApiError | InvalidCredentials | UserApi.ProviderKeyRestricted;
 
@@ -133,8 +153,6 @@ const cacheSuccess = <A, E>(self: Effect.Effect<A, E>) =>
 export class Target extends Context.Service<
   Target,
   {
-    /** The panel release, cached for this provider layer only. */
-    readonly version: Effect.Effect<string, TargetError>;
     /** The current target. */
     readonly current: Effect.Effect<TargetStamp, TargetError>;
     /**
@@ -146,10 +164,10 @@ export class Target extends Context.Service<
     readonly bind: (
       stored?: TargetStamp,
     ) => Effect.Effect<TargetStamp, TargetMismatch | TargetError>;
-    /** Fail unless the instance runs a tested release. Run it before a create or update. */
-    readonly assertWritable: Effect.Effect<void, UntestedDokployVersion | TargetError>;
+    /** Fail unless the instance runs the supported release. Run it before a create or update. */
+    readonly assertWritable: Effect.Effect<void, UnsupportedDokployVersion | TargetError>;
     /** Like `assertWritable`, but reads the version again. Run it before a delete. */
-    readonly assertDeletable: Effect.Effect<void, UntestedDokployVersion | TargetError>;
+    readonly assertDeletable: Effect.Effect<void, UnsupportedDokployVersion | TargetError>;
   }
 >()("Dokploy/Target") {
   static readonly layer = Layer.effect(
@@ -162,7 +180,6 @@ export class Target extends Context.Service<
       const version = yield* cacheSuccess(readVersion);
       return {
         current,
-        version,
         bind: (stored) =>
           Effect.flatMap(current, (stamp) => {
             const part = stored === undefined ? undefined : compareTargets(stamp, stored);

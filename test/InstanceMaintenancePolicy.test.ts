@@ -553,14 +553,14 @@ describe("InstanceMaintenancePolicy writer address", () => {
       }),
   );
 
-  test.provider("refuses to write to an untested Dokploy release", () =>
+  test.provider("refuses to write to an unsupported Dokploy release", () =>
     Effect.gen(function* () {
       fake.reset();
       const stack = yield* claimed;
       fake.intercepts["settings.getDokployVersion"] = () => ok("v0.32.1");
       expect(
         yield* Effect.flip(stack.deploy(declare({ enableDockerCleanup: false }))),
-      ).toMatchObject({ _tag: "Dokploy.UntestedDokployVersion", version: "v0.32.1" });
+      ).toMatchObject({ _tag: "Dokploy.UnsupportedDokployVersion", version: "v0.32.1" });
       expect(writes()).toEqual([]);
     }),
   );
@@ -1205,7 +1205,7 @@ describe("InstanceMaintenancePolicy props", () => {
     }),
   );
 
-  test.provider("refuses a schedule Dokploy v0.32.0 refuses, and says what to change", () =>
+  test.provider("refuses a schedule Dokploy refuses, and says what to change", () =>
     Effect.gen(function* () {
       fake.reset();
       const stack = yield* claimed;

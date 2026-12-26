@@ -10,7 +10,7 @@ export { lost, type Intercept };
 
 // A Dokploy instance that keeps database backups, the databases they dump,
 // their S3 destinations, run rows and dump files in memory, and answers as
-// Dokploy v0.31.4 does (`probes/fixtures/backups/`, `routers/backup.ts`,
+// Dokploy v0.32.0 does (`probes/fixtures/backups/`, `routers/backup.ts`,
 // `services/backup.ts`). Postgres rows are those of `fakeDatabase.ts`, so a
 // `Postgres` resource can run beside a `Backup`; MySQL, MariaDB and Mongo
 // rows are kept here, with only what a backup reads. Every answer that
@@ -120,7 +120,7 @@ export const fakeBackup = () => {
   /** Each manual run and file listing, with the server it ran on, `null` for the Dokploy server. */
   const ranOn: Array<{ readonly procedure: string; readonly serverId: string | null }> = [];
   const state = {
-    version: "v0.31.4",
+    version: "v0.32.0",
     ids: 0,
     runs: 0,
     role: "owner",
@@ -266,9 +266,7 @@ export const fakeBackup = () => {
   };
 
   // Model the server independently of the provider's folder checks.
-  const prefixFirst = () => Number(state.version.split(".")[2]) >= 8;
-  const folderFor = (appName: string, prefix: string) =>
-    prefixFirst() ? `${normalize(prefix)}${appName}/` : `${appName}/${normalize(prefix)}`;
+  const folderFor = (appName: string, prefix: string) => `${normalize(prefix)}${appName}/`;
 
   const manualRun = (procedure: string) => (body: any) => {
     const row = live(body.backupId);
@@ -288,11 +286,10 @@ export const fakeBackup = () => {
       );
     }
     const extension = row.databaseType === "mongo" ? "bson.gz" : "sql.gz";
-    const name = `${row.customName ?? ""}${row.customName ? "-" : ""}${time.replaceAll(/[:.]/g, "-")}.${extension}`;
-    files.set(
-      `${folderFor(appName, row.prefix)}${prefixFirst() ? `${row.appName}-` : ""}${name}`,
-      386,
-    );
+    // `getBackupFileName`: the last part of the backup's appName ends the name.
+    const shortId = row.appName.split("-").at(-1);
+    const name = `${row.customName ? `${row.customName}-` : ""}${time.replaceAll(/[:.]/g, "-")}-${shortId}.${extension}`;
+    files.set(`${folderFor(appName, row.prefix)}${name}`, 386);
     return ok(true);
   };
 
@@ -323,9 +320,7 @@ export const fakeBackup = () => {
       delete row.destination;
       backups.set(backupId, row);
       register(row);
-      return ["v0.31.11", "v0.31.12", "v0.31.13", "v0.32.0"].includes(state.version)
-        ? ok(row)
-        : fixtureReply("backups/backup/backup.create");
+      return ok(row);
     },
     "backup.one": (_body, url) => {
       const row = live(url.searchParams.get("backupId") ?? "");
@@ -582,7 +577,7 @@ export const fakeBackup = () => {
     ranOn.length = 0;
     webServerBackups.length = 0;
     Object.assign(state, {
-      version: "v0.31.4",
+      version: "v0.32.0",
       ids: 0,
       runs: 0,
       role: "owner",

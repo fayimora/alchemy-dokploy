@@ -3,7 +3,6 @@ import { expect } from "@effect/vitest";
 import * as State from "alchemy/State";
 import { Effect, Redacted } from "effect";
 import * as ServerApi from "../../../src/api/server.ts";
-import { keepsDescription } from "../../../src/internal/RowOwnership.ts";
 import { Server } from "../../../src/Server.ts";
 import { SshKey } from "../../../src/SshKey.ts";
 import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
@@ -106,11 +105,6 @@ test.provider(
           serverStatus: "active",
         }),
       ]);
-
-      // The marker, on the releases that keep a description.
-      for (const row of yield* own) {
-        if (keepsDescription(row)) expect(row.description).toBe(server.markerValue);
-      }
 
       const renamed = yield* stack.deploy(declare(`${NAME}-renamed`));
       expect(renamed.serverId).toBe(server.serverId);

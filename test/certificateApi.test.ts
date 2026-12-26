@@ -33,7 +33,7 @@ describe("certificates", () => {
         const sent = { ...pair, certificateData: real.certificate };
         const row = yield* run(CertificateApi.create(sent));
         expect(fake.bodies("certificates.create")).toEqual([
-          { ...sent, privateKey: Redacted.value(pair.privateKey), autoRenew: false },
+          { ...sent, privateKey: Redacted.value(pair.privateKey) },
         ]);
         expect(row).toEqual({
           certificateId: "cert1",
@@ -44,10 +44,6 @@ describe("certificates", () => {
           chainDigest: expect.anything(),
         });
         expect(Redacted.value(row.chainDigest)).toBe(row.certificateDataSha256);
-        // Dokploy v0.32.0 answers a row without `autoRenew`.
-        const { autoRenew, ...stored } = fake.certificates.get("cert1")!;
-        expect(autoRenew).toBe(false);
-        fake.certificates.set("cert1", stored as typeof stored & { autoRenew: never });
         expect(yield* run(CertificateApi.one("cert1"))).toEqual(row);
       }),
   );

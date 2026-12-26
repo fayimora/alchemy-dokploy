@@ -87,7 +87,7 @@ Dokploy runs both actions on the database's server. Before sending an action req
 
 ## `runBackup`
 
-`runBackup` dumps the database and uploads the dump now, once. It returns `{ deploymentId, finishedAt }`. Like a deploy, it refuses an untested Dokploy release unless you set `DOKPLOY_ALLOW_UNTESTED_VERSION=1`.
+`runBackup` dumps the database and uploads the dump now, once. It returns `{ deploymentId, finishedAt }`. Like a deploy, it fails with [`UnsupportedDokployVersion`](errors.md#credential-and-target-errors) on another Dokploy release.
 
 ### When Dokploy answers
 
@@ -147,7 +147,7 @@ To avoid confusion with scheduled runs, run the backup while its job is disabled
 
 ## `listBackupFiles`
 
-`listBackupFiles` lists the dumps in the backup's folder, newest first. Each entry is `{ name, size, modifiedAt }`. Through v0.31.7, Dokploy includes other dumps in that folder. Starting with v0.31.8, it matches the backup's `appName` and some older file names. From v0.32.0 on, it also matches the [id at the end of the name](resources/backup.md#files). It searches only the [current folder](resources/backup.md#folder). After a [prefix change](resources/backup.md#changing-the-prefix), dumps written under the earlier prefix stay in their folder and are not listed.
+`listBackupFiles` lists the dumps in the backup's folder, newest first. Each entry is `{ name, size, modifiedAt }`. Dokploy matches the [id at the end of the name](resources/backup.md#files) and the names that earlier releases gave. It searches only the [current folder](resources/backup.md#folder). After a [prefix change](resources/backup.md#changing-the-prefix), dumps written under the earlier prefix stay in their folder and are not listed.
 
 The provider sends the listing request once. Dokploy resolves the database's server on each request and sends that server the destination's keys. A retry could reach a server that the provider did not check. If the answer is lost, the listing fails. Calling the action again repeats every check.
 

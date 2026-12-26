@@ -14,13 +14,7 @@ import { ObjectGone } from "./internal/Gone.ts";
 import type { Owner } from "./internal/ProjectMarker.ts";
 import { requireFullView } from "./internal/References.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import {
-  attemptText,
-  holdsToken,
-  isWitnessed,
-  keepsDescription,
-  mayBeUnidentified,
-} from "./internal/RowOwnership.ts";
+import { attemptText, holdsToken, isRecordedOwner, tokenIsLost } from "./internal/RowOwnership.ts";
 import {
   checkpointAttributes,
   failGone,
@@ -89,13 +83,12 @@ export interface ServerAttributes {
   /** The Dokploy instance and organization the server is registered in. */
   target: TargetStamp;
   /**
-   * The ownership marker. Where the row has a `description`, it holds this
-   * marker, and every write goes ahead only while it still does. Dokploy
-   * v0.32.0 has no such field, so there `serverId` alone names the row.
-   * Absent for a lookup.
+   * The stack, stage and logical id this state was written for. Every write
+   * goes ahead only while they are this resource's. Dokploy has no field
+   * for them, so `serverId` alone names the row. Absent for a lookup.
    */
   markerValue?: string;
-  /** The create's random token, which the row held until its name and the marker replaced it. */
+  /** The create's random token, which the row held until its name replaced it. */
   attempt?: string;
   /** Whether the create sent that token in the row's name, where a late duplicate still holds it. */
   tokenInName?: true;
@@ -127,7 +120,7 @@ interface ServerAttempt extends Fixed {
   readonly markerValue?: undefined;
   readonly refused?: true;
   /**
-   * The create sent the token in `name` too, which every release keeps.
+   * The create sent the token in `name`.
    * Absent in state an older provider version wrote, whose create sent it
    * only in `description`.
    */
@@ -180,8 +173,8 @@ export type Server = Resource<
  * something missing. A registration that fails is kept and checked again
  * on the next deploy.
  *
- * Ownership is the row's `description`, which holds the marker, and on
- * Dokploy v0.32.0, which has no such field, the id state records. Destroy
+ * Ownership is the id state records, since Dokploy has no field that could
+ * hold a marker. Destroy
  * forgets the registration: the row stays in Dokploy, and nothing on the
  * host changes. Remove it in the dashboard.
  *
@@ -435,12 +428,12 @@ export class ServerOwnershipAmbiguous extends Data.TaggedError("Dokploy.ServerOw
   }
 }
 
-/** The row's `description` no longer holds this resource's marker. Nothing was changed. */
+/** The state was written for another stack, stage or logical id. Nothing was changed. */
 export class ServerOwnershipChanged extends Data.TaggedError("Dokploy.ServerOwnershipChanged")<{
   readonly serverId: string;
 }> {
   override get message() {
-    return `Dokploy server ${this.serverId} is not shown to be this resource's: its description no longer holds this resource's marker. Nothing was changed. Check it in the dashboard.`;
+    return `Dokploy server ${this.serverId} is not shown to be this resource's: its state was written for another stack, stage or logical id. Nothing was changed. Deploy it from there.`;
   }
 }
 
@@ -451,19 +444,18 @@ export class ServerOwnershipChanged extends Data.TaggedError("Dokploy.ServerOwne
  */
 export class ServerCreateUnconfirmed extends Data.TaggedError("Dokploy.ServerCreateUnconfirmed")<{
   readonly fqn: string;
-  /** The token text the create sent, which its row holds. */
-  readonly description: string;
+  /** The name the create sent, which its row holds. */
+  readonly token: string;
 }> {
   override get message() {
-    return `The create of Dokploy server ${this.fqn} may have been sent, and no server holds ${this.description} as its name or description. Nothing was sent again. Deploy again later: a server holding it is claimed. If none ever appears, remove the declaration and deploy, which forgets the attempt, then declare the server again.`;
+    return `The create of Dokploy server ${this.fqn} may have been sent, and no server has ${this.token} as its name. Nothing was sent again. Deploy again later: a server holding it is claimed. If none ever appears, remove the declaration and deploy, which forgets the attempt, then declare the server again.`;
   }
 }
 
 /**
  * An older provider version may have sent a create and kept its token only
- * in the row's `description`, and the Dokploy release that runs now has
- * dropped that field, so nothing shows whether one of its servers is that
- * registration. Nothing was sent.
+ * in the row's `description`, which Dokploy v0.32.0 dropped, so nothing
+ * shows whether one of its servers is that registration. Nothing was sent.
  */
 export class ServerAttemptUnidentifiable extends Data.TaggedError(
   "Dokploy.ServerAttemptUnidentifiable",
@@ -473,22 +465,7 @@ export class ServerAttemptUnidentifiable extends Data.TaggedError(
   readonly ipAddress: string;
 }> {
   override get message() {
-    return `An older version of this provider may have sent the create of Dokploy server ${this.fqn}, and marked the server only in its description, which Dokploy v0.32.0 removed. So the provider cannot tell whether that create made a server, and nothing was sent. Look in the dashboard for a server at ${this.ipAddress} that this stack registered, and remove it if you find one. Then remove the declaration and deploy, which forgets the attempt, and declare the server again.`;
-  }
-}
-
-/**
- * Nightly cleanup was turned on in the dashboard before the write that
- * records this resource's marker. That write sends every field, and
- * Dokploy schedules another cleanup job on every server update that sends
- * cleanup on, without cancelling the one before, so it is not sent while
- * cleanup is on. Nothing was changed.
- */
-export class ServerMarkerBlocked extends Data.TaggedError("Dokploy.ServerMarkerBlocked")<{
-  readonly serverId: string;
-}> {
-  override get message() {
-    return `Dokploy server ${this.serverId} has nightly cleanup on, and the write that records this resource's marker would send it on again, which makes Dokploy schedule another cleanup job without cancelling the one before. Nothing was changed. Turn cleanup off with the server's Docker cleanup switch in the dashboard, deploy, then turn it on again there.`;
+    return `An older version of this provider may have sent the create of Dokploy server ${this.fqn}, and marked the server only in its description, which Dokploy v0.32.0 removed. So the provider cannot tell whether that create made a server, and nothing was sent. Look in the dashboard for a server at ${this.ipAddress}. The address alone does not show that this stack registered it: remove it only if you know that it did, since removing a server also deletes its certificates and schedules. Then remove the declaration and deploy, which forgets the attempt, and declare the server again.`;
   }
 }
 
@@ -722,7 +699,7 @@ const unusable = (live: ServerApi.ServerRow) =>
  */
 const checkRow = (live: ServerApi.ServerRow, recorded: Registered, expected: string) => {
   const { serverId } = live;
-  if (!isWitnessed(live, recorded, expected)) {
+  if (!isRecordedOwner(recorded, expected)) {
     return Effect.fail(new ServerOwnershipChanged({ serverId }));
   }
   const fields = registrationChanges(live, recorded);
@@ -1081,15 +1058,11 @@ const toAttributes = (
   ...(extra.tokenInName === undefined ? {} : { tokenInName: extra.tokenInName }),
 });
 
-/**
- * The fields of the declared registration the row read back does not hold.
- * A row without a `description` field has nothing to compare it with.
- */
+/** The fields of the declared registration the row read back does not hold. */
 const unapplied = (after: ServerApi.ServerRow, sent: ServerApi.Registration) =>
   (
     [
       "name",
-      "description",
       "ipAddress",
       "port",
       "username",
@@ -1097,9 +1070,7 @@ const unapplied = (after: ServerApi.ServerRow, sent: ServerApi.Registration) =>
       "serverType",
       "enableDockerCleanup",
     ] as const
-  ).filter(
-    (field) => (field !== "description" || keepsDescription(after)) && after[field] !== sent[field],
-  );
+  ).filter((field) => after[field] !== sent[field]);
 
 /**
  * Whether Dokploy refused the create in a check before its insert, so this
@@ -1254,13 +1225,13 @@ export const ServerProvider = () =>
           current = { ...sent, serverId: found.serverId, name };
           yield* checkpoint(current);
         } else if (attempt.refused !== true) {
-          if (mayBeUnidentified(rows, attempt)) {
+          if (tokenIsLost(attempt)) {
             return yield* new ServerAttemptUnidentifiable({ fqn, ipAddress: attempt.ipAddress });
           }
           // The create may have been sent and may still insert its row.
           return yield* new ServerCreateUnconfirmed({
             fqn,
-            description: attemptText(attempt.attempt),
+            token: attemptText(attempt.attempt),
           });
         }
       }
@@ -1308,9 +1279,8 @@ export const ServerProvider = () =>
         if (!(yield* checkpoint(attempt))) return yield* new ServerRepairNeedsDeploy({ fqn });
         const sent = yield* Effect.result(
           ServerApi.create({
-            // Every release keeps the name, so a lost create is found by it.
+            // A lost create is found by its name.
             name: attemptText(token),
-            description: attemptText(token),
             ipAddress: desired.ipAddress,
             port: desired.port,
             username: desired.username,
@@ -1334,7 +1304,7 @@ export const ServerProvider = () =>
           if (made === undefined) {
             return yield* refused
               ? Effect.fail(failure)
-              : new ServerCreateUnconfirmed({ fqn, description: attemptText(token) });
+              : new ServerCreateUnconfirmed({ fqn, token: attemptText(token) });
           }
         }
         current = { ...attempt, serverId: made.serverId, name };
@@ -1346,24 +1316,17 @@ export const ServerProvider = () =>
       const expected = workloadMarker(owner, "created", serverId);
       yield* checkRow(live, current, expected);
 
-      /**
-       * Give the row the declared name and, where it has a `description`,
-       * the marker, unless it holds them, and read it back.
-       */
+      /** Give the row the declared name, unless it has it, and read it back. */
       const settle = Effect.fn(function* (row: ServerApi.ServerRow, registered: Registered) {
-        const commit = keepsDescription(row) && row.description !== expected;
-        if (!commit && row.name === name) return row;
+        if (row.name === name) return row;
         // Every full write with cleanup on schedules another job, so none
         // is sent while the row says on.
         if (row.enableDockerCleanup) {
-          return yield* commit
-            ? new ServerMarkerBlocked({ serverId })
-            : new ServerRenameBlocked({ serverId, declaredName: name });
+          return yield* new ServerRenameBlocked({ serverId, declaredName: name });
         }
         yield* target.assertWritable;
         const registration = {
           name,
-          description: expected,
           ipAddress: registered.ipAddress,
           port: registered.port,
           username: registered.username,
@@ -1462,8 +1425,11 @@ export const ServerProvider = () =>
         );
       } else if (recorded.attempt !== undefined) {
         // Its create's answer was lost, and the row may have appeared since.
+        const forgotten = `The Dokploy server of ${fqn} was forgotten before its id was known.`;
         yield* Effect.logInfo(
-          `The Dokploy server of ${fqn} was forgotten before its id was known. A server at ${recorded.ipAddress} whose name or description is ${attemptText(recorded.attempt)} is that registration, kept in Dokploy: remove it in the dashboard if it is no longer needed.`,
+          tokenIsLost(recorded)
+            ? `${forgotten} Its create may have registered a server at ${recorded.ipAddress}, but Dokploy no longer holds what would show which one, and the address alone does not.`
+            : `${forgotten} A server at ${recorded.ipAddress} whose name is ${attemptText(recorded.attempt)} is that registration, kept in Dokploy: remove it in the dashboard if it is no longer needed.`,
         );
       }
     }),

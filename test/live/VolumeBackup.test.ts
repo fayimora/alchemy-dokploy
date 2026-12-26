@@ -10,7 +10,7 @@ import { Project } from "../../src/Project.ts";
 import { VolumeBackup } from "../../src/VolumeBackup.ts";
 import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 import { BUCKET, endpointOf, Minio, minioKeys, startBucket, type MinioKeys } from "./minio.ts";
-import { backupPath, getObject, listObjects, REGION } from "./s3.ts";
+import { backupFolder, getObject, listObjects, REGION } from "./s3.ts";
 
 const { test } = liveTest();
 
@@ -246,7 +246,7 @@ test.provider(
           keepLatestCount: null,
           prefix: backup.prefix,
         });
-        const { folder } = backupPath(`${box.appName}_box`, backup.prefix);
+        const folder = backupFolder(`${box.appName}_box`, backup.prefix);
         const tars = yield* awaitObjects(keys, folder, 0, 120);
         expect(tars.length).toBeGreaterThan(0);
         expect(tars[0]!.key).toMatch(new RegExp(`^${folder}${box.appName}_data-.+\\.tar$`));

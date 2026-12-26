@@ -441,10 +441,9 @@ describe("ApiKey interruptions", () => {
 });
 
 describe("ApiKey access", () => {
-  /** A Dokploy v0.32.0 whose user reaches project p1 and services s1 and s2. */
-  const upgraded = () => {
+  /** A Dokploy whose user reaches project p1 and services s1 and s2. */
+  const reaching = () => {
     reset();
-    fake.instance.version = "v0.32.0";
     fake.instance.resources = ["p1", "e1", "s1", "s2"];
   };
   const OFF = {
@@ -500,7 +499,7 @@ describe("ApiKey access", () => {
   >) {
     test.provider(`mints a key that is ${title}, and keeps it unchanged`, (stack) =>
       Effect.gen(function* () {
-        upgraded();
+        reaching();
         fake.instance.roles = ["deployer"];
         const key = yield* stack.deploy(declare({ access }));
         expect(fake.bodies("user.createApiKey")[0].access).toEqual(sent);
@@ -516,7 +515,7 @@ describe("ApiKey access", () => {
 
   test.provider("sees no change in what the key added to its own lists", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       const props: ApiKeyProps = {
         access: {
           type: "custom",
@@ -538,7 +537,7 @@ describe("ApiKey access", () => {
 
   test.provider("replaces the key when its access changes, and when it is removed", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       const first = yield* stack.deploy(declare(readOnly));
       const second = yield* stack.deploy(
         declare({ access: { type: "readOnly", resources: { accessedServices: ["s1"] } } }),
@@ -548,18 +547,6 @@ describe("ApiKey access", () => {
       expect(third).not.toHaveProperty("access");
       expect(fake.bodies("user.createApiKey").at(-1)).not.toHaveProperty("access");
       expect([...fake.apiKeys.keys()]).toEqual([third.apiKeyId]);
-    }),
-  );
-
-  test.provider("refuses it before v0.32.0, with nothing sent", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      expect(yield* deployFailure(stack.deploy(declare(readOnly)))).toMatchObject({
-        _tag: "Dokploy.DokployReleaseRequired",
-        feature: "ApiKey access",
-        version: "v0.31.4",
-      });
-      expect(writes()).toEqual([]);
     }),
   );
 
@@ -574,7 +561,7 @@ describe("ApiKey access", () => {
   ] as const) {
     test.provider(`deletes a key Dokploy stored with ${title}, and keeps no secret`, (stack) =>
       Effect.gen(function* () {
-        upgraded();
+        reaching();
         once("user.createApiKey", (_body, _url, real) => {
           const reply = real();
           change([...fake.apiKeys.values()].at(-1)!);
@@ -596,7 +583,7 @@ describe("ApiKey access", () => {
 
   test.provider("deletes a key whose access it could not read back", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       once("user.createApiKey", (_body, _url, real) => {
         const reply = real();
         once("user.get", () => failure("user.get", 400, "unavailable"));
@@ -611,7 +598,7 @@ describe("ApiKey access", () => {
 
   test.provider("says so when it could not delete the key, and refuses while it exists", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       once("user.createApiKey", (_body, _url, real) => {
         const reply = real();
         fake.apiKeys.get("key-1")!.access = null;
@@ -649,7 +636,7 @@ describe("ApiKey access", () => {
   ] as const) {
     test.provider(`deletes the key of a lost create at once, ${title}`, (stack) =>
       Effect.gen(function* () {
-        upgraded();
+        reaching();
         once("user.createApiKey", answer);
         expect(yield* deployFailure(stack.deploy(declare(readOnly)))).toMatchObject({
           _tag: "Dokploy.ApiKeyAccessNotApplied",
@@ -680,7 +667,7 @@ describe("ApiKey access", () => {
 
   test.provider("deletes neither key when another took the name during a lost create", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       once("user.createApiKey", (body, _url, real) => {
         real();
         insertKey("copy", (body as { name: string }).name);
@@ -702,7 +689,7 @@ describe("ApiKey access", () => {
 
   test.provider("names the way out of a protected lost create, which works", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       const kept = declare(readOnly).pipe(RemovalPolicy.protect());
       once("user.createApiKey", () => lost);
       yield* deployFailure(stack.deploy(kept));
@@ -732,7 +719,7 @@ describe("ApiKey access", () => {
       `reports a key inserted late, and deletes nothing, retried with ${title}`,
       (stack) =>
         Effect.gen(function* () {
-          upgraded();
+          reaching();
           once("user.createApiKey", () => lost);
           const error = yield* deployFailure(stack.deploy(declare(readOnly)));
           expect(error).toMatchObject({
@@ -771,7 +758,7 @@ describe("ApiKey access", () => {
 
   test.provider("sends nothing more after a replacement's create was lost", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       const key = yield* stack.deploy(declare(readOnly));
       once("user.createApiKey", () => lost);
       yield* deployFailure(stack.deploy(declare({ ...readOnly, prefix: "a" })));
@@ -788,7 +775,7 @@ describe("ApiKey access", () => {
 
   test.provider("makes a key on the next deploy after a refusal before the insert", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       const unreachable: ApiKeyProps = {
         access: { type: "readOnly", resources: { accessedServices: ["other"] } },
       };
@@ -802,7 +789,7 @@ describe("ApiKey access", () => {
 
   test.provider("never deletes another key that holds the name of its own", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       const key = yield* stack.deploy(declare(readOnly));
       insertKey("theirs", key.name);
       expect((yield* stack.deploy(declare(readOnly))).apiKeyId).toBe(key.apiKeyId);
@@ -816,7 +803,7 @@ describe("ApiKey access", () => {
 
   test.provider("cleans up after a gateway's 403 that hid a minted key", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       once("user.createApiKey", (_body, _url, real) => {
         real();
         fake.apiKeys.get("key-1")!.access = null;
@@ -856,7 +843,7 @@ describe("ApiKey access", () => {
   >) {
     test.provider(`lets grow only what the key can create: ${title}`, (stack) =>
       Effect.gen(function* () {
-        upgraded();
+        reaching();
         fake.instance.roles = ["deployer"];
         const props = { access: { ...access, resources: { accessedProjects: ["p1"] } } };
         for (const list of LISTS) {
@@ -872,7 +859,7 @@ describe("ApiKey access", () => {
 
   test.provider("refuses to resume a key that no longer holds its access", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       const key = yield* stack.deploy(declare(readOnly));
       fake.intercepts["user.deleteApiKey"] = () => lost;
       yield* Effect.flip(stack.destroy());
@@ -892,7 +879,7 @@ describe("ApiKey access", () => {
 
   test.provider("refuses another access under retain(), and keeps other replacements", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       const key = yield* stack.deploy(declare().pipe(RemovalPolicy.retain()));
       const error = yield* deployFailure(
         stack.deploy(declare(narrow).pipe(RemovalPolicy.retain())),
@@ -915,7 +902,7 @@ describe("ApiKey access", () => {
 
   test.provider("refuses under retain() a replacement an earlier run left pending", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       const key = yield* stack.deploy(declare());
       // The new key is made, and the delete of the old one is lost.
       fake.intercepts["user.deleteApiKey"] = () => lost;
@@ -937,7 +924,7 @@ describe("ApiKey access", () => {
   ] as const) {
     test.provider(`compares under retain() an access that resolves to ${title}`, (stack) =>
       Effect.gen(function* () {
-        upgraded();
+        reaching();
         // What the upstream answers is not known at plan while it changes.
         const chain = (source: string, prefix: string) =>
           Effect.gen(function* () {
@@ -980,7 +967,7 @@ describe("ApiKey access", () => {
   ] as const) {
     test.provider(`names Dokploy's refusal of ${title}`, (stack) =>
       Effect.gen(function* () {
-        upgraded();
+        reaching();
         expect(yield* deployFailure(stack.deploy(declare({ access })))).toMatchObject(expected);
         expect(fake.apiKeys.size).toBe(0);
         yield* stack.destroy();
@@ -1008,7 +995,7 @@ describe("ApiKey access", () => {
   ] as const) {
     test.provider(`refuses ${JSON.stringify(access)}`, (stack) =>
       Effect.gen(function* () {
-        upgraded();
+        reaching();
         expect(
           yield* deployFailure(stack.deploy(declare({ access: access as never }))),
         ).toMatchObject({ _tag: "Dokploy.ApiKeyInvalidProps", field });
@@ -1019,7 +1006,7 @@ describe("ApiKey access", () => {
 
   test.provider("fails clearly when the provider itself runs with a restricted key", (stack) =>
     Effect.gen(function* () {
-      upgraded();
+      reaching();
       fake.intercepts["user.get"] = () =>
         failure("user.get", 403, "This action requires an API key with full access");
       const error = yield* deployFailure(stack.deploy(declare()));
@@ -1332,6 +1319,7 @@ describe("ApiKey hooks", () => {
         enabled: true,
         expiresAt: null,
         createdAt: "2026-12-02T00:00:00.000Z",
+        access: null,
         organizationId: SCOPE.organizationId,
       });
       // `fetch` sends the padded credential as `fake-key`, the recorded key.

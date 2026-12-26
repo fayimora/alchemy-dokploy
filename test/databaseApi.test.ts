@@ -67,6 +67,8 @@ const detailReply = (engine: Engine, change: (body: any) => void = () => {}): Re
       networkSwarm: null,
       stopGracePeriodSwarm: null,
       endpointSpecSwarm: null,
+      shmSize: null,
+      logDriverSwarm: null,
       ulimitsSwarm: null,
       createdAt: "2026-11-30T09:00:00.000Z",
       networkIds: [],

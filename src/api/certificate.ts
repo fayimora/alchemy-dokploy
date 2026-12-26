@@ -98,9 +98,8 @@ const row = <Rules extends ReadonlyArray<ErrorRule<any>>>(operation: string, ...
  * `serverId`, on that server over SSH. Dokploy requires `organizationId`,
  * inserts the row and writes the files in separate steps, and answers the
  * row; a failed SSH write fails the request after the row is inserted
- * (`createCertificate` in `P/services/certificate.ts`). Never renewed by
- * Dokploy: `autoRenew` is off, and v0.32.0 dropped the field and ignores
- * it. The private key is unwrapped only into the request. Sent once, never
+ * (`createCertificate` in `P/services/certificate.ts`). Dokploy never
+ * renews it. The private key is unwrapped only into the request. Sent once, never
  * retried.
  */
 export const create = (input: {
@@ -110,7 +109,7 @@ export const create = (input: {
   readonly organizationId: string;
   readonly serverId?: string;
 }) =>
-  DokployCertificates.createCertificate({ ...input, autoRenew: false }).pipe(
+  DokployCertificates.createCertificate(input).pipe(
     Retry.none,
     row(
       "certificates.create",

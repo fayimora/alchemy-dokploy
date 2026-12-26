@@ -48,7 +48,6 @@ export class PreviewBeingCreated extends Data.TaggedError("Dokploy.PreviewBeingC
 /**
  * What of an application decides whether and how a preview of it may be
  * made. A bind mount's host path and a file mount's content are dropped.
- * `previewIsolatedVolumes` exists from Dokploy v0.32.0 on.
  */
 export const PreviewedApplication = Schema.Struct({
   applicationId: Schema.String,

@@ -8,7 +8,7 @@ export { lost, type Intercept };
 
 // A Dokploy instance that keeps volume backups of Compose services, their
 // S3 destinations and the Compose rows they read in memory, and answers as
-// Dokploy v0.31.4 does (`probes/fixtures/backups/volume/`,
+// Dokploy v0.32.0 does (`probes/fixtures/backups/volume/`,
 // `routers/volume-backups.ts`, `services/volume-backups.ts`). Compose rows
 // are those of `fakeCompose.ts`, so a `Compose` resource can run beside a
 // `VolumeBackup`. `volumeBackups.one` nests the Compose with its env, its
@@ -132,11 +132,9 @@ export const fakeVolumeBackup = () => {
   const uploads: Array<Upload> = [];
   /**
    * The keys of the tars uploaded, in the bucket of the destination's bucket
-   * field and in upload order, as the release in `state.version` builds
-   * them: `<service folder>/<prefix>/` through v0.31.7, and
-   * `<prefix>/<service folder>/` from v0.31.8 (`backupVolume` in
-   * `utils/volume-backups/backup.ts`, v0.31.4 and v0.31.8). Never deleted:
-   * nothing here sets retention.
+   * field and in upload order: `<prefix>/<service folder>/` (`backupVolume`
+   * in `utils/volume-backups/backup.ts`). Never deleted: nothing here sets
+   * retention.
    */
   const files: Array<string> = [];
   /**
@@ -155,7 +153,7 @@ export const fakeVolumeBackup = () => {
      */
     stopBeforeJob: false,
     /** The release `settings.getDokployVersion` answers. */
-    version: "v0.31.4",
+    version: "v0.32.0",
   };
 
   /** The row, unless it or its Compose is gone; a gone Compose took it with it. */
@@ -304,11 +302,7 @@ export const fakeVolumeBackup = () => {
           .trim()
           .replace(/^\/+|\/+$/g, "");
         const prefix = trimmed === "" ? "" : `${trimmed}/`;
-        const folder =
-          Number(state.version.split(".")[2]) >= 8
-            ? `${prefix}${service}/`
-            : `${service}/${prefix}`;
-        files.push(`${folder}${row.volumeName}-${list.length}.tar`);
+        files.push(`${prefix}${service}/${row.volumeName}-${list.length}.tar`);
       }
       return fixtureReply("backups/volume/volumeBackups.runManually.compose");
     },
@@ -455,7 +449,7 @@ export const fakeVolumeBackup = () => {
       role: "owner",
       cloud: false,
       stopBeforeJob: false,
-      version: "v0.31.4",
+      version: "v0.32.0",
     });
   };
 

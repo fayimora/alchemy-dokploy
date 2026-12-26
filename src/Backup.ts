@@ -66,20 +66,19 @@ interface BackupCommonProps {
   /**
    * The folder prefix, such as `production/my-app`: lowercase segments
    * joined by single slashes, at most 200 characters. Dokploy puts it before
-   * the database's `appName` from v0.31.8 on, and after it on earlier
-   * releases. Left out, the backup keeps the prefix state records, and a
-   * new backup gets a generated one. A change is written in place: later
-   * dumps go to the new folder, and earlier ones stay where they are.
+   * the database's `appName`. Left out, the backup keeps the prefix state
+   * records, and a new backup gets a generated one. A change is written in
+   * place: later dumps go to the new folder, and earlier ones stay where they
+   * are.
    */
   prefix?: string;
 }
 
 interface WithRevision {
   /**
-   * Pass the database's `passwordRevision` output. Through v0.31.12
-   * Dokploy's job keeps the password it was scheduled with, and a change of
-   * this value rewrites the backup, which schedules the job again with the
-   * database's new password.
+   * The database's `passwordRevision` output. Dokploy reads the database's
+   * current password at each run, so a backup works without a current value
+   * here. A change of it only rewrites the backup.
    */
   databaseRevision: string | undefined;
 }
@@ -121,8 +120,7 @@ export interface BackupAttributes {
   destinationId: string;
   /**
    * The declared `prefix`, or the one generated once per generation while
-   * none was declared. Dokploy puts it before `databaseAppName` from
-   * v0.31.8 on, and after it on earlier releases.
+   * none was declared. Dokploy puts it before `databaseAppName`.
    */
   prefix: string;
   schedule: string;
@@ -585,7 +583,7 @@ export const checkProps = Effect.fn(function* (props: BackupProps) {
   return {
     database,
     destinationId: props.destinationId,
-    // Dokploy v0.32.0 stores it without blanks around it.
+    // Dokploy stores it without blanks around it.
     schedule: props.schedule.trim(),
     enabled: props.enabled ?? true,
     databaseName: props.databaseName,
@@ -699,10 +697,8 @@ interface RecordedPlace {
 // server, over SSH on that server's host shell, and in its own container
 // otherwise (`utils/backups/postgres.ts:49-51`, `mysql.ts:47-49`,
 // `mariadb.ts:48-50`, `mongo.ts:46-48`). A manual run reads the database
-// row as it is then (`routers/backup.ts:326-464`); a scheduled job keeps
-// the row it was scheduled with, which a write of the backup reads again
-// (`utils/backups/utils.ts:16-54`, `routers/backup.ts:217-264`), and from
-// v0.31.13 on reads the row at each run.
+// row as it is then (`routers/backup.ts:326-464`), and so does each run of
+// the scheduled job (`utils/backups/utils.ts:27-54`, v0.32.0).
 
 /**
  * Fail unless the backup row shows its database where state recorded it:
@@ -1341,8 +1337,7 @@ export const BackupProvider = () =>
         const refused = Result.isFailure(sent) ? sent.failure : undefined;
         // The one refusal that proves no row was inserted.
         if (refused?._tag === "Dokploy.BackupInputRefused") return yield* refused;
-        // Before v0.31.11 the answer has no id. Use the same token lookup
-        // on every release, including after a lost answer.
+        // The row is found by its token, after a lost answer too.
         const made = yield* findAttempt(attempt);
         if (made === undefined) {
           // A 400 is an answer: Dokploy refused, and inserted nothing.

@@ -89,7 +89,7 @@ describe("redirects", () => {
             origin: servers.originUrl,
             organizationId: "org",
             marker: "marker",
-            dokployVersion: "v0.31.12",
+            dokployVersion: "v0.32.0",
           }),
         );
         const refused = yield* Effect.promise(() =>

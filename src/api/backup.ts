@@ -149,9 +149,8 @@ export interface BackupWrite {
 }
 
 /**
- * Create a database backup of `engine` database `databaseId`. Through
- * v0.31.10 the answer is empty (`backup/backup.create.json`); v0.31.11
- * returns the inserted row. Discard either answer before the span ends.
+ * Create a database backup of `engine` database `databaseId`. It
+ * answers the inserted row. Discard the answer before the span ends.
  * Find the row under the database's backups. Dokploy inserts, schedules
  * and audits it in one `try`, so any 400 but {@link BackupInputRefused}
  * may come after the insert. Sent once, never retried.
@@ -324,9 +323,9 @@ export const BackupFile = Schema.Struct({
 export type BackupFile = typeof BackupFile.Type;
 
 /**
- * The dumps Dokploy lists, newest first. Through v0.31.7 it lists all dumps
- * in the folder. From v0.31.8 it filters by the backup's appName and legacy
- * names, including encrypted dumps (`getBackupFilesInclude` in
+ * The dumps Dokploy lists, newest first. It filters the folder
+ * by the id that ends the backup's appName and by the names earlier releases
+ * gave, including encrypted dumps (`getBackupFilesInclude` in
  * `utils/backups/utils.ts`). A missing folder lists nothing.
  * Sent once, with no retry: Dokploy resolves the database's
  * server again for each request and runs `rclone` there with the

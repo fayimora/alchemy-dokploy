@@ -1,26 +1,9 @@
 /**
  * Where a backup or a volume backup writes in its bucket, and whether two
- * such places overlap. Before v0.31.8, database retention deleted the oldest
- * dumps directly in its folder, whoever wrote them, and every subfolder
- * whole. Newer releases filter by name but still match legacy dumps.
- * Keep folders apart even when neither backup has retention enabled.
+ * such places overlap. A folder can hold dumps of several writers, and
+ * database retention also matches file names earlier Dokploy releases
+ * wrote. Keep folders apart even when neither backup has retention enabled.
  */
-
-export type BackupLayout = "service-first" | "prefix-first";
-
-/**
- * Dokploy reversed the order for dumps and volume archives in v0.31.8.
- * Keep the old layout on older panels used with the explicit override.
- * This determines paths only. Target checks the exact release before writes.
- */
-export const backupLayout = (version: string): BackupLayout => {
-  const release = /^v(\d+)\.(\d+)\.(\d+)/.exec(version);
-  if (!release) return "service-first";
-  const major = Number(release[1]);
-  const minor = Number(release[2]);
-  const patch = Number(release[3]);
-  return major > 0 || minor > 31 || (minor === 31 && patch >= 8) ? "prefix-first" : "service-first";
-};
 
 /** A folder relative to the bucket, including the destination's root. */
 export interface Folder {
@@ -90,19 +73,11 @@ export const prefixProblem = (prefix: unknown): string | undefined => {
  * The folder a backup writes to. The service name is the
  * database's `appName` for a database backup, `<compose appName>_<service>`
  * for a Compose service, the row's own `appName` for a web-server backup.
+ * The prefix comes first (`getBackupFolder` in `utils/backups/utils.ts`).
  * `root` is its destination's (see {@link storageOf}).
  */
-export const folderOf = (
-  serviceAppName: string,
-  prefix: string | null,
-  root = "",
-  layout: BackupLayout = "service-first",
-): Folder => {
-  const directory = normalizePrefix(prefix ?? "");
-  const path =
-    layout === "prefix-first"
-      ? `${root}${directory}${serviceAppName}/`
-      : `${root}${serviceAppName}/${directory}`;
+export const folderOf = (serviceAppName: string, prefix: string | null, root = ""): Folder => {
+  const path = `${root}${normalizePrefix(prefix ?? "")}${serviceAppName}/`;
   return {
     path,
     unbounded: segments(path).some((part) => part === "" || part === "." || part === ".."),

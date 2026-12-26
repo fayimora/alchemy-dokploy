@@ -8,7 +8,7 @@ Each message says what to do by hand. The page of each resource explains when it
 
 - **`RequestFailed`.** A request failed in a way that the provider does not recognize. The error carries the operation and the SDK's error tag, such as `BadRequest` or `NotFound`. It carries none of Dokploy's text, which can quote input or SQL. A refusal that the provider knows gets a `description` in the provider's own words.
 - **`NotFoundOrNotPermitted`.** Dokploy answers some writes, such as `tag.update` and `tag.remove`, with the same 404 for "not found" and "not permitted". The provider never reads this error as absent.
-- **`UnexpectedResponse`.** A successful response did not have the shape that the provider reads. The error names the operation and the path of the first field that failed, and never a value.
+- **`UnexpectedResponse`.** A successful response did not have the shape that the provider reads. The error names the operation and the path of the first field that failed, and never a value. A Dokploy release that this provider version does not support can cause it.
 - **`RolloutUnverifiable`.** The API key may not read Docker state, so the provider cannot check a rollout. Dokploy allows that read only to owners, admins, and members with Docker access.
 - **`DockerReadMisplaced`.** Dokploy answered a Docker read of a remote server with a listing that holds the Dokploy panel's own service. The read did not reach that server's Docker, so the provider concludes nothing from it. Check the server's address in Dokploy.
 
@@ -44,8 +44,7 @@ Dokploy checks some fields before it writes. Each of these errors means that Dok
 | `InvalidCredentials` | `DOKPLOY_URL` or `DOKPLOY_API_KEY` is missing or unusable. The error names the variable and the rule that it breaks, never the value. |
 | `ProviderKeyRestricted` | The API key that the provider acts with has restricted access. The provider needs an API key with full access. Nothing was written. |
 | `TargetMismatch` | The credentials reach another Dokploy instance or organization than the one that a resource's state records. The error names the part that differs. Use the credentials of the original target, from the selected profile or from `DOKPLOY_URL` and `DOKPLOY_API_KEY`. |
-| `UntestedDokployVersion` | The instance runs a release that the provider was not tested against, so the provider refuses to write. Set `DOKPLOY_ALLOW_UNTESTED_VERSION=1` to write anyway. |
-| `DokployReleaseRequired` | The declaration or action uses something that Dokploy has only from a later release on. That is v0.31.13 for a new pgvector, PostGIS, or TimescaleDB database on Postgres 18 or later, and v0.32.0 for the other features. Nothing was sent for that resource or action. The error names the feature and both releases. |
+| `UnsupportedDokployVersion` | The instance does not run the one Dokploy release that this provider version supports, so the write was not sent. On an older release, upgrade Dokploy. On a newer one, upgrade the provider if a version supports it. For a newer release or a tag that is not a release, `DOKPLOY_ALLOW_UNTESTED_VERSION=1` sends the write anyway. |
 | `NukeOriginMismatch` | `DOKPLOY_NUKE_ORIGIN` is not set, or names another origin than the credentials reach. The `origin` field and the message give the origin they reach. |
 
 ## Gone objects
@@ -128,7 +127,7 @@ The domains of an application on a remote server add these errors. See [`Dokploy
 | `MarkerTagRefused` | The tag is a project's ownership marker, which only `Dokploy.Project` manages. A `Dokploy.ProjectTag` cannot attach it. |
 | `EnvironmentNameReserved` | Dokploy reserves the name `production` for a project's default environment. |
 | `DefaultEnvironmentProtected` | Dokploy refuses to rename or remove a project's default environment. The `change` field is `rename` or `remove`. |
-| `ApplicationStillDeploying` | Dokploy v0.31.13 or later refused to delete an application or Service while it deploys. Nothing was deleted. Wait for the deploy or stop it, then run the destroy again. |
+| `ApplicationStillDeploying` | Dokploy refused to delete an application or Service while it deploys. Nothing was deleted. Wait for the deploy or stop it, then run the destroy again. |
 | `ApplicationDeleteUnconfirmed` | Dokploy answered the delete but still lists the application. Run the destroy again. |
 | `PortCreateFailed` | Dokploy refused to add a port to an application. It gives the same answer when the application is missing or not permitted. |
 | `InvalidRollout` | The rollout asks for something that the provider cannot verify. `replicas` must be a whole number of at least 1. `queueTimeout` and `timeout` must be positive and at most 1 hour. `settle` must be positive and at most 5 minutes. |
@@ -237,7 +236,7 @@ See [`Dokploy.Schedule`](resources/schedule.md).
 
 `ScheduleInvalidProps`, `ScheduleUnsupported`, `ScheduleOwnershipAmbiguous`, `ScheduleAttemptUnidentifiable`, `ScheduleOwnershipChanged`, `ScheduleWriteNotApplied`, `ScheduleDeleteUnconfirmed`, `ScheduleRepairNeedsDeploy`, `ScheduleRenameUnsupported`, `ScheduleTypeChanged`
 
-A schedule in a workload on a remote server adds `ScheduleWorkloadMoved`, `ScheduleServerOverridden`, `ScheduleNukeRemoteRefused`, and `WorkloadServerUnusable`.
+A schedule in a workload on a remote server adds `ScheduleWorkloadMoved`, `ScheduleServerOverridden`, and `WorkloadServerUnusable`.
 
 ### `Dokploy.Backup`
 
@@ -275,7 +274,7 @@ See [`Dokploy.SshKey`](resources/ssh-key.md).
 
 See [`Dokploy.Server`](resources/server.md).
 
-`ServerInvalidProps`, `ServerSshKeyNotFound`, `ServerChangeRefused`, `ServerRegistrationChanged`, `ServerUnusable`, `ServerNotVerified`, `ServerSetupFailed`, `ServerSetupRunning`, `ServerSetupRefused`, `ServerNodeChanged`, `ServerOwnershipAmbiguous`, `ServerOwnershipChanged`, `ServerCreateUnconfirmed`, `ServerAttemptUnidentifiable`, `ServerMarkerBlocked`, `ServerRenameBlocked`, `ServerWriteNotApplied`, `ServerRepairNeedsDeploy`, `ServerRenameUnsupported`, `ServerTypeChanged`
+`ServerInvalidProps`, `ServerSshKeyNotFound`, `ServerChangeRefused`, `ServerRegistrationChanged`, `ServerUnusable`, `ServerNotVerified`, `ServerSetupFailed`, `ServerSetupRunning`, `ServerSetupRefused`, `ServerNodeChanged`, `ServerOwnershipAmbiguous`, `ServerOwnershipChanged`, `ServerCreateUnconfirmed`, `ServerAttemptUnidentifiable`, `ServerRenameBlocked`, `ServerWriteNotApplied`, `ServerRepairNeedsDeploy`, `ServerRenameUnsupported`, `ServerTypeChanged`
 
 The API layer adds `ServerAccessDenied`, `ServerUnreachable`, `ServerHasServices`, `ServerInputRefused`, `ServerCreateRefused`, and `ServerNotFound`.
 

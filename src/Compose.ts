@@ -111,7 +111,7 @@ export interface ComposeProps {
    * The remote server the Compose runs on, such as `server.serverId` of a
    * `Dokploy.Server`. Left out, it runs on the Dokploy server itself. It
    * cannot change: a Compose never moves to or from a server
-   * (`ComposeReplacementRefused`). From Dokploy v0.31.6, every deploy
+   * (`ComposeReplacementRefused`). Every deploy
    * attempts to log this server in to all the organization's saved registries,
    * even for public images. Use a server trusted with those credentials.
    */
@@ -1144,15 +1144,11 @@ const readLive = (composeId: string) =>
   );
 
 /**
- * From v0.31.6 deployCompose calls loginOrganizationRegistries, even for
- * images that need no login. Check all destinations before writing and
- * again before queueing: Dokploy reads the registry rows when the job runs.
- * The earlier releases need no registry permission (and v0.31.4 would
- * return passwords). Treat an unrecognized release as one that logs in.
+ * `deployCompose` calls `loginOrganizationRegistries`, even for images that
+ * need no login. Check all destinations before writing and again before
+ * queueing: Dokploy reads the registry rows when the job runs.
  */
 const checkRemoteRegistries = Effect.fn(function* (serverId: string) {
-  const version = yield* (yield* Target).version;
-  if (version === "v0.31.4" || version === "v0.31.5") return;
   for (const { registryId, registryUrl } of yield* RegistryApi.all()) {
     if (registryUrl === "") continue; // Docker Hub
     // Dokploy accepts only host[:port]. Do not interpret a legacy URL

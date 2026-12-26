@@ -96,7 +96,7 @@ A Service needs the following:
 The provider checks these requirements at these points:
 
 - Before it creates anything, the provider checks that the environment exists and that the key can list containers.
-- Before the first write of every deploy, it checks the release. It fails with `UntestedDokployVersion` on another release. A deploy with nothing to write only reads.
+- Before the first write of every deploy, it checks the release. It fails with [`UnsupportedDokployVersion`](../errors.md#credential-and-target-errors) on another release. A deploy with nothing to write only reads.
 - On the Dokploy server, the provider reads the Swarm nodes before the create and before every rollout. When there is not exactly one node, it fails with `ServiceSingleNodeRequired`. The error names how many nodes it found and how many were ready.
 
 For the checks on a remote server, see [Remote servers](#remote-servers).

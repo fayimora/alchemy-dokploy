@@ -53,11 +53,9 @@ Nuke reads no state, so it has no recorded Swarm node for a [remote server](../e
 | A Compose | `ComposeNukeRemoteRefused` |
 | A Service | `ServiceNukeRemoteRefused` |
 | A certificate | `CertificateNukeRemoteRefused` |
-| A schedule whose workload is on a remote server | `ScheduleNukeRemoteRefused` |
 
 - Nuke sends nothing for a refused resource.
-- Nuke holds back the environment and the project that hold a refused database. For a refused schedule, it also holds back the workload.
-- A schedule row that names a server of its own fails first with `ScheduleServerOverridden`, wherever its workload runs.
+- Nuke holds back the environment and the project that hold a refused database.
 
 To remove these resources, run `pnpm exec alchemy destroy` in the stack that declares them. Destroy has the recorded node in state.
 
@@ -68,11 +66,10 @@ Nuke lists these resources, by the ownership marker that a create wrote:
 - Projects and applications, but never adopted ones.
 - Services, Compose services, and databases.
 - Backups and volume backups.
-- Schedules, on releases before Dokploy v0.32.0. Later releases have no field for the marker, so nuke lists no schedule there.
 - SSH keys, certificates, notifications, and Git connections.
 - AI, DNS, and telemetry providers.
 
-Nuke deletes dependents first. Schedules and backups go before workloads and databases. Workloads and databases go before environments and projects.
+Nuke deletes dependents first. Backups go before workloads and databases. Workloads and databases go before environments and projects.
 
 ## What nuke never lists
 
@@ -81,7 +78,7 @@ Remove these in the dashboard when you no longer need them:
 - Tags, links between tags and projects, and domains.
 - Networks.
 - Servers.
-- Schedules on Dokploy v0.32.0. Dokploy removes a schedule with its application or Compose.
+- Schedules. Dokploy removes a schedule with its application or Compose.
 - Organizations, API keys, members, and invitations.
 - Vault providers.
 - The instance maintenance policy, which has nothing to delete.

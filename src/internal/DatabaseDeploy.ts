@@ -227,7 +227,7 @@ export interface ExpectedSpec {
   readonly command: string | null;
   /** The arguments, empty for the image's. Redis holds its password here. */
   readonly args: Redacted.Redacted<ReadonlyArray<string>>;
-  /** The arguments another supported release gives the container, accepted as well. */
+  /** The arguments another Dokploy release gave the container, accepted as well. */
   readonly otherArgs?: Redacted.Redacted<ReadonlyArray<string>>;
   /** Every port the service publishes; the set is compared whole. */
   readonly ports: ReadonlyArray<PublishedPort>;

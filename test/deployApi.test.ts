@@ -22,6 +22,8 @@ import {
 const withBody = (name: string, change: (body: any) => void): Reply => {
   const reply = fixtureReply(name);
   const body = structuredClone(reply.body) as any;
+  // A column later releases added, which every application row has now.
+  if (name.includes("application.one")) body.shmSize = null;
   change(body);
   return { ...reply, body };
 };

@@ -10,7 +10,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import * as DokployServer from "@distilled.cloud/dokploy/server";
-import CronParser from "cron-parser";
+import { CronExpressionParser } from "cron-parser";
 import { Data, Effect, Schema } from "effect";
 import { issuePath, query } from "../../src/api/operation.ts";
 import * as SettingsApi from "../../src/api/settings.ts";
@@ -405,7 +405,7 @@ export const timingProblem = (time: Date, timezone: string, baseline: Baseline) 
 const runsNear = (cron: string, time: Date, timezone: string) => {
   const margin = MARGIN_MINUTES * 60_000;
   const start = new Date(time.getTime() - margin);
-  const run = CronParser.parseExpression(cron, { tz: timezone, currentDate: start });
+  const run = CronExpressionParser.parse(cron, { tz: timezone, currentDate: start });
   return run.next().toDate().getTime() <= time.getTime() + margin;
 };
 

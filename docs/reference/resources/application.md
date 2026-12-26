@@ -445,7 +445,7 @@ Destroy deletes an application that this stack created, with its ports, domains,
 Destroy runs these checks first:
 
 - A deploy that is still queued or running would bring the service back. Destroy therefore waits for that deploy, up to 5 minutes, and then reads the label again. When the wait times out, destroy fails with `DeploymentTimedOut` and keeps the application.
-- From v0.31.13 on, Dokploy refuses to delete an application that is being deployed. A deploy that starts after the wait therefore fails the destroy with `ApplicationStillDeploying`. Nothing is deleted. Wait for the deploy to finish or stop it in the dashboard, then run the destroy again.
+- Dokploy refuses to delete an application that is being deployed. A deploy that starts after the wait therefore fails the destroy with `ApplicationStillDeploying`. Nothing is deleted. Wait for the deploy to finish or stop it in the dashboard, then run the destroy again.
 - Dokploy removes the service by name. Destroy therefore fails with `ServiceOwnershipUnclear` when a Swarm service of that name does not carry the application's id.
 - Destroy fails with `ServiceUnverifiable` when the provider can neither find the service nor show it absent.
 - After either service error, nothing is deleted and state is kept.

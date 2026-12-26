@@ -10,7 +10,6 @@ import {
 } from "./Application.ts";
 import { withApplicationLock } from "./internal/Deploy.ts";
 import { checkDuration, outcomeUnknown } from "./internal/DeployQueue.ts";
-import { requireRelease } from "./internal/Release.ts";
 import { serverPlacement } from "./internal/ServerPlacement.ts";
 import { Target } from "./internal/Target.ts";
 import { markerLabel } from "./internal/WorkloadMarker.ts";
@@ -293,7 +292,7 @@ interface Progress {
  * wait until Dokploy reports the deploy finished. Dokploy keeps one preview
  * per branch or tag, so running it again deploys the same preview again.
  *
- * Needs Dokploy v0.32.0. Before it sends anything, the application must
+ * Before it sends anything, the application must
  * still be the one `application` describes, and its previews must not
  * share its volumes or host directories ({@link PreviewDataAtRisk}). A
  * deploy of the same preview that is queued or running ends first, and this
@@ -368,9 +367,8 @@ const deployOnce = Effect.fn(function* (
   const { applicationId } = application;
   const target = yield* Target;
   yield* target.bind(application.target);
-  yield* requireRelease("deployPreview");
-  yield* checkApplication(application, source);
   yield* target.assertWritable;
+  yield* checkApplication(application, source);
   const existing = yield* findPreview(applicationId, source);
   // A deploy of the preview that is under way would pass for this one.
   const before = existing === undefined ? [] : yield* idleDeployments(existing.previewDeploymentId);

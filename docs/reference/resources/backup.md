@@ -21,15 +21,14 @@ The provider reads `schedule` before any request, the way Dokploy's backup sched
 
 These schedules fail with `BackupInvalidProps`:
 
-- An expression that any supported Dokploy release rejects. See the [rules for `cron`](schedule.md#props).
-- An expression longer than 1,000 characters.
+- An expression that Dokploy rejects. See the [rules for `cron`](schedule.md#props).
 - An expression with no next run.
-- An expression that runs more than once a minute.
+- An expression that can run more than once a minute.
 
 `databaseRevision` takes the database's `passwordRevision`.
 
-- Through v0.31.12, Dokploy's job keeps the password that it was scheduled with. A password change would therefore leave the job dumping with the old password. Starting with v0.31.13, each run reads the current password.
-- A new revision rewrites the backup, which schedules the job again with the new password.
+- Dokploy reads the database's current password at each run. A backup keeps working after a password change, whatever `databaseRevision` holds.
+- A new revision rewrites the backup. Nothing else depends on it.
 - `databaseRevision` is required for MySQL, MariaDB, and Mongo, whose dumps log in with a password.
 - `databaseRevision` is optional for Postgres, whose dump logs in over `localhost`.
 
@@ -110,20 +109,15 @@ To keep backing up the database after a transfer or a change to the server's reg
 
 ## Folder
 
-The folder holds the prefix and the database's `appName`. The panel version determines their order:
+Dokploy writes the dumps to `<prefix>/<database appName>/`.
 
-| Dokploy version | Folder |
-| --- | --- |
-| v0.31.4 through v0.31.7 | `<database appName>/<prefix>/` |
-| v0.31.8 and later | `<prefix>/<database appName>/` |
-
-With `prefix: "production/my-app"` and a database whose `appName` is `app-pg-x1y2z3`, v0.31.7 writes to `app-pg-x1y2z3/production/my-app/`, and v0.31.8 writes to `production/my-app/app-pg-x1y2z3/`.
+With `prefix: "production/my-app"` and a database whose `appName` is `app-pg-x1y2z3`, the folder is `production/my-app/app-pg-x1y2z3/`.
 
 Without a declared prefix, the provider generates one once per backup.
 
 Two backups of different databases can share a declared prefix, because each folder also holds its own database's `appName`. Two backups of the same database cannot.
 
-After you upgrade across v0.31.8, Dokploy writes and lists dumps in the new folder. Neither Dokploy nor the provider moves old dumps. Check the old folder in your bucket if you need one.
+Dokploy before v0.31.8 wrote to `<database appName>/<prefix>/`. After an upgrade of the panel, Dokploy writes and lists dumps only in the new folder. Neither Dokploy nor the provider moves old dumps. Check the old folder in your bucket if you need one.
 
 Dokploy takes the first segment of a destination's bucket field, after any leading slashes, as the bucket. It takes the rest as a path in front of the folder. A bucket field such as `archive/orders` therefore writes under `orders/` in `archive`. The provider compares folders with that path included.
 
@@ -140,7 +134,7 @@ The check reads these backups, each with the storage of the destination that it 
 - Every backup and volume backup of the organization.
 - The web-server backups of the API key's user. Dokploy lists these from every organization of the user.
 
-Another backup that writes to the same bucket, in a folder that equals, contains, or sits inside this folder, fails the deploy with `BackupFolderAtRisk`. The error names the ids of the overlapping backups. Older releases can delete unrelated files during retention. Newer releases still match some legacy file names. The provider keeps retention off and refuses overlapping folders on all supported releases.
+Another backup that writes to the same bucket, in a folder that equals, contains, or sits inside this folder, fails the deploy with `BackupFolderAtRisk`. The error names the ids of the overlapping backups. Dokploy's retention also matches file names that earlier releases gave. The provider keeps retention off and refuses overlapping folders.
 
 The check has these limits:
 
@@ -173,16 +167,16 @@ Drift repair does not change the prefix, because it cannot record the new prefix
 
 ### Files
 
-Through v0.31.7, each dump is `<markerValue>-<time>.sql.gz`. Starting with v0.31.8, the name is `<backup appName>-<markerValue>-<time>.sql.gz`. Starting with v0.32.0, it is `<markerValue>-<time>-<id>.sql.gz`, where `<id>` is the last part of the backup's `appName`. Mongo uses `.bson.gz`. Encrypted destinations add `.bin`.
+Each dump is `<markerValue>-<time>-<id>.sql.gz`, where `<id>` is the last part of the backup's `appName`. Mongo uses `.bson.gz`. Encrypted destinations add `.bin`.
 
-An upgrade does not rename older dumps. Dokploy lists the dumps with the old and the new names.
+Earlier releases gave dumps other names. An upgrade of the panel does not rename them, and Dokploy lists them if they are in the current folder.
 
 ## Writes
 
 A create runs these steps:
 
 1. The provider records the token, the database, and the folder in state. The folder uses the declared prefix, or a generated one.
-2. It sends the backup disabled, with a random token in `customName`. It finds the row by that token even on v0.31.11 and later, when Dokploy returns the row.
+2. It sends the backup disabled, with a random token in `customName`. It finds the row by that token.
 3. It sends a full write with every field, the ownership marker in `customName`, retention set to none, and the declared `enabled`.
 4. It reads the row. A field that the row does not hold fails with `BackupWriteNotApplied`. A retention count on the row fails the same way.
 

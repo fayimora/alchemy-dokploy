@@ -8,18 +8,15 @@ import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps schedules, and the applications and
-// Compose services they run in, in memory. It enforces v0.31.5 target rules
-// with v0.31.4 replies (`probes/fixtures/compose/schedules/`, `routers/schedule.ts`,
+// Compose services they run in, in memory, and answers as Dokploy v0.32.0
+// does (`probes/fixtures/compose/schedules/`, `routers/schedule.ts`,
 // `services/schedule.ts`). Like Dokploy's process, it keeps a job for each
 // enabled row: a create registers one only for an enabled row, an update
 // cancels the row's job and registers it again while enabled, and a
 // delete cancels it. A tick runs every job where Dokploy runs it: on the
 // server its workload runs on at that moment, read from the workload
 // (`utils/schedules/utils.ts:59-109`). Remote servers answer
-// `server.one` and `cluster.getNodes`. `upgrade()` turns the instance into
-// v0.32.0, whose schedules and servers have no `description` and whose
-// writes ignore one (`db/schema/schedule.ts`, migration 0222). Every request
-// is recorded.
+// `server.one` and `cluster.getNodes`. Every request is recorded.
 
 export const ENVIRONMENT_ID = "e1";
 
@@ -35,7 +32,6 @@ const fixture = (name: string) =>
 export type ScheduleRecord = Record<string, any> & {
   scheduleId: string;
   name: string;
-  description?: string | null;
   applicationId: string | null;
   composeId: string | null;
   serviceName: string | null;
@@ -75,12 +71,12 @@ export interface Run {
   readonly serverId: string | null;
 }
 
-const CREATED = fixture("schedule.create.compose") as ScheduleRecord;
+// The recording is of a release whose rows had a `description`.
+const { description: _, ...CREATED } = fixture("schedule.create.compose") as ScheduleRecord;
 
 /** A row as `schedule.create` makes it from `body`, with Dokploy's defaults. */
 export const scheduleRow = (body: Record<string, any>, scheduleId: string): ScheduleRecord => ({
   ...CREATED,
-  description: null,
   serviceName: null,
   shellType: "bash",
   scheduleType: "application",
@@ -111,14 +107,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
   const intercepts: Record<string, Intercept> = {};
   /** The ids of the schedules Dokploy holds a job for. */
   const jobs = new Set<string>();
-  const state = { ids: 0, peakJobs: 0, description: true };
-
-  /** Dokploy v0.32.0: the `description` column is dropped, and stays so. */
-  const upgrade = () => {
-    state.description = false;
-    for (const row of schedules.values()) delete row.description;
-    all["settings.getDokployVersion"] = { status: 200, body: "v0.32.0" };
-  };
+  const state = { ids: 0, peakJobs: 0 };
 
   const register = (row: ScheduleRecord) => {
     jobs.delete(row.scheduleId);
@@ -197,7 +186,6 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
       }
       const { scheduleId: _, ...fields } = body;
       const row = scheduleRow(fields, `sch${++state.ids}`);
-      if (!state.description) delete row.description;
       schedules.set(row.scheduleId, row);
       if (row.enabled) register(row);
       return ok(row);
@@ -216,7 +204,6 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
       if (target.some((key) => fields[key] !== undefined && (fields[key] || null) !== row[key])) {
         return refusal("schedule.update", 400, "The target of a schedule cannot be changed");
       }
-      if (!state.description) delete fields.description;
       Object.assign(row, fields);
       register(row);
       return ok(row);
@@ -248,7 +235,6 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
         : ok({
             serverId,
             name: `server-${serverId}`,
-            ...(state.description ? { description: null } : {}),
             ipAddress: "192.0.2.10",
             port: 22,
             username: "root",
@@ -334,7 +320,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     ]),
   );
   const all: Record<string, Route> = {
-    "settings.getDokployVersion": { status: 200, body: "v0.31.4" },
+    "settings.getDokployVersion": { status: 200, body: "v0.32.0" },
     ...wired,
     ...routes,
   };
@@ -380,8 +366,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     jobs.clear();
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
-    Object.assign(state, { ids: 0, peakJobs: 0, description: true });
-    all["settings.getDokployVersion"] = { status: 200, body: "v0.31.4" };
+    Object.assign(state, { ids: 0, peakJobs: 0 });
   };
   return {
     ...fake,
@@ -394,7 +379,6 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     intercepts,
     state,
     writes,
-    upgrade,
     tick,
     reset,
   };

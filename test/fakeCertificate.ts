@@ -212,7 +212,6 @@ export const fakeCertificate = (routes: Record<string, Route> = {}) => {
       certificateData: CHAIN,
       privateKey: CERT_CANARY,
       certificatePath: `certificate-${certificateId}`,
-      autoRenew: false,
       organizationId: "org-1",
       serverId: null,
       ...change,

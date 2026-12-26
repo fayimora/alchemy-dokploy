@@ -483,13 +483,13 @@ export const refusedField = (detail: ServiceDetail): ServiceRefusedField | undef
     detail.hasStopGracePeriodSwarm ||
     detail.hasEndpointSpecSwarm ||
     detail.hasUlimitsSwarm ||
-    detail.hasLogDriverSwarm === true
+    detail.hasLogDriverSwarm
   ) {
     return "swarm";
   }
   if (detail.labelsSwarm?.[BUNDLE_LABEL] !== undefined) return "labelsSwarm";
   if (detail.detachDokployNetwork || detail.networkCount > 0) return "network";
-  if (detail.mountCount > 0 || detail.hasShmSize === true) return "mounts";
+  if (detail.mountCount > 0 || detail.hasShmSize) return "mounts";
   if (detail.portCount > 0) return "ports";
   return undefined;
 };

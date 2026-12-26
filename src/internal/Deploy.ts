@@ -526,7 +526,7 @@ const inGeneration = (
   spec.createdAt >= startedAt;
 
 /**
- * Since v0.31.8 Dokploy can end the row in error after a successful build
+ * Dokploy can end the row in error after a successful build
  * when Swarm pauses or rolls back the update. A failed build can also
  * leave the previous update's status in place. Only blame this rollout
  * when the update or one of its tasks started during this deployment.

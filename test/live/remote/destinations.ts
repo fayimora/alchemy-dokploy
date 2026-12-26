@@ -1,7 +1,5 @@
 import { Cause, Data, Effect, Exit } from "effect";
 import * as DestinationApi from "../../../src/api/destination.ts";
-import { getDokployVersion } from "../../../src/api/settings.ts";
-import { backupLayout } from "../../../src/internal/BackupFolder.ts";
 import { readInventory } from "../../../src/internal/BackupInventory.ts";
 
 /** A destination the test made still has backups or volume backups, so it was kept. */
@@ -33,7 +31,7 @@ const destinationOps = <E1, R1, E2, R2>(ops: {
 
 /** The organization's inventory and Dokploy's destination delete. */
 export const liveDestinationOps = destinationOps({
-  inventory: getDokployVersion().pipe(Effect.map(backupLayout), Effect.flatMap(readInventory)),
+  inventory: readInventory(),
   remove: DestinationApi.remove,
 });
 

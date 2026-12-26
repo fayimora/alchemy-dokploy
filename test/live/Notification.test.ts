@@ -4,14 +4,7 @@ import * as NotificationApi from "../../src/api/notification.ts";
 import { Application } from "../../src/Application.ts";
 import { Notification, type NotificationProps } from "../../src/Notification.ts";
 import { Project } from "../../src/Project.ts";
-import {
-  failure,
-  failureTag,
-  guardResolvedCredentials,
-  liveTest,
-  since032,
-  TEST_PREFIX,
-} from "./helpers.ts";
+import { failure, failureTag, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 import { awaitNtfy, Ntfy, ntfyAlias, ntfyUrl, readTopic } from "./ntfy.ts";
 
 const { test } = liveTest();
@@ -195,12 +188,6 @@ test.provider(
     Effect.gen(function* () {
       yield* guardResolvedCredentials;
       const alias = ntfyAlias();
-      if (!(yield* since032)) {
-        const error = yield* failure(stack.deploy(twoProjects(alias, { scoped: true })));
-        expect(error).toMatchObject({ _tag: "Dokploy.DokployReleaseRequired" });
-        yield* stack.destroy();
-        return;
-      }
       const first = yield* stack.deploy(twoProjects(alias, { scoped: true }));
       yield* awaitNtfy;
       const live = NotificationApi.one(first.alerts.notificationId);

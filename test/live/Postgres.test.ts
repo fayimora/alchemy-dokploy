@@ -3,8 +3,6 @@ import { expect } from "@effect/vitest";
 import { Effect, Redacted, Schedule } from "effect";
 import postgres from "postgres";
 import * as DatabaseApi from "../../src/api/database.ts";
-import { getDokployVersion } from "../../src/api/settings.ts";
-import { isSince } from "../../src/internal/Release.ts";
 import { Postgres, type PostgresProps } from "../../src/Postgres.ts";
 import { Project } from "../../src/Project.ts";
 import {
@@ -184,8 +182,7 @@ test.provider(
 /**
  * A pgvector, PostGIS or TimescaleDB image on Postgres 18: `store` creates
  * the extension and stores rows, `check` reads them back, before and after
- * a deploy of `change` replaces the container. A release before v0.31.13
- * must refuse the create.
+ * a deploy of `change` replaces the container.
  */
 const keepsExtensionData = (
   image: string,
@@ -203,14 +200,6 @@ const keepsExtensionData = (
           | { readonly postgresId: string; readonly appName: string; readonly serviceId?: string }
           | undefined;
         yield* Effect.gen(function* () {
-          if (!isSince(yield* getDokployVersion(), "v0.31.13")) {
-            const error = yield* failure(stack.deploy(db({ password: secret, image })));
-            expect(error).toMatchObject({
-              _tag: "Dokploy.DokployReleaseRequired",
-              required: "v0.31.13",
-            });
-            return;
-          }
           const database = yield* stack.deploy(db({ password: secret, image }));
           created = database;
           expect(database.rollout?.image).toBe(image);

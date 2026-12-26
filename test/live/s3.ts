@@ -1,23 +1,8 @@
 import { createHash, createHmac } from "node:crypto";
 import { Data, Effect, Redacted } from "effect";
-import { isSince032 } from "../../src/internal/Release.ts";
-import { readTargetRecord } from "../guard.ts";
 
-/**
- * Expected object key on the release checked by the live guard: its folder,
- * and what stands before the marker and between the time and the extension.
- */
-export const backupPath = (service: string, prefix: string, backupAppName?: string) => {
-  const version = readTargetRecord().dokployVersion;
-  const legacy = ["v0.31.4", "v0.31.5", "v0.31.6", "v0.31.7"].includes(version);
-  // From v0.32.0 on, the last part of the backup's appName ends the name.
-  const suffixed = isSince032(version);
-  return {
-    folder: legacy ? `${service}/${prefix}/` : `${prefix}/${service}/`,
-    filePrefix: legacy || suffixed || !backupAppName ? "" : `${backupAppName}-`,
-    fileSuffix: suffixed && backupAppName ? `-${backupAppName.split("-").at(-1)}` : "",
-  };
-};
+/** The folder a service's backups go to in the bucket. */
+export const backupFolder = (service: string, prefix: string) => `${prefix}/${service}/`;
 
 // Signed S3 requests to the MinIO a live test deploys, through its port
 // published on the Dokploy server and tunnelled to this host. Only the

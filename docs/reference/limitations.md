@@ -82,7 +82,7 @@ A remote server that is gone for good keeps a destroy of its database failing, b
 ## Backups and destinations
 
 - A backup's dumps outlive it in the bucket, and nothing in the provider deletes them.
-- Through v0.31.12, the Dokploy panel exits and starts again when a scheduled backup fails. Requests sent in between fail. Pass `databaseRevision`, so that a password change does not make the scheduled backup fail.
+- Dumps and archives that Dokploy wrote before v0.31.8 stay in their old folder, and `listBackupFiles` does not list them. See [Folder](resources/backup.md#folder).
 - Destinations are read only. Create, change, and delete them in the dashboard.
 
 ## Registries
@@ -111,7 +111,7 @@ Deploys:
 - External writers, such as the dashboard, another process, or a Git webhook, are not locked out. A deploy that they send during a rollout fails the rollout with `DeploymentAmbiguous`.
 - The label merge reads the labels and writes them back whole. A label that someone adds in between is lost.
 - A change to the published ports deploys twice and restarts the tasks twice.
-- Dokploy v0.32.0 can cap memory and CPU with a resource limit profile, which needs a Dokploy license. The provider checks that the service runs with the limits that you declare. If a profile changes them, the rollout fails. Declare limits that the profile allows.
+- Dokploy can cap memory and CPU with a resource limit profile, which needs a Dokploy license. The provider checks that the service runs with the limits that you declare. If a profile changes them, the rollout fails. Declare limits that the profile allows.
 - `replicas` must be at least 1, and only replicated mode is supported. The provider refuses global mode and scaling to zero.
 
 Previews:

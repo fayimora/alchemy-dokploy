@@ -11,7 +11,7 @@ export class UnexpectedResponse extends Data.TaggedError("Dokploy.UnexpectedResp
   readonly path: string;
 }> {
   override get message() {
-    return `Dokploy ${this.operation} returned an unexpected response at ${this.path}.`;
+    return `Dokploy ${this.operation} returned an unexpected response at ${this.path}. The instance may run a Dokploy release this version of the provider does not support.`;
   }
 }
 

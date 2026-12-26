@@ -38,8 +38,6 @@ const missingWorkload = (kind: ScheduleKind, id: string) =>
 export const ScheduleRow = Schema.Struct({
   scheduleId: Schema.String,
   name: Schema.String,
-  /** Absent from Dokploy v0.32.0 on, which dropped the column. */
-  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
   cronExpression: Schema.String,
   appName: Schema.String,
   serviceName: Schema.NullOr(Schema.String),
@@ -50,10 +48,9 @@ export const ScheduleRow = Schema.Struct({
   composeId: Schema.NullOr(Schema.String),
   /**
    * The schedule's own server, apart from its workload's. Dokploy sets it
-   * for host scripts. v0.31.4 also accepts it on workload updates. From
-   * v0.31.5 the target cannot change. Delete checks this server before the
-   * workload's (`packages/server/src/services/schedule.ts:142-160`,
-   * v0.31.4).
+   * for host scripts, and an earlier release also took it for a workload's.
+   * Delete checks this server before the workload's (`deleteSchedule` in
+   * `packages/server/src/services/schedule.ts`).
    */
   serverId: Schema.NullOr(Schema.String),
   enabled: Schema.Boolean,
@@ -80,8 +77,6 @@ export type ScheduleDetail = typeof ScheduleDetail.Type;
 /** The fields a create and a full update both send. */
 export interface ScheduleWrite {
   readonly name: string;
-  /** Ignored from v0.32.0 on. */
-  readonly description: string;
   readonly cronExpression: string;
   readonly command: string;
   readonly shellType: "sh" | "bash";

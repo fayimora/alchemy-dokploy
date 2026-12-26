@@ -131,15 +131,15 @@ const readable = () => {
 
 const TOKEN = /^alchemy-attempt-[0-9a-f]{32}$/;
 
-describe("Backup across Dokploy releases", () => {
-  test.provider("blocks a manual dump but not a listing on an unreviewed release", (stack) =>
+describe("Backup on another Dokploy release", () => {
+  test.provider("blocks a manual dump but not a listing on an unsupported release", (stack) =>
     Effect.gen(function* () {
       reset();
       const backup = yield* stack.deploy(declare({ enabled: false }));
       fake.backupState.version = "v0.32.1";
       yield* Effect.gen(function* () {
         expect(yield* Effect.flip(runBackup(backup))).toMatchObject({
-          _tag: "Dokploy.UntestedDokployVersion",
+          _tag: "Dokploy.UnsupportedDokployVersion",
           version: "v0.32.1",
         });
         expect(fake.count("backup.manualBackupPostgres")).toBe(0);
@@ -148,77 +148,58 @@ describe("Backup across Dokploy releases", () => {
         Effect.provide(Layer.fresh(layer())),
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
       );
-      fake.backupState.version = "v0.31.4";
+      fake.backupState.version = "v0.32.0";
       yield* stack.destroy();
     }),
   );
 
-  test.provider("reuses the backup after a panel upgrade without moving old files", (stack) =>
+  test.provider("leaves dumps an earlier release wrote where they are", (stack) =>
     Effect.gen(function* () {
       reset();
-      fake.backupState.version = "v0.31.7";
       const backup = yield* stack.deploy(declare({ enabled: false }));
+      // Dokploy before v0.31.8 put the database's folder before the prefix.
+      const old = `${backup.databaseAppName}/${backup.prefix}/${backup.markerValue}-old.sql.gz`;
+      fake.files.set(old, 1);
+      expect(yield* listBackupFiles(backup)).toEqual([]);
       yield* runBackup(backup);
-      const [oldKey] = fake.files.keys();
-      expect(oldKey).toContain(`${backup.databaseAppName}/${backup.prefix}/`);
-
-      // A new provider process reads the upgraded panel with unchanged stack state.
-      fake.backupState.version = "v0.31.12";
-      const upgraded = Layer.fresh(layer());
-      yield* Effect.gen(function* () {
-        expect(yield* (yield* Target).version).toBe("v0.31.12");
-        expect(yield* listBackupFiles(backup)).toEqual([]);
-        yield* runBackup(backup);
-        const [dump] = yield* listBackupFiles(backup);
-        expect([...fake.files.keys()]).toEqual([
-          oldKey,
-          `${backup.prefix}/${backup.databaseAppName}/${dump!.name}`,
-        ]);
-      }).pipe(Effect.provide(upgraded));
-      expect([...fake.backups.keys()]).toEqual([backup.backupId]);
+      const [dump] = yield* listBackupFiles(backup);
+      expect([...fake.files.keys()]).toEqual([
+        old,
+        `${backup.prefix}/${backup.databaseAppName}/${dump!.name}`,
+      ]);
       yield* stack.destroy();
       expect(fake.files.size).toBe(2);
     }),
   );
+});
 
-  for (let patch = 4; patch <= 12; patch++) {
-    const version = `v0.31.${patch}`;
-    test.provider(`checks the actual upload folder on ${version}`, (stack) =>
-      Effect.gen(function* () {
-        reset();
-        fake.backupState.version = version;
-        const backup = yield* stack.deploy(declare({ enabled: false }));
-        const { prefix, databaseAppName, appName, markerValue } = backup;
-        const folder =
-          patch < 8 ? `${databaseAppName}/${prefix}/` : `${prefix}/${databaseAppName}/`;
-        yield* runBackup(backup);
-        const names = (yield* listBackupFiles(backup)).map((file) => file.name);
-        expect(names).toHaveLength(1);
-        expect(
-          names[0]!.startsWith(patch < 8 ? `${markerValue}-` : `${appName}-${markerValue}-`),
-        ).toBe(true);
-        expect([...fake.files.keys()]).toEqual([`${folder}${names[0]}`]);
+describe("Backup upload folder", () => {
+  test.provider("is the one checked for other writers", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ enabled: false }));
+      const { prefix, databaseAppName, appName, markerValue } = backup;
+      yield* runBackup(backup);
+      const names = (yield* listBackupFiles(backup)).map((file) => file.name);
+      expect(names).toHaveLength(1);
+      expect(names[0]!.startsWith(`${markerValue}-`)).toBe(true);
+      expect(names[0]!.endsWith(`-${appName.split("-").at(-1)}.sql.gz`)).toBe(true);
+      expect([...fake.files.keys()]).toEqual([`${prefix}/${databaseAppName}/${names[0]}`]);
 
-        // The dashboard default writes directly under the database name.
-        // That contains this job's folder only on the older releases.
-        fake.addBackup("peer", "postgres", "pg1", { prefix: "/" });
-        if (patch >= 8) {
-          expect(yield* listBackupFiles(backup)).toHaveLength(1);
-          // A destination root equal to our prefix puts the peer in our exact folder.
-          fake.addDestination("alias", { bucket: `alchemy-test-bucket/${prefix}` });
-          fake.backups.get("peer")!.destinationId = "alias";
-        }
-        const conflict = { _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["peer"] };
-        expect(yield* Effect.flip(runBackup(backup))).toMatchObject(conflict);
-        expect(yield* Effect.flip(stack.deploy(declare({ enabled: false })))).toMatchObject(
-          conflict,
-        );
-        expect(fake.files.size).toBe(1);
-        yield* stack.destroy();
-        expect([...fake.backups.keys()]).toEqual(["peer"]);
-      }),
-    );
-  }
+      // The dashboard default writes directly under the database name.
+      fake.addBackup("peer", "postgres", "pg1", { prefix: "/" });
+      expect(yield* listBackupFiles(backup)).toHaveLength(1);
+      // A destination root equal to our prefix puts the peer in our exact folder.
+      fake.addDestination("alias", { bucket: `alchemy-test-bucket/${prefix}` });
+      fake.backups.get("peer")!.destinationId = "alias";
+      const conflict = { _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["peer"] };
+      expect(yield* Effect.flip(runBackup(backup))).toMatchObject(conflict);
+      expect(yield* Effect.flip(stack.deploy(declare({ enabled: false })))).toMatchObject(conflict);
+      expect(fake.files.size).toBe(1);
+      yield* stack.destroy();
+      expect([...fake.backups.keys()]).toEqual(["peer"]);
+    }),
+  );
 });
 
 describe("Backup create, update and destroy", () => {
@@ -948,8 +929,8 @@ describe("Backup refusals before any write", () => {
 
   for (const [title, setup, expected] of [
     [
-      "a dashboard backup of the same database writing to its root",
-      () => fake.addBackup("theirs", "postgres", "pg1", { prefix: "/" }),
+      "a dashboard backup of the same database with the same prefix",
+      () => fake.addBackup("theirs", "postgres", "pg1", { prefix: "shared" }),
       { backupIds: ["theirs"], volumeBackupIds: [] },
     ],
     [
@@ -970,7 +951,7 @@ describe("Backup refusals before any write", () => {
       Effect.gen(function* () {
         reset();
         setup();
-        const error = yield* Effect.flip(stack.deploy(declare()));
+        const error = yield* Effect.flip(stack.deploy(declare({ prefix: "shared" })));
         expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", ...expected });
         expect(fake.writes()).toEqual([]);
       }),
@@ -995,8 +976,8 @@ describe("Backup refusals before any write", () => {
     (stack) =>
       Effect.gen(function* () {
         reset();
-        yield* stack.deploy(declare());
-        fake.addBackup("theirs", "postgres", "pg1", { prefix: "/" });
+        const { prefix } = yield* stack.deploy(declare());
+        fake.addBackup("theirs", "postgres", "pg1", { prefix });
         const error = yield* Effect.flip(stack.deploy(declare()));
         expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
         expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
@@ -1028,9 +1009,9 @@ describe("Backup refusals before any write", () => {
     (stack) =>
       Effect.gen(function* () {
         reset();
-        once("backup.create", (_body, _url, real) => {
+        once("backup.create", (body, _url, real) => {
           const reply = real();
-          fake.addBackup("theirs", "postgres", "pg1", { prefix: "/" });
+          fake.addBackup("theirs", "postgres", "pg1", { prefix: body.prefix });
           return reply;
         });
         const error = yield* Effect.flip(stack.deploy(declare()));
@@ -1063,8 +1044,8 @@ describe("Backup refusals before any write", () => {
     Effect.gen(function* () {
       reset();
       fake.addDestination("dest2", { bucket: "/alchemy-test-bucket" });
-      fake.addBackup("theirs", "postgres", "pg1", { prefix: "/", destinationId: "dest2" });
-      const error = yield* Effect.flip(stack.deploy(declare()));
+      fake.addBackup("theirs", "postgres", "pg1", { prefix: "shared", destinationId: "dest2" });
+      const error = yield* Effect.flip(stack.deploy(declare({ prefix: "shared" })));
       expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
       expect(fake.writes()).toEqual([]);
     }),
@@ -1084,8 +1065,8 @@ describe("Backup refusals before any write", () => {
     Effect.gen(function* () {
       reset();
       fake.addDestination("dest2", { bucket: "alchemy-test-other" });
-      fake.addBackup("theirs", "postgres", "pg1", { prefix: "/", destinationId: "dest2" });
-      yield* stack.deploy(declare());
+      fake.addBackup("theirs", "postgres", "pg1", { prefix: "shared", destinationId: "dest2" });
+      yield* stack.deploy(declare({ prefix: "shared" }));
     }),
   );
 
@@ -2831,7 +2812,10 @@ describe("Backup actions", () => {
     Effect.gen(function* () {
       reset();
       const backup = yield* deployed(stack);
-      fake.addBackup("theirs", "postgres", "pg1", { prefix: "/", enabled: false });
+      fake.addBackup("theirs", "postgres", "pg1", {
+        prefix: backup.prefix,
+        enabled: false,
+      });
       for (const action of [runBackup(backup), listBackupFiles(backup)]) {
         const error = yield* Effect.flip(act(action as Effect.Effect<unknown, any, any>));
         expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
@@ -2970,32 +2954,27 @@ describe("Backup prefix", () => {
     ]);
   });
 
-  for (let patch = 4; patch <= 12; patch++) {
-    const version = `v0.31.${patch}`;
-    test.provider(`writes a declared prefix where ${version} puts it`, (stack) =>
-      Effect.gen(function* () {
-        reset();
-        fake.backupState.version = version;
-        const backup = yield* stack.deploy(declare({ prefix: PREFIX, enabled: false }));
-        expect(backup.prefix).toBe(PREFIX);
-        expect(fake.bodies("backup.create")[0]).toMatchObject({ prefix: PREFIX });
-        expect(fake.bodies("backup.update")[0]).toMatchObject({ prefix: PREFIX });
-        yield* runBackup(backup);
-        const [dump] = yield* listBackupFiles(backup);
-        const folder = patch < 8 ? `pg1-x1y2z3/${PREFIX}/` : `${PREFIX}/pg1-x1y2z3/`;
-        expect([...fake.files.keys()]).toEqual([`${folder}${dump!.name}`]);
-        // The same props write nothing.
-        yield* stack.deploy(declare({ prefix: PREFIX, enabled: false }));
-        expect(fake.writes()).toEqual([
-          "backup.create",
-          "backup.update",
-          "backup.manualBackupPostgres",
-        ]);
-        yield* stack.destroy();
-        expect(fake.files.size).toBe(1);
-      }),
-    );
-  }
+  test.provider("writes a declared prefix where Dokploy puts it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ prefix: PREFIX, enabled: false }));
+      expect(backup.prefix).toBe(PREFIX);
+      expect(fake.bodies("backup.create")[0]).toMatchObject({ prefix: PREFIX });
+      expect(fake.bodies("backup.update")[0]).toMatchObject({ prefix: PREFIX });
+      yield* runBackup(backup);
+      const [dump] = yield* listBackupFiles(backup);
+      expect([...fake.files.keys()]).toEqual([`${PREFIX}/pg1-x1y2z3/${dump!.name}`]);
+      // The same props write nothing.
+      yield* stack.deploy(declare({ prefix: PREFIX, enabled: false }));
+      expect(fake.writes()).toEqual([
+        "backup.create",
+        "backup.update",
+        "backup.manualBackupPostgres",
+      ]);
+      yield* stack.destroy();
+      expect(fake.files.size).toBe(1);
+    }),
+  );
 
   test.provider("changes the prefix in place, and leaves earlier dumps where they are", (stack) =>
     Effect.gen(function* () {
@@ -3024,7 +3003,7 @@ describe("Backup prefix", () => {
       expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
       yield* runBackup(moved);
       const [dump] = yield* listBackupFiles(moved);
-      expect([...fake.files.keys()]).toEqual([oldKey, `pg1-x1y2z3/${PREFIX}/${dump!.name}`]);
+      expect([...fake.files.keys()]).toEqual([oldKey, `${PREFIX}/pg1-x1y2z3/${dump!.name}`]);
       // An action with the attributes from before the change refuses.
       expect(yield* Effect.flip(runBackup(first))).toMatchObject({
         _tag: "Dokploy.BackupOwnershipChanged",
@@ -3075,17 +3054,13 @@ describe("Backup prefix", () => {
     }),
   );
 
-  for (const [title, theirs, change] of [
-    ["the same folder", { prefix: PREFIX }, undefined],
-    ["a folder around it on v0.31.7", { prefix: "production" }, "v0.31.7"],
-    ["the dashboard default on v0.31.4", { prefix: "/" }, "v0.31.4"],
-  ] as const) {
-    test.provider(`refuses a prefix change into ${title}, and writes nothing`, (stack) =>
+  test.provider(
+    "refuses a prefix change into another backup's folder, and writes nothing",
+    (stack) =>
       Effect.gen(function* () {
         reset();
-        if (change !== undefined) fake.backupState.version = change;
         const first = yield* stack.deploy(declare());
-        fake.addBackup("theirs", "postgres", "pg1", theirs);
+        fake.addBackup("theirs", "postgres", "pg1", { prefix: PREFIX });
         const error = yield* Effect.flip(stack.deploy(declare({ prefix: PREFIX })));
         expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
         expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
@@ -3093,13 +3068,11 @@ describe("Backup prefix", () => {
         expect((yield* recorded(stack))!.attr).toMatchObject({ prefix: first.prefix });
         expect((yield* recorded(stack))!.attr).not.toHaveProperty("unconfirmedPrefixes");
       }),
-    );
-  }
+  );
 
   test.provider("refuses a prefix change into a folder a path in a bucket field reaches", (stack) =>
     Effect.gen(function* () {
       reset();
-      fake.backupState.version = "v0.31.12";
       yield* stack.deploy(declare());
       // Theirs writes straight into `production/my-app/pg1-x1y2z3/`.
       fake.addDestination("alias", { bucket: `alchemy-test-bucket/${PREFIX}` });

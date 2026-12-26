@@ -23,7 +23,6 @@ import {
 } from "./internal/NotificationChannels.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
-import { requireRelease } from "./internal/Release.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
@@ -62,7 +61,7 @@ export interface NotificationProps {
    * The projects whose `appDeploy`, `appBuildError`, `databaseBackup` and
    * `volumeBackup` events send a message, at least one. Left out, every
    * project of the organization. The other events ignore it. Order and
-   * repeats do not matter. Needs Dokploy v0.32.0.
+   * repeats do not matter.
    */
   projectIds?: ReadonlyArray<string>;
   /**
@@ -422,7 +421,7 @@ const unappliedEvents = (
     (event) => `events.${event}`,
   );
 
-/** Whether the row holds the scope; one of a release before v0.32.0 hears every project. */
+/** Whether the row holds the scope. */
 const holdsScope = (
   live: NotificationApi.NotificationDetail,
   projectIds: DesiredNotification["projectIds"],
@@ -459,7 +458,7 @@ const unapplied = (
   ...unappliedSettings(live, desired.channel),
 ];
 
-/** The scope in attributes: absent for every project, as on releases without one. */
+/** The scope in attributes: absent for every project. */
 const scopeAttribute = (projectIds: ReadonlyArray<string> | null | undefined) => {
   const scope = scopeOf(projectIds);
   return scope === null ? {} : { projectIds: scope };
@@ -669,9 +668,8 @@ const converge = Effect.fn(function* (input: {
     name: expected,
     events: switches(desired.events),
     channel: desired.channel,
-    // `null` clears a scope. A row without the field is of a release that
-    // has none, where a declared scope was refused already.
-    ...(live.projectIds === undefined ? {} : { projectIds: desired.projectIds }),
+    // `null` clears a scope.
+    projectIds: desired.projectIds,
   });
   const written = yield* readLive;
   if (
@@ -751,9 +749,6 @@ export const NotificationProvider = () =>
       // credential in a field it shows. Props not resolved yet are checked
       // at apply.
       const desired = isResolved(news) ? yield* checkProps(news as NotificationProps) : undefined;
-      if (desired !== undefined && desired.projectIds !== null) {
-        yield* requireRelease("Notification projectIds");
-      }
       if (output === undefined) return undefined;
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
@@ -871,8 +866,6 @@ export const NotificationProvider = () =>
       if (stamp.instanceId === undefined) {
         return yield* new NotificationUnsupported({ reason: "cloud", notificationId: undefined });
       }
-      // An older release would drop the scope and report every project.
-      if (desired.projectIds !== null) yield* requireRelease("Notification projectIds");
       const owner = yield* currentOwner(fqn);
       const retained = yield* retainedGeneration(fqn);
       if (retained !== undefined) {

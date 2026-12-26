@@ -7,18 +7,16 @@ import { ok } from "./recordingDokploy.ts";
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps servers, and the SSH keys they use, in
-// memory, and answers as Dokploy v0.31.4 does (`probes/fixtures/deps-a/server/`,
+// memory, and answers as Dokploy v0.32.0 does (`probes/fixtures/deps-a/server/`,
 // `routers/server.ts`, `routers/cluster.ts`, `routers/docker.ts`,
 // `setup/server-validate.ts`, `setup/server-setup.ts`). What
 // `server.validate`, `cluster.getNodes`, the container listing and
 // `server.setup` answer comes from the host at the row's address, which a
 // test sets up. A test can hide a row from the API key, as
 // Dokploy hides a server a member was not given. Every answer that holds a
-// server row carries {@link SERVER_CANARY} as its metrics token, and the
-// setup command the row holds, empty unless a test saves one. `upgrade()`
-// turns the instance into v0.32.0, whose rows have no `description` and no
-// metrics configuration, and whose writes ignore both
-// (`db/schema/server.ts`, migration 0222). Every request is recorded.
+// server row carries {@link SERVER_CANARY} as its agent token, and the
+// setup command the row holds, empty unless a test saves one. Writes ignore
+// a `description` (`db/schema/server.ts`). Every request is recorded.
 
 export const SERVER_CANARY = "alchemy-test-server-canary-5e21";
 
@@ -27,14 +25,13 @@ const fixture = (name: string) =>
     readFileSync(new URL(`../probes/fixtures/deps-a/server/${name}.json`, import.meta.url), "utf8"),
   ).sample;
 
-const ROW = fixture("server.create");
-const METRICS = fixture("server.all")[0].metricsConfig;
+// The recording is of a release whose rows had these two columns.
+const { description: _description, metricsConfig: _metrics, ...ROW } = fixture("server.create");
 
 /** A server as Dokploy stores it. */
 export type ServerRecord = Record<string, any> & {
   serverId: string;
   name: string;
-  description?: string | null;
   ipAddress: string;
   port: number;
   username: string;
@@ -123,12 +120,10 @@ export const bareHost = (): HostRecord => ({
 
 // `apiCreateServer` and `apiUpdateServer` in `db/schema/server.ts`: every
 // field required, `sshKeyId` nullable, `enableDockerCleanup` defaulting to true.
-const REQUIRED = { name: "string", description: "string", ipAddress: "string", username: "string" };
+const REQUIRED = { name: "string", ipAddress: "string", username: "string" };
 
-const invalidRegistration = (body: any, description: boolean) =>
-  Object.entries(REQUIRED).some(
-    ([field, type]) => (description || field !== "description") && typeof body?.[field] !== type,
-  ) ||
+const invalidRegistration = (body: any) =>
+  Object.entries(REQUIRED).some(([field, type]) => typeof body?.[field] !== type) ||
   body.name === "" ||
   typeof body.port !== "number" ||
   !(typeof body.sshKeyId === "string" || body.sshKeyId === null) ||
@@ -169,23 +164,14 @@ export const fakeServer = () => {
   /** The setup rows of each server, by its id, newest first. */
   const setupRows = new Map<string, Array<SetupRow>>();
   const intercepts: Record<string, Intercept> = {};
-  const state = { ids: 0, clock: Date.parse("2026-12-05T10:00:00.000Z"), description: true };
+  const state = { ids: 0, clock: Date.parse("2026-12-05T10:00:00.000Z") };
 
   /** The row as an answer holds it, with the secrets Dokploy sends. */
-  const answer = ({ metricsConfig: _, ...row }: ServerRecord) => ({
+  const answer = (row: ServerRecord) => ({
     ...row,
     command: row.command ?? "",
-    ...(state.description
-      ? { metricsConfig: { ...METRICS, server: { ...METRICS.server, token: SERVER_CANARY } } }
-      : { agentConfig: { token: SERVER_CANARY, interval: 60, retentionDays: 30 } }),
+    agentConfig: { token: SERVER_CANARY, interval: 60, retentionDays: 30 },
   });
-
-  /** Dokploy v0.32.0: the `description` column is dropped, and stays so. */
-  const upgrade = () => {
-    state.description = false;
-    for (const row of servers.values()) delete row.description;
-    fake.setVersion("v0.32.0");
-  };
 
   const one = (serverId: string | null) => (serverId === null ? undefined : servers.get(serverId));
 
@@ -208,7 +194,7 @@ export const fakeServer = () => {
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
     "server.create": (body) => {
-      if (invalidRegistration(body, state.description))
+      if (invalidRegistration(body))
         return refusal("server.create", 400, "Input validation failed");
       if (body.sshKeyId !== null && !fake.keys.has(body.sshKeyId)) {
         return refusal("server.create", 404, "SSH Key not found");
@@ -218,7 +204,6 @@ export const fakeServer = () => {
         ...ROW,
         serverId,
         name: body.name,
-        ...(state.description ? { description: body.description } : {}),
         ipAddress: body.ipAddress,
         port: body.port,
         username: body.username,
@@ -228,7 +213,6 @@ export const fakeServer = () => {
         enableDockerCleanup: body.enableDockerCleanup ?? true,
         organizationId: "org-1",
       };
-      if (!state.description) delete row.description;
       servers.set(serverId, row);
       if (row.enableDockerCleanup) scheduleCleanup(serverId);
       return ok(answer(row));
@@ -255,10 +239,9 @@ export const fakeServer = () => {
       if (row === undefined) return refusal("server.update", 404, "Server not found");
       if (row.serverStatus === "inactive")
         return refusal("server.update", 404, "Server is inactive");
-      if (invalidRegistration(body, state.description))
+      if (invalidRegistration(body))
         return refusal("server.update", 400, "Input validation failed");
-      const { serverId: _, command: __, ...fields } = body;
-      if (!state.description) delete fields.description;
+      const { serverId: _, command: __, description: ___, ...fields } = body;
       Object.assign(row, fields, { enableDockerCleanup: body.enableDockerCleanup ?? true });
       // The row is written first; a scheduler that fails then fails the request.
       if (scheduler.down) {
@@ -393,10 +376,8 @@ export const fakeServer = () => {
 
   /** A server made in the dashboard, or by another stack. */
   const addServer = (serverId: string, change: Partial<ServerRecord> = {}) => {
-    const { description: _, ...columns } = ROW;
     servers.set(serverId, {
-      ...columns,
-      ...(state.description ? { description: null } : {}),
+      ...ROW,
       serverId,
       name: `alchemy-test-${serverId}`,
       ipAddress: "192.0.2.10",
@@ -440,7 +421,6 @@ export const fakeServer = () => {
     scheduler.down = false;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     state.ids = 0;
-    state.description = true;
   };
 
   return {
@@ -452,7 +432,6 @@ export const fakeServer = () => {
     setupRows,
     serverIntercepts: intercepts,
     addServer,
-    upgrade,
     serverWrites,
     scheduler,
     switchCleanup,

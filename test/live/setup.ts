@@ -1,3 +1,4 @@
+import { SUPPORTED_DOKPLOY_VERSION } from "../../src/internal/Target.ts";
 import { assertTestTarget } from "../guard.ts";
 
 /**
@@ -11,6 +12,6 @@ export default async function setup(): Promise<void> {
   await assertTestTarget({
     url: process.env.DOKPLOY_URL,
     apiKey: process.env.DOKPLOY_API_KEY,
-    expectedVersion: process.env.DOKPLOY_TEST_VERSION,
+    expectedVersion: SUPPORTED_DOKPLOY_VERSION,
   });
 }

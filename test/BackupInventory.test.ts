@@ -168,28 +168,12 @@ const routes = (change: Record<string, Reply | ((url: URL) => Reply)> = {}) => (
   ...change,
 });
 
-const run = (
-  change?: Parameters<typeof routes>[0],
-  layout: "service-first" | "prefix-first" = "service-first",
-) => {
+const run = (change?: Parameters<typeof routes>[0]) => {
   const fake = fakeDokploy(routes(change));
-  return { fake, read: readInventory(layout).pipe(Effect.provide(fake.layer)) };
+  return { fake, read: readInventory().pipe(Effect.provide(fake.layer)) };
 };
 
 describe("readInventory", () => {
-  it.effect("puts the prefix first for every kind of backup from v0.31.8", () =>
-    Effect.gen(function* () {
-      const rows = yield* run(undefined, "prefix-first").read;
-      expect(rows.map((row) => row.folder.path)).toEqual([
-        "nightly/db-x1y2z3/",
-        "dumps/box-x1y2z3_db/",
-        "vols/box-x1y2z3_web/",
-        "cache-x1y2z3/",
-        "panel/webserver-x1y2z3/",
-      ]);
-    }),
-  );
-
   it.effect("reads every backup and volume backup with its folder and storage", () =>
     Effect.gen(function* () {
       const { read } = run();
@@ -199,7 +183,7 @@ describe("readInventory", () => {
           kind: "backup",
           id: "b-pg",
           destinationId: "dest-1",
-          folder: { path: "db-x1y2z3/nightly/", unbounded: false },
+          folder: { path: "nightly/db-x1y2z3/", unbounded: false },
           keepLatestCount: 2,
           bucketKey: KEY,
         },
@@ -207,7 +191,7 @@ describe("readInventory", () => {
           kind: "backup",
           id: "b-compose",
           destinationId: "dest-1",
-          folder: { path: "box-x1y2z3_db/dumps/", unbounded: false },
+          folder: { path: "dumps/box-x1y2z3_db/", unbounded: false },
           keepLatestCount: null,
           bucketKey: KEY,
         },
@@ -215,7 +199,7 @@ describe("readInventory", () => {
           kind: "volume-backup",
           id: "vb-compose",
           destinationId: "dest-1",
-          folder: { path: "box-x1y2z3_web/vols/", unbounded: false },
+          folder: { path: "vols/box-x1y2z3_web/", unbounded: false },
           volumeName: "data",
           keepLatestCount: null,
           bucketKey: KEY,
@@ -233,7 +217,7 @@ describe("readInventory", () => {
           kind: "backup",
           id: "b-web",
           destinationId: "dest-1",
-          folder: { path: "webserver-x1y2z3/panel/", unbounded: false },
+          folder: { path: "panel/webserver-x1y2z3/", unbounded: false },
           keepLatestCount: 7,
           bucketKey: KEY,
         },
@@ -284,12 +268,12 @@ describe("readInventory", () => {
       });
       const rows = yield* read;
       expect(rows.map((row) => [row.bucketKey, row.folder.path])).toEqual([
-        [KEY, "nested/db-x1y2z3/nightly/"],
-        [KEY, "nested/box-x1y2z3_db/dumps/"],
-        [KEY, "nested/box-x1y2z3_web/vols/"],
+        [KEY, "nested/nightly/db-x1y2z3/"],
+        [KEY, "nested/dumps/box-x1y2z3_db/"],
+        [KEY, "nested/vols/box-x1y2z3_web/"],
         [KEY, "nested/cache-x1y2z3/"],
         // The web-server backup reads the destination it nests.
-        [KEY, "webserver-x1y2z3/panel/"],
+        [KEY, "panel/webserver-x1y2z3/"],
       ]);
     }),
   );

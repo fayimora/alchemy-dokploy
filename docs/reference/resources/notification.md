@@ -2,7 +2,7 @@
 
 Messages that Dokploy sends to one channel when chosen events happen.
 
-A notification hears every service of its organization, with the exceptions under [Events](#events). On Dokploy v0.32.0 and later, `projectIds` limits it to [chosen projects](#projects).
+A notification hears every service of its organization, with the exceptions under [Events](#events). `projectIds` limits it to [chosen projects](#projects).
 
 ```ts
 yield* Dokploy.Notification("Deploys", {
@@ -72,7 +72,7 @@ Most events reach only the notifications of the organization that they happen in
 
 ## Projects
 
-`projectIds` is a list of at least one project id. It needs Dokploy v0.32.0 or later. The provider refuses it on an earlier release with `DokployReleaseRequired` before it sends anything, because that release would drop the list and notify about every project.
+`projectIds` is a list of at least one project id.
 
 The list limits these events:
 

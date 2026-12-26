@@ -93,6 +93,8 @@ const detail = (mounts: ReadonlyArray<Row>) => ({
   labelsSwarm: { [MARKER_LABEL]: created },
   modeSwarm: null,
   endpointSpecSwarm: null,
+  shmSize: null,
+  logDriverSwarm: null,
   serverId: null,
   ports: [],
   ...DOCKER_APP_COLUMNS,
@@ -206,7 +208,7 @@ const fakeApp = (
   const time = "2026-11-30T02:46:27.570Z";
   const later = "2026-11-30T02:46:28.570Z";
   const fake = instance({
-    "application.one": () => ok({ ...detail(rows), shmSize: service.shmSize }),
+    "application.one": () => ok({ ...detail(rows), shmSize: service.shmSize ?? null }),
     "application.update": ok(true),
     "application.deploy": () => {
       deploys++;

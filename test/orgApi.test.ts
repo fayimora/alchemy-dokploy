@@ -28,6 +28,7 @@ const scope: UserApi.Scope = {
   organizationId: SCOPE.organizationId,
   userId: SCOPE.userId,
   role: "owner",
+  isInstanceOwner: true,
 };
 
 const allowAll: UserApi.Permissions = {
@@ -50,7 +51,7 @@ const allowAll: UserApi.Permissions = {
 };
 
 describe("user", () => {
-  it.effect("keeps the membership projection and reads the scope apart", () =>
+  it.effect("keeps the membership projection", () =>
     Effect.gen(function* () {
       const reply = fixture("organization/user.get.key-of-new-organization");
       const routes = { "user.get": reply };
@@ -58,24 +59,21 @@ describe("user", () => {
         organizationId: "2JH-2z33ir-HnXlv6hhM6",
         role: "owner",
       });
-      expect(yield* againstAll(routes, UserApi.scope())).toEqual({
-        id: "IwQ49I5JbDZyI-zMp0dez",
-        organizationId: "2JH-2z33ir-HnXlv6hhM6",
-        userId: "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
-        role: "owner",
-      });
-      expect(yield* againstAll(routes, UserApi.scope())).not.toHaveProperty("isInstanceOwner");
     }),
   );
 
-  it.effect("reads whether the key's user owns the instance, as v0.31.5 and later say", () =>
+  it.effect("reads the scope, and whether the key's user owns the instance", () =>
     Effect.gen(function* () {
       const reply = fixture("organization/user.get.key-of-new-organization");
       for (const isInstanceOwner of [true, false]) {
         const body = { ...(reply.body as object), isInstanceOwner };
-        expect(
-          yield* againstAll({ "user.get": { status: 200, body } }, UserApi.scope()),
-        ).toMatchObject({ role: "owner", isInstanceOwner });
+        expect(yield* againstAll({ "user.get": { status: 200, body } }, UserApi.scope())).toEqual({
+          id: "IwQ49I5JbDZyI-zMp0dez",
+          organizationId: "2JH-2z33ir-HnXlv6hhM6",
+          userId: "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
+          role: "owner",
+          isInstanceOwner,
+        });
       }
       fake.reset();
       fake.instance.ownerId = "user-other";
@@ -96,6 +94,7 @@ describe("user", () => {
           enabled: true,
           expiresAt: null,
           createdAt: "2026-12-02T00:00:00.000Z",
+          access: null,
         },
       ]);
     }),
@@ -130,7 +129,6 @@ describe("user", () => {
       const userId = yield* run(
         UserApi.createUserWithCredentials({
           email: "alchemy-test-a@example.com",
-          // Strong enough for v0.31.5 and later, which ask for every class.
           password: Redacted.make("Alchemy-test-password-1"),
           role: "member",
         }),
@@ -366,20 +364,15 @@ describe("organization", () => {
     }),
   );
 
-  it.effect("reads Dokploy's denials of a create, and no other 403", () =>
+  it.effect("reads Dokploy's denial of a create, and no other 403", () =>
     Effect.gen(function* () {
       const create = OrganizationApi.create({ name: "n" });
-      for (const [message, reason] of [
-        ["Only the instance owner can create an organization", "instanceOwner"],
-        ["Only the organization owner can create an organization", "role"],
-      ] as const) {
-        const error = yield* failAgainst(
-          "organization.create",
-          failure("organization.create", 403, message),
-          create,
-        );
-        expect(error).toMatchObject({ _tag: "Dokploy.OrganizationCreateDenied", reason });
-      }
+      const error = yield* failAgainst(
+        "organization.create",
+        failure("organization.create", 403, "Only the instance owner can create an organization"),
+        create,
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.OrganizationCreateDenied" });
       const other = yield* failAgainst(
         "organization.create",
         failure("organization.create", 403, "Only the instance owner may"),
@@ -393,13 +386,12 @@ describe("organization", () => {
         const proxied = yield* failAgainst("organization.create", reply, create);
         expect(proxied._tag).not.toBe("Dokploy.OrganizationCreateDenied");
       }
-      // The fake denies as each release does.
-      fake.reset();
-      fake.members.get(SCOPE.id)!.role = "member";
-      expect(yield* run(create).pipe(Effect.flip)).toMatchObject({ reason: "role" });
+      // Only the instance owner may, whatever its role.
       fake.reset();
       fake.instance.ownerId = "user-other";
-      expect(yield* run(create).pipe(Effect.flip)).toMatchObject({ reason: "instanceOwner" });
+      expect(yield* run(create).pipe(Effect.flip)).toMatchObject({
+        _tag: "Dokploy.OrganizationCreateDenied",
+      });
       fake.instance.ownerId = SCOPE.userId;
       fake.members.get(SCOPE.id)!.role = "member";
       yield* run(create);

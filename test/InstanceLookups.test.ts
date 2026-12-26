@@ -27,41 +27,43 @@ import {
   telemetryDebug,
 } from "./telemetry.ts";
 
-// The three instance-wide lookups against a fake Dokploy v0.31.4 whose
+// The three instance-wide lookups against a fake Dokploy v0.32.0 whose
 // answers carry a distinct marker in every secret-bearing field: the
-// settings row's private SSH key, Let's Encrypt email, monitoring token and
-// callback URL, the env of Traefik's container, and the current and
-// previous env of a service, where the monitoring service keeps its token
-// and callback. None may reach an attribute, an error, a log line or a
+// settings row's private SSH key, Let's Encrypt email and agent token, the env of Traefik's container, and the current and
+// previous env of a service, where the monitoring agent keeps its token. None may reach an attribute, an error, a log line or a
 // span, whether the span ended in success or failure.
 
 const SSH = "alchemy-test-ssh-canary-5b1e";
 const EMAIL = "alchemy-test-email-canary-c6e8";
 const TOKEN = "alchemy-test-token-canary-77c2";
-const CALLBACK = "alchemy-test-callback-canary-0d4f";
 const ENV = "alchemy-test-env-canary-a913";
 const SERVICE_ENV = "alchemy-test-service-env-canary-3c0a";
 const PREVIOUS_ENV = "alchemy-test-previous-env-canary-91d7";
 const METRICS_TOKEN = "alchemy-test-metrics-token-canary-e24b";
-const METRICS_CALLBACK = "alchemy-test-metrics-callback-canary-58f6";
 const TRANSPORT = "alchemy-test-transport-canary-d07c";
 const STATE = "alchemy-test-state-canary-4e1b";
 const MARKERS = [
   SSH,
   EMAIL,
   TOKEN,
-  CALLBACK,
   ENV,
   SERVICE_ENV,
   PREVIOUS_ENV,
   METRICS_TOKEN,
-  METRICS_CALLBACK,
   TRANSPORT,
   STATE,
 ];
 
 const expectNoMarker = (text: string) => {
   for (const marker of MARKERS) expect(text).not.toContain(marker);
+};
+
+/** What `admin.getAgentSettings` answers, and the settings row holds as `agentConfig`. */
+const AGENT = {
+  token: TOKEN,
+  interval: 45,
+  retentionDays: 3,
+  thresholds: { cpu: 80, memory: 90 },
 };
 
 /** The whole settings row, as `admin.setupMonitoring` answers it, private key included. */
@@ -75,19 +77,7 @@ const row = (change: Record<string, unknown> = {}) => ({
   sshPrivateKey: `-----BEGIN OPENSSH PRIVATE KEY----- ${SSH}`,
   enableDockerCleanup: true,
   logCleanupCron: "0 0 * * *",
-  metricsConfig: {
-    server: {
-      type: "Dokploy",
-      refreshRate: 45,
-      port: 4500,
-      token: TOKEN,
-      urlCallback: `https://user:${CALLBACK}@monitor.invalid/callback`,
-      retentionDays: 3,
-      cronJob: "0 0 * * *",
-      thresholds: { cpu: 80, memory: 90 },
-    },
-    containers: { refreshRate: 30, services: { include: [ENV], exclude: [] } },
-  },
+  agentConfig: AGENT,
   buildsConcurrency: 1,
   createdAt: "2026-11-29T00:00:00.000Z",
   updatedAt: "2026-12-03T00:00:00.000Z",
@@ -177,20 +167,11 @@ const TRAEFIK_PORTS = [
   { Protocol: "tcp", TargetPort: 8080, PublishedPort: 8080, PublishMode: "host" },
 ];
 
-/** `docker inspect dokploy-monitoring`: the service, its config with token and callback in the env. */
-const monitoringService = swarmService(
-  "dokploy-monitoring",
-  "dokploy/monitoring:latest",
-  serviceEnv([
-    `METRICS_CONFIG={"server":{"token":"${METRICS_TOKEN}","urlCallback":"${METRICS_CALLBACK}"}}`,
-  ]),
-);
-
-/** `docker inspect dokploy-agent`: the agent of v0.31.13 and later, with its token in the env. */
+/** `docker inspect dokploy-agent`: the monitoring agent's service, with its token in the env. */
 const agentService = swarmService(
   "dokploy-agent",
   "dokploy/agent:latest",
-  serviceEnv([`TOKEN=${METRICS_TOKEN}`, `HEADERS=${METRICS_CALLBACK}`]),
+  serviceEnv([`TOKEN=${METRICS_TOKEN}`]),
 );
 
 /** A line of `docker service ps` as Dokploy parses it. */
@@ -243,7 +224,8 @@ const READS = new Set([
 const BASE: Record<string, Route> = {
   "user.get": ok({ organizationId: "org-1", role: "owner" }),
   "settings.isCloud": ok(false),
-  "settings.getDokployVersion": ok("v0.31.4"),
+  "settings.getDokployVersion": ok("v0.32.0"),
+  "admin.getAgentSettings": ok(AGENT),
   "settings.getWebServerSettings": ok(row()),
   "settings.haveActivateRequests": ok(false),
   "docker.getConfig": inspects({ "dokploy-traefik": traefikContainer }),
@@ -373,9 +355,7 @@ const UNKNOWN_TRAEFIK = {
 };
 
 const MONITORING_CONFIG = {
-  port: 4500,
   refreshRate: 45,
-  containerRefreshRate: 30,
   retentionDays: 3,
   thresholds: { cpu: 80, memory: 90 },
   target: stamp,
@@ -686,11 +666,11 @@ describe("MonitoringConfiguration", () => {
   it.effect("reads a running task of the service on any node of the Swarm", () =>
     Effect.gen(function* () {
       reset({
-        "docker.getConfig": inspects({ "dokploy-monitoring": monitoringService }),
+        "docker.getConfig": inspects({ "dokploy-agent": agentService }),
         // The task runs on another manager than the panel's node.
         "docker.getServiceContainersByAppName": ok([
-          task("dokploy-monitoring.1", "Running 2 minutes ago", "manager-2"),
-          task("dokploy-monitoring.1", "Shutdown 3 minutes ago", "manager-1"),
+          task("dokploy-agent.1", "Running 2 minutes ago", "manager-2"),
+          task("dokploy-agent.1", "Shutdown 3 minutes ago", "manager-1"),
         ]),
       });
       expect(yield* run("MonitoringConfiguration")).toEqual({
@@ -707,10 +687,10 @@ describe("MonitoringConfiguration", () => {
   it.effect("reads monitoring as not running only when Docker listed its tasks", () =>
     Effect.gen(function* () {
       reset({
-        "docker.getConfig": inspects({ "dokploy-monitoring": monitoringService }),
+        "docker.getConfig": inspects({ "dokploy-agent": agentService }),
         "docker.getServiceContainersByAppName": ok([
-          task("dokploy-monitoring.1", "Ready 1 second ago"),
-          task("dokploy-monitoring.1", "Rejected 6 seconds ago"),
+          task("dokploy-agent.1", "Ready 1 second ago"),
+          task("dokploy-agent.1", "Rejected 6 seconds ago"),
         ]),
       });
       expect(yield* run("MonitoringConfiguration")).toMatchObject({
@@ -719,7 +699,7 @@ describe("MonitoringConfiguration", () => {
       });
       // The task read failed, which Dokploy answers with no tasks.
       reset({
-        "docker.getConfig": inspects({ "dokploy-monitoring": monitoringService }),
+        "docker.getConfig": inspects({ "dokploy-agent": agentService }),
         "docker.getServiceContainersByAppName": ok([]),
       });
       expect(yield* run("MonitoringConfiguration")).toMatchObject({
@@ -728,10 +708,10 @@ describe("MonitoringConfiguration", () => {
       });
       // A line that is not the service's own task proves nothing.
       reset({
-        "docker.getConfig": inspects({ "dokploy-monitoring": monitoringService }),
+        "docker.getConfig": inspects({ "dokploy-agent": agentService }),
         "docker.getServiceContainersByAppName": ok([
-          task("dokploy-monitoring.1", "Shutdown 1 second ago"),
-          task("dokploy-monitoring-exporter.1", "Running 1 second ago"),
+          task("dokploy-agent.1", "Shutdown 1 second ago"),
+          task("dokploy-agent-exporter.1", "Running 1 second ago"),
         ]),
       });
       expect(yield* run("MonitoringConfiguration")).toMatchObject({
@@ -745,7 +725,7 @@ describe("MonitoringConfiguration", () => {
     Effect.gen(function* () {
       reset({
         "docker.getServiceContainersByAppName": ok([
-          task("dokploy-monitoring.1", "Running 2 minutes ago"),
+          task("dokploy-agent.1", "Running 2 minutes ago"),
         ]),
       });
       expect(yield* run("MonitoringConfiguration")).toMatchObject({
@@ -755,7 +735,7 @@ describe("MonitoringConfiguration", () => {
       // A container of that name hides the service from `docker inspect`.
       reset({
         "docker.getConfig": inspects({
-          "dokploy-monitoring": { ...traefikContainer, Name: "/dokploy-monitoring" },
+          "dokploy-agent": { ...traefikContainer, Name: "/dokploy-agent" },
         }),
       });
       expect(yield* run("MonitoringConfiguration")).toMatchObject({
@@ -778,88 +758,17 @@ describe("MonitoringConfiguration", () => {
     }),
   );
 
-  it.effect("fails as a refused read when the key may not read Docker", () =>
+  it.effect("does not count the service an earlier Dokploy release left", () =>
     Effect.gen(function* () {
-      reset({ "docker.getServiceContainersByAppName": { status: 403, body: { message: "no" } } });
-      const error = yield* Effect.flip(run("MonitoringConfiguration"));
-      expect(error).toMatchObject({
-        _tag: "Dokploy.RequestFailed",
-        operation: "docker.getServiceContainersByAppName",
-        reason: "Forbidden",
-      });
-    }),
-  );
-});
-
-describe("MonitoringConfiguration from Dokploy v0.31.13 on", () => {
-  /** The settings row without the dropped `metricsConfig`. */
-  const agentRow = () => {
-    const { metricsConfig: _, ...rest } = row();
-    return rest;
-  };
-
-  /** What `admin.getAgentSettings` answers: v0.31.13 has `url` and `headers` too. */
-  const AGENT = {
-    url: `https://user:${CALLBACK}@monitor.invalid/api/agent/metrics`,
-    headers: ENV,
-    token: TOKEN,
-    interval: 60,
-    retentionDays: 30,
-    thresholds: { cpu: 80, memory: 90 },
-  };
-
-  const AGENT_ATTRIBUTES = {
-    refreshRate: 60,
-    retentionDays: 30,
-    thresholds: { cpu: 80, memory: 90 },
-    target: stamp,
-  };
-
-  const release = (change: Record<string, Route> = {}) =>
-    reset({
-      "settings.getDokployVersion": ok("v0.32.0"),
-      "settings.getWebServerSettings": ok(agentRow()),
-      "admin.getAgentSettings": ok(AGENT),
-      ...change,
-    });
-
-  it.effect("reads the agent's settings, without a port or a container rate", () =>
-    Effect.gen(function* () {
-      release();
-      expect(yield* run("MonitoringConfiguration")).toEqual({
-        installed: "unknown",
-        running: "unknown",
-        ...AGENT_ATTRIBUTES,
-      });
-      expectOnlyReads();
-    }),
-  );
-
-  it.effect("proves the agent's service, and keeps its token out of everything it leaves", () =>
-    Effect.gen(function* () {
-      release({
+      reset({
         "docker.getConfig": inspects({
-          "dokploy-agent": agentService,
-          // Left from before the upgrade: no proof of the agent.
-          "dokploy-monitoring": monitoringService,
-        }),
-        "docker.getServiceContainersByAppName": (url) =>
-          ok(
-            url.searchParams.get("appName") === "dokploy-agent"
-              ? [task("dokploy-agent.1", "Running 2 minutes ago")]
-              : [],
+          "dokploy-monitoring": swarmService(
+            "dokploy-monitoring",
+            "dokploy/monitoring:latest",
+            serviceEnv([]),
           ),
+        }),
       });
-      const left = yield* trail("MonitoringConfiguration");
-      expect(left.value).toEqual({ installed: true, running: true, ...AGENT_ATTRIBUTES });
-      expectNoMarker(left.text);
-      expectOnlyReads();
-    }),
-  );
-
-  it.effect("does not count the service of an earlier release", () =>
-    Effect.gen(function* () {
-      release({ "docker.getConfig": inspects({ "dokploy-monitoring": monitoringService }) });
       expect(yield* run("MonitoringConfiguration")).toMatchObject({
         installed: "unknown",
         running: "unknown",
@@ -869,13 +778,25 @@ describe("MonitoringConfiguration from Dokploy v0.31.13 on", () => {
 
   it.effect("fails without Dokploy's text when the key may not read the agent's settings", () =>
     Effect.gen(function* () {
-      release({ "admin.getAgentSettings": refusedWithMarkers("admin.getAgentSettings") });
+      reset({ "admin.getAgentSettings": refusedWithMarkers("admin.getAgentSettings") });
       const left = yield* trail("MonitoringConfiguration");
       expect(left.error).toMatchObject({
         _tag: "Dokploy.RequestFailed",
         operation: "admin.getAgentSettings",
       });
       expectNoMarker(left.text);
+    }),
+  );
+
+  it.effect("fails as a refused read when the key may not read Docker", () =>
+    Effect.gen(function* () {
+      reset({ "docker.getServiceContainersByAppName": { status: 403, body: { message: "no" } } });
+      const error = yield* Effect.flip(run("MonitoringConfiguration"));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        operation: "docker.getServiceContainersByAppName",
+        reason: "Forbidden",
+      });
     }),
   );
 });
@@ -907,7 +828,7 @@ describe("task and container states", () => {
     it.effect(`reads ${name} as running ${running}, and keeps its text out of every span`, () =>
       Effect.gen(function* () {
         for (const [kind, service, inspection] of [
-          ["MonitoringConfiguration", "dokploy-monitoring", monitoringService],
+          ["MonitoringConfiguration", "dokploy-agent", agentService],
           ["TraefikConfiguration", "dokploy-traefik", traefikService],
         ] as const) {
           reset({
@@ -955,7 +876,7 @@ describe("task and container states", () => {
 const TRAEFIK_AS_SERVICE: Record<string, Route> = {
   "docker.getConfig": inspects({
     "dokploy-traefik": traefikService,
-    "dokploy-monitoring": monitoringService,
+    "dokploy-agent": agentService,
   }),
   "docker.getServiceContainersByAppName": (url) =>
     ok([task(`${url.searchParams.get("appName")}.1`, "Running 2 minutes ago")]),
@@ -965,12 +886,12 @@ const TRAEFIK_AS_SERVICE: Record<string, Route> = {
 const WITH_SECRETS: Record<string, Route> = {
   "docker.getConfig": inspects({
     "dokploy-traefik": traefikContainer,
-    "dokploy-monitoring": monitoringService,
+    "dokploy-agent": agentService,
   }),
   "docker.getServiceContainersByAppName": (url) =>
     ok(
-      url.searchParams.get("appName") === "dokploy-monitoring"
-        ? [task("dokploy-monitoring.1", "Running 2 minutes ago")]
+      url.searchParams.get("appName") === "dokploy-agent"
+        ? [task("dokploy-agent.1", "Running 2 minutes ago")]
         : [],
     ),
 };
@@ -1086,15 +1007,13 @@ const SCENARIOS: Record<
     {
       name: "a malformed settings row",
       routes: {
-        "settings.getWebServerSettings": ok(
-          row({
-            metricsConfig: {
-              ...row().metricsConfig,
-              server: { ...row().metricsConfig.server, port: "not-a-port" },
-            },
-          }),
-        ),
+        "settings.getWebServerSettings": secondRow(ok(row({ id: 7 }))),
       },
+      outcome: "Dokploy.UnexpectedResponse",
+    },
+    {
+      name: "malformed agent settings",
+      routes: { "admin.getAgentSettings": ok({ ...AGENT, interval: TOKEN }) },
       outcome: "Dokploy.UnexpectedResponse",
     },
     {
@@ -1110,7 +1029,7 @@ const SCENARIOS: Record<
       name: "a malformed inspection",
       routes: {
         "docker.getConfig": inspects({
-          "dokploy-monitoring": malformedService("dokploy-monitoring"),
+          "dokploy-agent": malformedService("dokploy-agent"),
         }),
       },
       outcome: "Success",

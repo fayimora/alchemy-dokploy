@@ -4,9 +4,19 @@ A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), bu
 
 ## Status
 
-The package is early.
+The provider is in beta and unstable. Any version may change props, attributes, and errors.
 
-- The provider supports Dokploy v0.31.4 through v0.31.13, and v0.32.0. It refuses writes to other releases unless you set `DOKPLOY_ALLOW_UNTESTED_VERSION=1`. See [version differences](docs/README.md#dokploy-versions).
+Each provider version supports one Dokploy release:
+
+| Provider version | Dokploy release |
+|---|---|
+| 0.1.x | v0.31.4 |
+| Next version, not released yet | v0.32.0 |
+
+- A change of the supported Dokploy release bumps the provider's minor version.
+- The provider refuses every write to another release. If you cannot upgrade Dokploy, pin the provider to the version for your release, such as `alchemy-dokploy@~0.1.0` for v0.31.4.
+- `DOKPLOY_ALLOW_UNTESTED_VERSION=1` lets the provider write to a newer release, or to a tag that is not a release, such as `canary`. That is untested. The variable never allows an older release.
+- Before you upgrade a panel, read [Upgrade to Dokploy v0.32.0](docs/README.md#upgrade-to-dokploy-v0320).
 - `alchemy` 2.0.0-beta.88, `effect` 4.2, and `@effect/platform-node` 4 are peer dependencies.
 
 Read the [limitations](docs/reference/limitations.md) before you manage an instance that matters.

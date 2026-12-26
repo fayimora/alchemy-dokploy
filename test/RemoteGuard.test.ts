@@ -24,7 +24,7 @@ let dir: string;
 const fakePanel = () => ({
   "user.get": { organizationId: "org-1" },
   "organization.one": { name: MARKER },
-  "settings.getDokployVersion": "v0.31.12",
+  "settings.getDokployVersion": "v0.32.0",
   "settings.getIp": "192.0.2.1",
   "server.one": { serverId: "server-1", organizationId: "org-1", ipAddress: "192.0.2.20" },
   "cluster.getNodes": [{ ID: "node-1" }],
@@ -45,7 +45,7 @@ const paths = (record: unknown) => {
   const targetPath = join(dir, "target.json");
   writeFileSync(
     targetPath,
-    JSON.stringify({ origin, organizationId: "org-1", marker: MARKER, dokployVersion: "v0.31.12" }),
+    JSON.stringify({ origin, organizationId: "org-1", marker: MARKER, dokployVersion: "v0.32.0" }),
   );
   const remotePath = join(dir, "remote.json");
   if (record === null) rmSync(remotePath, { force: true });
@@ -146,9 +146,9 @@ describe("assertRemoteTarget", () => {
         url: origin,
         apiKey: FAKE_KEY,
         ...paths(remote()),
-        expectedVersion: "v0.31.7",
+        expectedVersion: "v0.33.0",
       }),
-    ).rejects.toThrow("expected Dokploy v0.31.7, found v0.31.12");
+    ).rejects.toThrow("expected Dokploy v0.33.0, found v0.32.0");
     expect(asked).not.toContain("server.one");
   });
 

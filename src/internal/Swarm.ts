@@ -213,13 +213,13 @@ export const runsSettings = (
 ): boolean => SWARM_KEYS.every((key) => runsSetting(key, settings[key], running[key], mountCount));
 
 /**
- * Since v0.31.5 Dokploy adds one /dev/shm tmpfs outside the mount rows
+ * Dokploy adds one /dev/shm tmpfs outside the mount rows
  * (`generateShmMount`). It neither stores data nor pins the task to a
  * manager. Only discount a mount that matches the row's byte count.
  */
 export const explicitMounts = (
   mounts: ReadonlyArray<ServiceMount>,
-  shmSize: string | null | undefined,
+  shmSize: string | null,
 ): ReadonlyArray<ServiceMount> => {
   if (!shmSize) return mounts;
   const generated = mounts.findIndex(

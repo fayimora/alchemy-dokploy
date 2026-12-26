@@ -318,7 +318,7 @@ export class MemberRenameUnsupported extends Data.TaggedError("Dokploy.MemberRen
   }
 }
 
-// Enforce the v0.31.5 password rule even on v0.31.4, which checks only length.
+// Dokploy's own password rule.
 const STRONG_PASSWORD = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

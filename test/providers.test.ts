@@ -674,6 +674,8 @@ const everythingExists: Record<string, Reply> = {
       labelsSwarm: null,
       modeSwarm: null,
       endpointSpecSwarm: null,
+      shmSize: null,
+      logDriverSwarm: null,
       serverId: null,
       ports: [],
       ...DOCKER_APP_COLUMNS,

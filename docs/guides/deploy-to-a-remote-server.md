@@ -104,7 +104,7 @@ A Service, a Compose, a database, a network, and a certificate take `serverId` t
 
 `Dokploy.Server` creates a server with Docker cleanup off, so the disk of the machine fills unless something else cleans it.
 
-1. Deploy the server first. A deploy that still has to write the ownership marker fails with `ServerMarkerBlocked` when cleanup is already on.
+1. Deploy the server first. A deploy that still has to write the server's name fails with `ServerRenameBlocked` when cleanup is already on.
 2. Turn on the server's Docker cleanup switch in the dashboard.
 
 The provider never changes that switch. While cleanup is on, the provider sends no update to the server, so a change to `name` fails with `ServerRenameBlocked`. To rename the server, switch cleanup off, rename the server in the dashboard, and switch cleanup on again.

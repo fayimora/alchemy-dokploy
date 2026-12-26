@@ -42,7 +42,6 @@ See [Extension images](#extension-images) for digests, the Dokploy release, and 
 These rules apply to the pgvector, PostGIS, and TimescaleDB images.
 
 - **The tag must name the Postgres major version.** Dokploy reads the major version from the tag when it creates the database, and chooses the [data path](#single-node-and-the-data-mount) from it. The provider refuses `pgvector/pgvector:latest`. It also refuses a digest without a tag, because Dokploy would mount the volume on the wrong path for Postgres 18.
-- **Postgres 18 or later needs Dokploy v0.31.13 or later.** An earlier release mounts the volume on the wrong path for these images. The provider fails with `DokployReleaseRequired` before it sends the create. Postgres 17 and earlier work on every supported release. An existing database does not need the release: the provider checks its data mount before each deploy and adoption.
 - **Run `CREATE EXTENSION` yourself.** The provider does not create or update an extension. Connect to the database and run, for example, `CREATE EXTENSION IF NOT EXISTS vector`. After you deploy a newer extension version, run `ALTER EXTENSION ... UPDATE` as that extension's documentation describes.
 - **An existing `postgres` database cannot switch to one of these images.** See [Image changes](#image-changes). Declare a new database and move the data.
 
@@ -346,7 +345,7 @@ The provider fails with `DatabaseUnsupported` before any write for these setting
 
 Dokploy keeps the data in a local Docker volume on whichever node runs the task. On the Dokploy server, the provider fails with `DatabaseSingleNodeRequired` if Swarm does not have exactly one node or it cannot read the nodes. The provider fails before it creates or deploys the database. For remote placement checks, see [Remote servers](#remote-servers).
 
-Starting with v0.31.5, Dokploy can add a temporary shared-memory mount at `/dev/shm`. The provider allows one such mount when its size matches the database's `shmSize`. The data volume must still match the database image.
+Dokploy can add a temporary shared-memory mount at `/dev/shm`. The provider allows one such mount when its size matches the database's `shmSize`. The data volume must still match the database image.
 
 Dokploy mounts the whole volume for every engine. A mount of only a subdirectory, Docker's `VolumeOptions.Subpath`, fails with `DatabaseDataOutsideVolume` (field `subpath`) before any label or config write. If the service mounts a subdirectory after the deploy, the deploy fails with `DatabaseDeployFailed` (reason `config-changed`).
 

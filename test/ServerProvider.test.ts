@@ -98,6 +98,15 @@ const recorded = (stack: ScratchStack) =>
       | undefined;
   });
 
+/** Record `markerValue` as the marker of `Edge`. */
+const recordMarker = (stack: ScratchStack, markerValue: string) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const at = { stack: stack.name, stage: stack.stage, fqn: "Edge" };
+    const row = (yield* state.get(at)) as any;
+    yield* state.set({ ...at, value: { ...row, attr: { ...row.attr, markerValue } } });
+  });
+
 /** What `run` failed or died with. */
 const failureOf = (run: Effect.Effect<unknown, unknown>) =>
   Effect.map(Effect.exit(run), (exit): any => {
@@ -126,58 +135,56 @@ afterEach(() => {
 });
 
 describe("Server create, update and destroy", () => {
-  test.provider(
-    "registers with a token, writes the name and the marker, then verifies the host",
-    (stack) =>
-      Effect.gen(function* () {
-        reset();
-        const server = yield* stack.deploy(declare());
-        expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
-        const [create] = fake.bodies("server.create");
-        expect(create).toEqual({
-          name: create.description,
-          description: expect.stringMatching(TOKEN),
-          ipAddress: ADDRESS,
-          port: 22,
-          username: "root",
-          sshKeyId: "key1",
-          serverType: "deploy",
-          enableDockerCleanup: false,
-        });
-        // The write sends every field back, the cleanup flag as Dokploy holds it.
-        expect(fake.bodies("server.update")).toEqual([
-          {
-            ...create,
-            serverId: "server1",
-            name: "alchemy-test-edge",
-            description: markerOf(stack),
-          },
-        ]);
-        const order = fake.sent.map((call) => call.procedure);
-        expect(order.indexOf("server.update")).toBeLessThan(order.indexOf("server.validate"));
-        expect(server).toEqual({
+  test.provider("registers with a token, writes the name, then verifies the host", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const server = yield* stack.deploy(declare());
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+      const [create] = fake.bodies("server.create");
+      expect(create).toEqual({
+        name: expect.stringMatching(TOKEN),
+        // The SDK requires it, and Dokploy ignores it.
+        description: null,
+        ipAddress: ADDRESS,
+        port: 22,
+        username: "root",
+        sshKeyId: "key1",
+        serverType: "deploy",
+        enableDockerCleanup: false,
+      });
+      // The write sends every field back, the cleanup flag as Dokploy holds it.
+      expect(fake.bodies("server.update")).toEqual([
+        {
+          ...create,
           serverId: "server1",
           name: "alchemy-test-edge",
-          ipAddress: ADDRESS,
-          port: 22,
-          username: "root",
-          sshKeyId: "key1",
-          nodeId: "node-1",
-          dockerCleanup: false,
-          target: stamp,
-          markerValue: markerOf(stack),
-          attempt: create.description.split("/").at(-1),
-          tokenInName: true,
-        });
-        const row = yield* recorded(stack);
-        for (const text of [JSON.stringify(server), JSON.stringify(row)]) {
-          expect(text).not.toContain(SERVER_CANARY);
-        }
-        expect(fake.servers.get("server1")).toMatchObject({
-          description: markerOf(stack),
-          enableDockerCleanup: false,
-        });
-      }),
+        },
+      ]);
+      const order = fake.sent.map((call) => call.procedure);
+      expect(order.indexOf("server.update")).toBeLessThan(order.indexOf("server.validate"));
+      expect(server).toEqual({
+        serverId: "server1",
+        name: "alchemy-test-edge",
+        ipAddress: ADDRESS,
+        port: 22,
+        username: "root",
+        sshKeyId: "key1",
+        nodeId: "node-1",
+        dockerCleanup: false,
+        target: stamp,
+        markerValue: markerOf(stack),
+        attempt: create.name.split("/").at(-1),
+        tokenInName: true,
+      });
+      const row = yield* recorded(stack);
+      for (const text of [JSON.stringify(server), JSON.stringify(row)]) {
+        expect(text).not.toContain(SERVER_CANARY);
+      }
+      expect(fake.servers.get("server1")).toMatchObject({
+        name: "alchemy-test-edge",
+        enableDockerCleanup: false,
+      });
+    }),
   );
 
   test.provider("sends nothing on a second deploy, and destroy forgets the row", (stack) =>
@@ -265,7 +272,7 @@ describe("Server create, update and destroy", () => {
   );
 
   test.provider(
-    "writes no marker while cleanup switched on before it is on, and sends it off after",
+    "writes no name while cleanup switched on before it is on, and sends it off after",
     (stack) =>
       Effect.gen(function* () {
         reset();
@@ -274,16 +281,16 @@ describe("Server create, update and destroy", () => {
         yield* Effect.flip(stack.deploy(declare()));
         fake.switchCleanup("server1", true);
         const error = yield* Effect.flip(stack.deploy(declare()));
-        expect(error).toMatchObject({ _tag: "Dokploy.ServerMarkerBlocked", serverId: "server1" });
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerRenameBlocked", serverId: "server1" });
         expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
-        expect(fake.servers.get("server1")!.description).toMatch(TOKEN);
+        expect(fake.servers.get("server1")!.name).toMatch(TOKEN);
         expect(fake.cleanupJobs("server1")).toBe(1);
         // What the error asks: off, deploy, then on again.
         fake.switchCleanup("server1", false);
         const server = yield* stack.deploy(declare());
         expect(server).toMatchObject({ markerValue: markerOf(stack), dockerCleanup: false });
         expect(fake.bodies("server.update").at(-1)).toMatchObject({
-          description: markerOf(stack),
+          name: "alchemy-test-edge",
           enableDockerCleanup: false,
         });
         fake.switchCleanup("server1", true);
@@ -350,7 +357,6 @@ describe("Server create, update and destroy", () => {
       { ipAddress: "198.51.100.7" },
       { _tag: "Dokploy.ServerRegistrationChanged", fields: ["ipAddress"] },
     ],
-    ["the description", { description: "theirs" }, { _tag: "Dokploy.ServerOwnershipChanged" }],
   ] as const) {
     test.provider(`reads ${title} again after the host checks, before the write`, (stack) =>
       Effect.gen(function* () {
@@ -405,11 +411,11 @@ describe("Server create, update and destroy", () => {
     }),
   );
 
-  test.provider("writes nothing to a server whose description is not this resource's", (stack) =>
+  test.provider("writes nothing to a server whose state holds another resource's marker", (stack) =>
     Effect.gen(function* () {
       reset();
       yield* stack.deploy(declare());
-      fake.servers.get("server1")!.description = "theirs";
+      yield* recordMarker(stack, "theirs");
       const error = yield* Effect.flip(stack.deploy(declare({ name: "alchemy-test-renamed" })));
       expect(error).toMatchObject({ _tag: "Dokploy.ServerOwnershipChanged", serverId: "server1" });
       expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
@@ -435,12 +441,13 @@ describe("Server create, update and destroy", () => {
       expect(error).toMatchObject({ _tag: "Dokploy.ServerCreateUnconfirmed" });
       const { attempt } = (yield* recorded(stack))!.attr;
       expect(attempt).toEqual(expect.any(String));
-      fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+      fake.addServer("late", { name: `alchemy-create-attempt/v1/${attempt}` });
       const server = yield* stack.deploy(declare());
       expect(server.serverId).toBe("late");
       expect(fake.count("server.create")).toBe(1);
       expect([...fake.servers.keys()]).toEqual(["late"]);
-      expect(fake.servers.get("late")).toMatchObject({ description: markerOf(stack, "late") });
+      expect(server.markerValue).toBe(markerOf(stack, "late"));
+      expect(fake.servers.get("late")!.name).toBe("alchemy-test-edge");
     }),
   );
 
@@ -450,9 +457,9 @@ describe("Server create, update and destroy", () => {
       once("server.create", () => lost);
       yield* Effect.flip(stack.deploy(declare()));
       const { attempt } = (yield* recorded(stack))!.attr;
-      const description = `alchemy-create-attempt/v1/${attempt}`;
-      fake.addServer("a", { description });
-      fake.addServer("b", { description });
+      const name = `alchemy-create-attempt/v1/${attempt}`;
+      fake.addServer("a", { name });
+      fake.addServer("b", { name });
       const error = yield* Effect.flip(stack.deploy(declare()));
       expect(error).toMatchObject({ _tag: "Dokploy.ServerOwnershipAmbiguous" });
       expect(fake.serverWrites()).toEqual(["server.create"]);
@@ -465,16 +472,16 @@ describe("Server create, update and destroy", () => {
       once("server.create", () => lost);
       yield* Effect.flip(stack.deploy(declare()));
       const { attempt } = (yield* recorded(stack))!.attr;
-      const description = `alchemy-create-attempt/v1/${attempt}`;
+      const token = `alchemy-create-attempt/v1/${attempt}`;
       // The first create lands right after the retry searched for its token.
       once("server.all", (_body, _url, real) => {
         const reply = real();
-        fake.addServer("late", { description });
+        fake.addServer("late", { name: token });
         return reply;
       });
       const error = yield* Effect.flip(stack.deploy(declare()));
-      expect(error).toMatchObject({ _tag: "Dokploy.ServerCreateUnconfirmed", description });
-      expect(error.message).toContain(description);
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerCreateUnconfirmed", token });
+      expect(error.message).toContain(token);
       expect(fake.count("server.create")).toBe(1);
       const server = yield* stack.deploy(declare());
       expect(server.serverId).toBe("late");
@@ -508,7 +515,7 @@ describe("Server create, update and destroy", () => {
           const server = yield* stack.deploy(declare());
           expect(server.serverId).toBe("server1");
           const [first, second] = fake.bodies("server.create");
-          expect(second.description).toBe(first.description);
+          expect(second.name).toBe(first.name);
           expect([...fake.servers.keys()]).toEqual(["server1"]);
         }),
     );
@@ -560,7 +567,7 @@ describe("Server create, update and destroy", () => {
       reset();
       yield* stack.deploy(declare());
       const { attempt } = (yield* recorded(stack))!.attr;
-      fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+      fake.addServer("late", { name: `alchemy-create-attempt/v1/${attempt}` });
       for (const props of [{}, { name: "alchemy-test-renamed" }]) {
         const error = yield* Effect.flip(stack.deploy(declare(props)));
         expect(error).toMatchObject({
@@ -579,7 +586,7 @@ describe("Server create, update and destroy", () => {
       yield* stack.deploy(declare());
       const { attempt } = (yield* recorded(stack))!.attr;
       // A row a lost create left, which a member's key is not shown.
-      fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+      fake.addServer("late", { name: `alchemy-create-attempt/v1/${attempt}` });
       fake.hidden.add("late");
       fake.serviceState.role = "member";
       const error = yield* Effect.flip(stack.deploy(declare()));
@@ -593,7 +600,7 @@ describe("Server create, update and destroy", () => {
       reset();
       yield* stack.deploy(declare());
       const { attempt } = (yield* recorded(stack))!.attr;
-      fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+      fake.addServer("late", { name: `alchemy-create-attempt/v1/${attempt}` });
       fake.servers.delete("server1");
       const error = yield* Effect.flip(stack.deploy(declare()));
       expect(error).toMatchObject({
@@ -614,7 +621,7 @@ describe("Server create, update and destroy", () => {
         yield* Effect.flip(stack.deploy(declare()));
         const { attempt } = (yield* recorded(stack))!.attr;
         fake.servers.delete("server1");
-        fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+        fake.addServer("late", { name: `alchemy-create-attempt/v1/${attempt}` });
         fake.hosts.set(ADDRESS, readyHost());
         const error = yield* Effect.flip(stack.deploy(declare()));
         expect(error).toMatchObject({ _tag: "Dokploy.ServerOwnershipAmbiguous" });
@@ -681,7 +688,7 @@ describe("Server create, update and destroy", () => {
   );
 });
 
-describe("Server on Dokploy v0.32.0, whose rows have no description", () => {
+describe("Server creates, found by the token in the name", () => {
   const ATTEMPT = "3f0c9a6e-4b1d-4b57-9a53-0d2c1f6d7e88";
   const TOKEN_TEXT = `alchemy-create-attempt/v1/${ATTEMPT}`;
 
@@ -702,36 +709,20 @@ describe("Server on Dokploy v0.32.0, whose rows have no description", () => {
       });
     });
 
-  test.provider("creates, renames and destroys", (stack) =>
+  test.provider("keeps a server an older version registered, with no change", (stack) =>
     Effect.gen(function* () {
       reset();
-      fake.upgrade();
-      const server = yield* stack.deploy(declare());
-      expect(server).toMatchObject({ name: "alchemy-test-edge", markerValue: markerOf(stack) });
-      expect(fake.servers.get("server1")).toMatchObject({ name: "alchemy-test-edge" });
-      expect(fake.servers.get("server1")).not.toHaveProperty("description");
       yield* stack.deploy(declare());
-      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
-      expect(yield* stack.deploy(declare({ name: "alchemy-test-renamed" }))).toMatchObject({
-        serverId: "server1",
-        name: "alchemy-test-renamed",
-      });
-      expect(JSON.stringify(yield* recorded(stack))).not.toContain(SERVER_CANARY);
-      yield* stack.destroy();
-      expect([...fake.servers.keys()]).toEqual(["server1"]);
-    }),
-  );
-
-  test.provider("keeps a server an older release registered, with no change", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      const before = yield* stack.deploy(declare());
-      fake.upgrade();
+      const state = yield* yield* State.State;
+      const at = { stack: stack.name, stage: stack.stage, fqn: "Edge" };
+      const row = (yield* state.get(at)) as any;
+      // Its create sent the token only in the row's description.
+      const { tokenInName: _, ...before } = row.attr;
+      yield* state.set({ ...at, value: { ...row, attr: before } });
       expect(yield* stack.deploy(declare())).toEqual(before);
       expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
       const renamed = yield* stack.deploy(declare({ name: "alchemy-test-renamed" }));
       expect(renamed).toEqual({ ...before, name: "alchemy-test-renamed" });
-      // The checks that do not need the marker stay.
       fake.servers.get("server1")!.port = 2222;
       expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
         _tag: "Dokploy.ServerRegistrationChanged",
@@ -740,52 +731,11 @@ describe("Server on Dokploy v0.32.0, whose rows have no description", () => {
     }),
   );
 
-  test.provider("refuses a description that is null where the field exists", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare());
-      fake.servers.get("server1")!.description = null;
-      const error = yield* Effect.flip(stack.deploy(declare()));
-      expect(error).toMatchObject({ _tag: "Dokploy.ServerOwnershipChanged", serverId: "server1" });
-    }),
-  );
-
-  test.provider("claims the row of a create whose answer was lost by its name", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      fake.upgrade();
-      once("server.create", () => lost);
-      const error = yield* Effect.flip(stack.deploy(declare()));
-      expect(error).toMatchObject({ _tag: "Dokploy.ServerCreateUnconfirmed" });
-      const { attempt } = (yield* recorded(stack))!.attr;
-      fake.addServer("late", { name: `alchemy-create-attempt/v1/${attempt}` });
-      const server = yield* stack.deploy(declare());
-      expect(server).toMatchObject({ serverId: "late", name: "alchemy-test-edge" });
-      expect(fake.servers.get("late")!.name).toBe("alchemy-test-edge");
-      expect(fake.count("server.create")).toBe(1);
-    }),
-  );
-
-  test.provider("finds the token in the name after an upgrade between two deploys", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      once("server.create", appliedThenLost);
-      fake.serverIntercepts["server.all"] = () => ok([]);
-      yield* Effect.flip(stack.deploy(declare()));
-      delete fake.serverIntercepts["server.all"];
-      fake.upgrade();
-      const server = yield* stack.deploy(declare());
-      expect(server).toMatchObject({ serverId: "server1", name: "alchemy-test-edge" });
-      expect(fake.count("server.create")).toBe(1);
-    }),
-  );
-
   test.provider(
     "keeps one server when a create's and then the next write's answer is lost",
     (stack) =>
       Effect.gen(function* () {
         reset();
-        fake.upgrade();
         once("server.create", appliedThenLost);
         fake.serverIntercepts["server.all"] = () => ok([]);
         yield* Effect.flip(stack.deploy(declare()));
@@ -804,7 +754,6 @@ describe("Server on Dokploy v0.32.0, whose rows have no description", () => {
       yield* stack.deploy(declare());
       yield* olderAttempt(stack);
       fake.addServer("named", { name: TOKEN_TEXT });
-      fake.upgrade();
       expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
         _tag: "Dokploy.ServerAttemptUnidentifiable",
       });
@@ -812,25 +761,9 @@ describe("Server on Dokploy v0.32.0, whose rows have no description", () => {
     }),
   );
 
-  test.provider(
-    "refuses a late row holding its token in the name after it registered one",
-    (stack) =>
-      Effect.gen(function* () {
-        reset();
-        fake.upgrade();
-        const { attempt } = yield* stack.deploy(declare());
-        fake.addServer("late", { name: `alchemy-create-attempt/v1/${attempt}` });
-        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
-          _tag: "Dokploy.ServerOwnershipAmbiguous",
-          serverIds: ["server1", "late"],
-        });
-      }),
-  );
-
   test.provider("never records the token as the name when the second write fails", (stack) =>
     Effect.gen(function* () {
       reset();
-      fake.upgrade();
       once("server.update", () => lost);
       yield* Effect.flip(stack.deploy(declare()));
       expect(fake.servers.get("server1")!.name).toMatch(TOKEN);
@@ -850,7 +783,6 @@ describe("Server on Dokploy v0.32.0, whose rows have no description", () => {
       reset();
       yield* stack.deploy(declare());
       yield* olderAttempt(stack, { serverId: "server1", name: "alchemy-test-edge" });
-      fake.upgrade();
       const server = yield* stack.deploy(declare());
       expect(server).toMatchObject({ serverId: "server1", markerValue: markerOf(stack) });
       expect(fake.count("server.create")).toBe(1);
@@ -863,7 +795,6 @@ describe("Server on Dokploy v0.32.0, whose rows have no description", () => {
       yield* stack.deploy(declare());
       yield* olderAttempt(stack);
       const writes = fake.serverWrites();
-      fake.upgrade();
       const error = yield* Effect.flip(stack.deploy(declare()));
       expect(error).toMatchObject({
         _tag: "Dokploy.ServerAttemptUnidentifiable",
@@ -873,21 +804,14 @@ describe("Server on Dokploy v0.32.0, whose rows have no description", () => {
       expect(fake.serverWrites()).toEqual(writes);
       // What the error asks: remove the row, forget the attempt, declare again.
       fake.servers.delete("server1");
+      // With no server listed, its create may still insert one no token shows.
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.ServerAttemptUnidentifiable",
+      });
+      expect(fake.serverWrites()).toEqual(writes);
       fake.addServer("other", { ipAddress: "198.51.100.7" });
       yield* stack.destroy();
       expect((yield* stack.deploy(declare())).serverId).toBe("server2");
-    }),
-  );
-
-  test.provider("claims that create by its description while the release keeps it", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare());
-      yield* olderAttempt(stack);
-      fake.servers.get("server1")!.description = TOKEN_TEXT;
-      const server = yield* stack.deploy(declare());
-      expect(server).toMatchObject({ serverId: "server1", markerValue: markerOf(stack) });
-      expect(fake.servers.get("server1")!.description).toBe(markerOf(stack));
     }),
   );
 });
@@ -928,7 +852,7 @@ describe("Server verification", () => {
       const server = yield* stack.deploy(declare());
       expect(server.serverId).toBe("server2");
       const [first, second] = fake.bodies("server.create");
-      expect(second.description).toBe(first.description);
+      expect(second.name).toBe(first.name);
     }),
   );
 
@@ -1126,8 +1050,6 @@ describe("Server drift detection", () => {
     ],
     ["a port", { port: 2222 }, { _tag: "Dokploy.ServerRegistrationChanged", fields: ["port"] }],
     ["an inactive status", { serverStatus: "inactive" }, { _tag: "Dokploy.ServerUnusable" }],
-    ["a description", { description: "theirs" }, { _tag: "Dokploy.ServerOwnershipChanged" }],
-    ["a null description", { description: null }, { _tag: "Dokploy.ServerOwnershipChanged" }],
   ] as const) {
     test.provider(`fails drift detection on ${title} changed in the dashboard`, (stack) =>
       Effect.gen(function* () {
@@ -1143,11 +1065,10 @@ describe("Server drift detection", () => {
     );
   }
 
-  test.provider("sees no drift in an upgrade to Dokploy v0.32.0", (stack) =>
+  test.provider("sees a name changed in the dashboard as drift", (stack) =>
     Effect.gen(function* () {
       reset();
       yield* stack.deploy(declare());
-      fake.upgrade();
       expect((yield* detect(stack)).resources.Edge?.action).toBe("unchanged");
       fake.servers.get("server1")!.name = "changed-in-dashboard";
       expect((yield* detect(stack)).resources.Edge?.action).toBe("drifted");
@@ -1820,11 +1741,6 @@ describe("Server install", () => {
         { _tag: "Dokploy.ServerRegistrationChanged", fields: ["serverType"] },
       ],
       [
-        "another description",
-        { description: "theirs" },
-        { _tag: "Dokploy.ServerOwnershipChanged" },
-      ],
-      [
         "an inactive status",
         { serverStatus: "inactive" },
         { _tag: "Dokploy.ServerUnusable", reason: "inactive" },
@@ -1951,7 +1867,7 @@ describe("Server destroy", () => {
       yield* Effect.flip(stack.deploy(declare()));
       const { attempt } = (yield* recorded(stack))!.attr;
       // The lost create's row appears after the search for it.
-      fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+      fake.addServer("late", { name: `alchemy-create-attempt/v1/${attempt}` });
       const { logger, logged } = recordingLogger();
       yield* stack.destroy().pipe(Effect.provide(Logger.layer([logger])));
       expect(fake.servers.has("late")).toBe(true);
@@ -1981,7 +1897,7 @@ describe("Server drift repair", () => {
       yield* stack.deploy(declare());
       const { attempt } = (yield* recorded(stack))!.attr;
       fake.servers.get("server1")!.name = "alchemy-test-dashboard";
-      fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+      fake.addServer("late", { name: `alchemy-create-attempt/v1/${attempt}` });
       const error: any = yield* Effect.flip(repair(stack));
       expect(error.cause).toMatchObject({ _tag: "Dokploy.ServerOwnershipAmbiguous" });
       expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
@@ -2180,7 +2096,7 @@ describe("Server install where state cannot record it", () => {
       reset();
       fake.hosts.set(ADDRESS, bareHost());
       const attempt = "00000000-0000-4000-8000-000000000001";
-      fake.addServer("s1", { description: `alchemy-create-attempt/v1/${attempt}` });
+      fake.addServer("s1", { name: `alchemy-create-attempt/v1/${attempt}` });
       const props = { name: "alchemy-test-s1", ipAddress: ADDRESS, sshKeyId: "key1" };
       const output = {
         ...props,

@@ -12,7 +12,6 @@ import {
   type RolloutInput,
 } from "../../src/internal/Deploy.ts";
 import { apiClients } from "../../src/Providers.ts";
-import { readTargetRecord } from "../guard.ts";
 import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 
 const { test } = liveTest({ providers: apiClients() });
@@ -213,14 +212,10 @@ test.provider(
         yield* ApplicationApi.saveDockerProvider({ applicationId, dockerImage: "busybox:1.37" });
         yield* ApplicationApi.update({ applicationId, command: "false" });
         const error = yield* failure(deploy(application, "busybox:1.37"));
-        // Before v0.31.8 Dokploy marked the row done without waiting for Swarm.
-        const earlyDone = ["v0.31.4", "v0.31.5", "v0.31.6", "v0.31.7"].includes(
-          readTargetRecord().dokployVersion,
-        );
         expect(error).toMatchObject({
           _tag: "Dokploy.DeploymentFailed",
           reason: "rolled-back",
-          status: earlyDone ? "done" : "error",
+          status: "error",
         });
         expect((yield* serviceOf(application))?.image).toBe("traefik/whoami:v1.10");
       }),

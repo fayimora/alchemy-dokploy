@@ -58,8 +58,6 @@ import {
   DatabaseTypeChanged,
   DatabaseVolumeMissing,
   imageChange,
-  parseImage,
-  type ParsedImage,
   isStopFirst,
   plain,
   sameSecret,
@@ -85,7 +83,6 @@ import { confirmedExists, existsNow, ObjectGone } from "./Gone.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
 import { requireFullView } from "./References.ts";
-import { requireRelease } from "./Release.ts";
 import { refuseRename } from "./Rename.ts";
 import {
   serverPlacement,
@@ -717,17 +714,6 @@ const findInterrupted = Effect.fn(function* <Id extends string>(
     adopted: false,
     claimed: true,
   });
-});
-
-/**
- * Fail with `DokployReleaseRequired` unless the connected release can
- * create a database of `image`. Only for a create that is about to be
- * sent: a row that exists shows its own data mount, which every deploy and
- * adoption checks.
- */
-const checkCreateRelease = Effect.fn(function* (engine: AnyEngine, image: ParsedImage) {
-  const feature = engine.createNeeds?.(image);
-  if (feature !== undefined) yield* requireRelease(feature);
 });
 
 /** The revision to record for a prop: the last one while its value is the same as last time, else a new one. */
@@ -2087,7 +2073,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         yield* checkSupport(engine, live);
         return Unowned(toAttributes(engine, live, unmanaged(stamp, true)));
       }
-      const interrupted = yield* findInterrupted(engine, {
+      return yield* findInterrupted(engine, {
         id,
         instanceId,
         environmentId: olds.environmentId,
@@ -2097,14 +2083,6 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         stamp,
         intent: yield* recordedIntent(fqn, engine.type, instanceId),
       });
-      // With no state row the declaration is new, and the plan refuses what
-      // its create would. A read that recovers an interrupted create, for a
-      // destroy too, has a row.
-      if (interrupted === undefined && (yield* stateRow(fqn, engine.type)) === undefined) {
-        const parsed = typeof olds.image === "string" ? parseImage(engine, olds.image) : undefined;
-        if (parsed !== undefined) yield* checkCreateRelease(engine, parsed);
-      }
-      return interrupted;
     }),
 
     lookup: Effect.fn(function* (lookup: { readonly [K in Id]: string }) {
@@ -2251,7 +2229,6 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       }
       if (current === undefined) {
         // Nothing of an earlier attempt was found, so a create goes out.
-        yield* checkCreateRelease(engine, desired.parsed);
         // A remote server must take workloads and run one Swarm node,
         // which holds the data volume.
         const placement =

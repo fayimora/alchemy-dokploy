@@ -78,6 +78,8 @@ const detail = (change: Record<string, unknown> = {}) => ({
   labelsSwarm: { team: "web", [MARKER_LABEL]: created },
   modeSwarm: null,
   endpointSpecSwarm: null,
+  shmSize: null,
+  logDriverSwarm: null,
   serverId: null,
   ports: [port],
   ...DOCKER_APP_COLUMNS,

@@ -83,6 +83,8 @@ const blank = (change: Record<string, unknown> = {}) => ({
   networkSwarm: null,
   stopGracePeriodSwarm: null,
   endpointSpecSwarm: null,
+  shmSize: null,
+  logDriverSwarm: null,
   ulimitsSwarm: null,
   detachDokployNetwork: false,
   networkIds: [],

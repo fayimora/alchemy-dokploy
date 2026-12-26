@@ -43,7 +43,7 @@ describe("sshKey", () => {
     }),
   );
 
-  it.effect("discards the v0.31.11 create row before the span ends", () =>
+  it.effect("discards the created row before the span ends", () =>
     Effect.gen(function* () {
       const reply = fakeDokploy({
         "sshKey.create": {

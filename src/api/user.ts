@@ -21,7 +21,7 @@ export const Membership = Schema.Struct({
 export type Membership = typeof Membership.Type;
 
 /**
- * The provider's own API key is a restricted one, which Dokploy v0.32.0
+ * The provider's own API key is a restricted one, which Dokploy
  * keeps out of every `user.*` read the provider starts with. Nothing was
  * sent but that read.
  */
@@ -50,8 +50,8 @@ export const get = () => currentUser(Membership);
 /**
  * The member row the API key acts as: the member id, the organization the
  * key is bound to, the key's user and its role
- * (`org-a/organization/user.get.key-of-new-organization.json`), and from
- * Dokploy v0.31.5 whether the key's user is the instance owner.
+ * (`org-a/organization/user.get.key-of-new-organization.json`), and whether
+ * the key's user is the instance owner.
  */
 export const Scope = Schema.Struct({
   /** The member id, which `organization.updateMemberRole` takes. */
@@ -61,11 +61,10 @@ export const Scope = Schema.Struct({
   /** `owner`, `admin` or `member`. */
   role: Schema.String,
   /**
-   * Whether the key's user owns the instance, the only user Dokploy v0.31.5
-   * and later let create an organization. Always `false` on Dokploy Cloud;
-   * absent before v0.31.5, which does not send it.
+   * Whether the key's user owns the instance, the only user Dokploy lets
+   * create an organization. Always `false` on Dokploy Cloud.
    */
-  isInstanceOwner: Schema.optional(Schema.Boolean),
+  isInstanceOwner: Schema.Boolean,
 });
 export type Scope = typeof Scope.Type;
 
@@ -84,10 +83,10 @@ export const ApiKeyRow = Schema.Struct({
   expiresAt: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   /**
-   * What the key may do, `null` for full access. Absent before Dokploy
-   * v0.32.0. Kept as answered: {@link storedAccess} reads it.
+   * What the key may do, `null` for full access. Kept as answered:
+   * {@link storedAccess} reads it.
    */
-  access: Schema.optionalKey(Schema.Unknown),
+  access: Schema.Unknown,
 });
 export type ApiKeyRow = typeof ApiKeyRow.Type;
 
@@ -246,8 +245,8 @@ export class AccountExists extends Data.TaggedError("Dokploy.AccountExists")<{
 /**
  * Create an account with a membership in the caller's organization, and
  * answer its user id (`user.createUserWithCredentials.json`), not the
- * member id. Passwords need at least 8 characters. From v0.31.5 they
- * also need upper and lower case, a digit and a symbol. Dokploy refuses
+ * member id. Passwords need at least 8 characters, with
+ * upper and lower case, a digit and a symbol. Dokploy refuses
  * `owner` but does not check that other roles exist. The password is
  * unwrapped only into the request. Sent once.
  */
@@ -326,10 +325,9 @@ export class ApiKeyResourcesRefused extends Data.TaggedError("Dokploy.ApiKeyReso
  * Auth's default allows 10 uses a day, 5 tRPC calls. Dokploy answers the
  * secret once. Sent once: a retried create would mint a second key.
  *
- * A release before v0.32.0 drops `access` and mints a key with full
- * access. A later one mints the key first and writes `access` after
- * (`createApiKey` in `P/services/user.ts`), so a create that fails between
- * the two leaves a full-access key too. Only a read shows what it holds.
+ * Dokploy mints the key first and writes `access` after (`createApiKey` in
+ * `P/services/user.ts`), so a create that fails between the two leaves a
+ * full-access key. Only a read shows what it holds.
  */
 export const createApiKey = (input: {
   readonly name: string;

@@ -78,8 +78,8 @@ export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
   // A later Redis reads the snapshot an earlier one wrote, but not the
   // other way round, so the version only moves up within a major version.
   series: ([major]) => String(major),
-  // Dokploy starts Redis under `/bin/sh -c`, before v0.32.0 without `exec`,
-  // and a service keeps that command until its next deploy. Debian's shell
+  // Dokploy starts Redis under `/bin/sh -c`. Before v0.32.0 it did so without
+  // `exec`, and a service keeps that command until its next deploy. Debian's shell
   // stays the parent and takes the stop signal, so Redis is killed without
   // its shutdown snapshot and a redeploy loses the writes since the last
   // one. Alpine's shell runs Redis in its place, and the live test proves
@@ -102,15 +102,12 @@ export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
   // Dokploy's `changePassword` changes the running process and the row, but
   // not the task spec, so a restart brings the old password back.
   rotation: "deploy",
-  // `buildRedis` in Dokploy v0.31.4 (`docker.getConfig.redis.json`).
+  // `buildRedis` (`utils/databases/redis.ts:94-100`, v0.32.0).
   containerEnv: (row) => `REDIS_PASSWORD="${Redacted.value(row.databasePassword)}"`,
   command: "/bin/sh",
-  args: (row) => ["-c", `redis-server --requirepass ${Redacted.value(row.databasePassword)}`],
-  // From v0.32.0 on (`utils/databases/redis.ts:94-100`).
-  otherArgs: (row) => [
-    "-c",
-    `exec redis-server --requirepass ${Redacted.value(row.databasePassword)}`,
-  ],
+  args: (row) => ["-c", `exec redis-server --requirepass ${Redacted.value(row.databasePassword)}`],
+  // What it was before v0.32.0.
+  otherArgs: (row) => ["-c", `redis-server --requirepass ${Redacted.value(row.databasePassword)}`],
   // A running Redis may still have an older password than the row, set in
   // the dashboard, so any one word the shell reads as it is passes: no
   // expansion, quote, glob, separator or redirection, and no `#` or `~`

@@ -205,6 +205,8 @@ const SERVICE_COLUMNS = {
   networkSwarm: null,
   stopGracePeriodSwarm: null,
   endpointSpecSwarm: null,
+  shmSize: null,
+  logDriverSwarm: null,
   ulimitsSwarm: null,
   detachDokployNetwork: false,
   networkIds: [],
@@ -380,6 +382,8 @@ describe("application.one for a Service", () => {
         hasStopGracePeriodSwarm: false,
         hasEndpointSpecSwarm: false,
         hasUlimitsSwarm: false,
+        hasShmSize: false,
+        hasLogDriverSwarm: false,
         detachDokployNetwork: false,
         networkCount: 0,
         mountCount: 0,
@@ -407,6 +411,8 @@ describe("application.one for a Service", () => {
           body.stopGracePeriodSwarm = 0;
           body.endpointSpecSwarm = { Mode: "dnsrr" };
           body.ulimitsSwarm = [{ Name: "nofile", Soft: 1, Hard: 2 }];
+          body.shmSize = "67108864";
+          body.logDriverSwarm = { Name: CANARY };
           body.networkIds = [CANARY, "n2"];
           body.mounts = [{ type: "file", content: CANARY }];
           body.ports = [{ publishedPort: 8080, targetPort: 3000 }];
@@ -429,6 +435,8 @@ describe("application.one for a Service", () => {
         hasStopGracePeriodSwarm: true,
         hasEndpointSpecSwarm: true,
         hasUlimitsSwarm: true,
+        hasShmSize: true,
+        hasLogDriverSwarm: true,
         detachDokployNetwork: true,
         networkCount: 2,
         mountCount: 1,

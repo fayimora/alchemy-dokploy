@@ -24,7 +24,7 @@ const ROW = {
 };
 
 describe("registry", () => {
-  it.effect("accepts registry.all without passwords from v0.31.5", () =>
+  it.effect("accepts registry.all without passwords", () =>
     Effect.gen(function* () {
       const panel = fakeDokploy({ "registry.all": { status: 200, body: [ROW] } });
       expect(yield* RegistryApi.all().pipe(Effect.provide(panel.layer))).toEqual([ROW]);

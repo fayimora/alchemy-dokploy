@@ -21,7 +21,6 @@ Where Dokploy gives a row a field that the provider can use, the provider writes
 | Project | A tag named `alchemy-owner/v1/...` that the provider attaches to the project. |
 | Application, Service, and databases | The Swarm label `run.alchemy.owner`. |
 | Compose | The row's `description`. |
-| Schedule and server | The row's `description`, before Dokploy v0.32.0. |
 | Backup | The row's `customName`. |
 | Certificate, notification, AI provider, and DNS provider | The row's `name`. The dashboard shows the marker as the name. |
 | Telemetry provider | `extraConfig["alchemy.owner"]`. |
@@ -32,7 +31,7 @@ The provider reads the marker again right before each write and before destroy. 
 
 ## Rows that have no place for a marker
 
-Environments, domains, networks, vault providers, and organizations have no field that can hold a marker. For these, the id in state is the only proof of ownership. The same holds for schedules and servers on Dokploy v0.32.0, which removed their `description`.
+Environments, domains, networks, vault providers, organizations, schedules, and servers have no field that can hold a marker. For these, the id in state is the only proof of ownership.
 
 Such an id does not tell a panel apart from a copy of it. If you restore Dokploy's database from a backup of the same instance, a row can have the recorded id and other content than state records. The restored panel has the same instance id, so the target check passes too. Read the plan before you deploy to a restored panel.
 

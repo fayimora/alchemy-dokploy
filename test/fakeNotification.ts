@@ -14,7 +14,7 @@ import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps notifications and their channel rows in
-// memory, and answers as Dokploy v0.31.4 does
+// memory, and answers as Dokploy v0.32.0 does
 // (`probes/fixtures/deps-b/channels/`, `routers/notification.ts`,
 // `services/notification.ts`). Every read nests the channel with its
 // secrets; seeded rows carry {@link NOTIFY_CANARY} there. Creates and
@@ -22,11 +22,9 @@ export { lost, type Intercept };
 // with no channel field fails with a 500 `No values to set`, except ntfy,
 // whose token is always written, as sent or null. Telegram, Discord, email
 // and Resend updates answer every failure with the same 400. A removal
-// leaves the channel row behind. `upgrade()` turns the instance into
-// v0.32.0, whose rows hold `projectIds`: a write keeps the ids of projects
-// the organization has and those the row held, drops the others, and refuses
-// a list with none left; an earlier release drops the field
-// (`findNotificationProjectIds`). Every request is recorded.
+// leaves the channel row behind. A write of `projectIds` keeps the ids of
+// projects the organization has and those the row held, drops the others,
+// and refuses a list with none left (`findNotificationProjectIds`). Every request is recorded.
 
 export const NOTIFY_CANARY = "alchemy-test-notify-canary-c46a";
 
@@ -81,20 +79,14 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
   /** Channel rows by their id, orphans included. */
   const channels = new Map<string, Record<string, unknown>>();
   const intercepts: Record<string, Intercept> = {};
-  const state = { ids: 0, version: "v0.31.4" };
-  const scoped = () => state.version === "v0.32.0";
+  const state = { ids: 0 };
 
   /** The `projectIds` a write stores, or `undefined` when it leaves them. */
   const scope = (body: Record<string, any>, held: ReadonlyArray<string>) => {
-    if (!scoped() || body.projectIds === undefined) return {};
+    if (body.projectIds === undefined) return {};
     if (body.projectIds === null) return { projectIds: null };
     const known = [PROJECT_ID, ...services.serviceState.projects, ...held];
     return { projectIds: body.projectIds.filter((id: string) => known.includes(id)) };
-  };
-
-  const upgrade = () => {
-    state.version = "v0.32.0";
-    for (const row of notifications.values()) row.projectIds = null;
   };
 
   const detail = (row: NotificationRecord) => ({
@@ -136,7 +128,7 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
       ...Object.fromEntries(CHANNEL_TYPES.map((other) => [`${other}Id`, null])),
       [`${type}Id`]: channelId,
       organizationId: "org-1",
-      ...(scoped() ? { projectIds: null } : {}),
+      projectIds: null,
       ...change,
     });
   };
@@ -178,7 +170,7 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
     ...services.routes,
-    "settings.getDokployVersion": () => ok(state.version),
+    "settings.getDokployVersion": () => ok("v0.32.0"),
     ...Object.fromEntries(
       CHANNEL_TYPES.flatMap((type) => [
         [`notification.create${capitalized(type)}`, create(type)],
@@ -215,7 +207,6 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     state.ids = 0;
-    state.version = "v0.31.4";
   };
   return {
     ...fake,
@@ -225,7 +216,6 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
     intercepts,
     writes,
     addNotification: add,
-    upgrade,
     reset,
   };
 };

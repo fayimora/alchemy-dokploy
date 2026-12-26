@@ -11,7 +11,6 @@ import type * as DockerApi from "../api/docker.ts";
 import { DatabaseServiceUnsupported, unsupportedService } from "./DatabaseDeploy.ts";
 import { DEFAULT_SETTLE, DEFAULT_TIMEOUT, MAX_SETTLE, MAX_TIMEOUT } from "./Deploy.ts";
 import { envKeys, prepareEnv, type EnvMap } from "./Env.ts";
-import type { ReleaseFeature } from "./Release.ts";
 import { renameUnsupportedMessage } from "./Rename.ts";
 import { UNUSABLE, type UnusableReason } from "./ServerPlacement.ts";
 import { typeChangedMessage } from "./StateRow.ts";
@@ -128,8 +127,6 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   readonly series: (version: ReadonlyArray<number>) => string | undefined;
   /** The other images this provider runs the engine from. Their digest is optional. */
   readonly families?: ReadonlyArray<ImageFamily>;
-  /** What creating a database of the image needs a certain Dokploy release for, if anything. */
-  readonly createNeeds?: (image: ParsedImage) => ReleaseFeature | undefined;
   /**
    * The only image variants this provider runs, such as `alpine`, when
    * not every variant shuts the engine down cleanly under Dokploy.
@@ -182,9 +179,8 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   /** The arguments Dokploy gives the container, from the row's columns. */
   readonly args: (row: DatabaseDetail) => ReadonlyArray<string>;
   /**
-   * The arguments another supported release gives it instead, which run the
-   * same program. A service keeps its arguments until its next deploy, so
-   * after an upgrade either may run.
+   * Other arguments that run the same program: a service deployed by
+   * another Dokploy release keeps the ones it got until its next deploy.
    */
   readonly otherArgs?: (row: DatabaseDetail) => ReadonlyArray<string>;
   /**

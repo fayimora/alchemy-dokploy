@@ -114,8 +114,6 @@ const CommandSet = Schema.NullOr(Schema.Unknown).pipe(
 export const ServerRow = Schema.Struct({
   serverId: Schema.String,
   name: Schema.String,
-  /** Absent from Dokploy v0.32.0 on, which dropped the column. */
-  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
   ipAddress: Schema.String,
   port: Schema.Number,
   username: Schema.String,
@@ -184,11 +182,13 @@ const readServer = <A>(serverId: string, schema: Schema.Decoder<A>) =>
     ),
   );
 
+// The SDK's request types still require the `description` Dokploy dropped
+// and ignores.
+const NO_DESCRIPTION = { description: null };
+
 /** The registration fields `server.create` and `server.update` require. */
 export interface Registration {
   readonly name: string;
-  /** Required through v0.31.13; v0.32.0 ignores it. */
-  readonly description: string;
   readonly ipAddress: string;
   readonly port: number;
   readonly username: string;
@@ -206,7 +206,7 @@ export interface Registration {
  * as `Error creating the server`, which may come after the insert.
  */
 export const create = (input: Registration) =>
-  DokployServer.createServer(input).pipe(
+  DokployServer.createServer({ ...input, ...NO_DESCRIPTION }).pipe(
     mutation(
       "server.create",
       ServerRow,
@@ -226,7 +226,7 @@ export const create = (input: Registration) =>
  * never sent here. Never contacts the host. Sent once.
  */
 export const update = (input: Registration & { readonly serverId: string }) =>
-  DokployServer.updateServer(input).pipe(
+  DokployServer.updateServer({ ...input, ...NO_DESCRIPTION }).pipe(
     mutation(
       "server.update",
       ServerRow,

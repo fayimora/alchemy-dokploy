@@ -97,11 +97,10 @@ export interface VolumeBackupProps {
   /**
    * The folder prefix, such as `production/my-app`: lowercase segments
    * joined by single slashes, at most 200 characters. Dokploy puts it before
-   * the `<Compose appName>_<service>` folder from v0.31.8 on, and after it
-   * on earlier releases. Left out, the volume backup keeps the prefix state
-   * records, and a new one gets a generated one. A change is written in
-   * place: later tars go to the new folder, and earlier ones stay where
-   * they are.
+   * the `<Compose appName>_<service>` folder. Left out, the volume backup keeps
+   * the prefix state records, and a new one gets a generated one. A change is
+   * written in place: later tars go to the new folder, and earlier ones stay
+   * where they are.
    */
   prefix?: string;
 }
@@ -121,8 +120,7 @@ export interface VolumeBackupAttributes {
   destinationId: string;
   /**
    * The declared `prefix`, or the one generated once per generation while
-   * none was declared. Dokploy puts it before the Compose service folder
-   * from v0.31.8 on, and after it on earlier releases.
+   * none was declared. Dokploy puts it before the Compose service folder.
    */
   prefix: string;
   schedule: string;
@@ -743,7 +741,7 @@ export const checkProps = Effect.fn(function* (props: VolumeBackupProps) {
   return {
     ...target,
     destinationId: props.destinationId,
-    // Dokploy v0.32.0 stores it without blanks around it.
+    // Dokploy stores it without blanks around it.
     schedule: props.schedule.trim(),
     enabled: props.enabled ?? true,
     prefix: props.prefix,
@@ -1470,7 +1468,7 @@ const disableAndDelete = Effect.fn(function* (
     volumeName: live.volumeName,
     prefix: live.prefix,
     serviceName: service,
-    // Dokploy v0.32.0 refuses to save some expressions earlier releases
+    // Dokploy refuses to save some expressions earlier releases
     // stored, a disabled row's too. Disabled, `@daily` is not scheduled, but
     // a Dokploy that starts at that moment may still schedule it, until its
     // next start.
@@ -1739,8 +1737,8 @@ const followRun = Effect.fn(function* <E, R>(
  * keeping every file, and everything a deploy that enables it checks must
  * hold: the Compose runs where state records it, on a server that takes
  * workloads with the recorded Swarm node, and the service's containers
- * there mount the volume. Then the release must be one this provider was
- * tested on, and right before the run is sent the server's node, then the
+ * there mount the volume. Then the instance must run the supported
+ * release, and right before the run is sent the server's node, then the
  * row with the Compose's server, are read again ({@link authorizeRun}).
  *
  * Dokploy takes the tar and uploads it on the server the Compose runs on

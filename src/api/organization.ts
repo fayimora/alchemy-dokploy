@@ -86,36 +86,20 @@ const notJoined =
       : undefined;
 
 /**
- * Self-hosted Dokploy refused to create an organization for the API key's
- * user. It refuses before it inserts anything, so nothing was made.
- * `instanceOwner`: v0.31.5 and later let only the instance owner create
- * one. `role`: v0.31.4 lets only an owner or an admin of the key's
- * organization.
+ * Self-hosted Dokploy refused to create an organization: only the instance
+ * owner may. It refuses before it inserts anything, so nothing was made.
  */
-export class OrganizationCreateDenied extends Data.TaggedError("Dokploy.OrganizationCreateDenied")<{
-  readonly reason: "instanceOwner" | "role";
-}> {
+export class OrganizationCreateDenied extends Data.TaggedError("Dokploy.OrganizationCreateDenied")<
+  Record<never, never>
+> {
   override get message() {
-    return this.reason === "instanceOwner"
-      ? "Dokploy lets only the instance owner create an organization, and made none."
-      : "Dokploy lets only an owner or an admin create an organization, and made none.";
+    return "Dokploy lets only the instance owner create an organization, and made none.";
   }
 }
 
-const denied =
-  (
-    message: RegExp,
-    reason: OrganizationCreateDenied["reason"],
-  ): ErrorRule<OrganizationCreateDenied> =>
-  (failure) =>
-    failure._tag === "Forbidden" && message.test(failure.message)
-      ? new OrganizationCreateDenied({ reason })
-      : undefined;
-
 /**
  * Create an organization; the caller's user becomes its owner. On
- * self-hosted Dokploy v0.31.5 and later only the instance owner may, and on
- * v0.31.4 only an owner or an admin. Either refusal is
+ * self-hosted Dokploy only the instance owner may. That refusal is
  * {@link OrganizationCreateDenied}, and counts only as Dokploy's JSON error
  * of this procedure ({@link onlyDokployDenials}): any other 403, such as a
  * proxy's page, leaves the create unanswered. Sent once.
@@ -126,11 +110,11 @@ export const create = (input: { readonly name: string; readonly logo?: string })
     ...(input.logo === undefined ? {} : { logo: input.logo }),
   }).pipe(
     onlyDokployDenials("organization.create"),
-    mutation(
-      "organization.create",
-      Organization,
-      denied(/^Only the instance owner can create an organization$/, "instanceOwner"),
-      denied(/^Only the organization owner can create an organization$/, "role"),
+    mutation("organization.create", Organization, (failure) =>
+      failure._tag === "Forbidden" &&
+      /^Only the instance owner can create an organization$/.test(failure.message)
+        ? new OrganizationCreateDenied()
+        : undefined,
     ),
   );
 

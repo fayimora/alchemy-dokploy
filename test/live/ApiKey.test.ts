@@ -21,7 +21,7 @@ import { fromAuthProvider } from "../../src/Credentials.ts";
 import { Target } from "../../src/internal/Target.ts";
 import { transport } from "../../src/internal/Transport.ts";
 import { Providers } from "../../src/Providers.ts";
-import { failure, guardResolvedCredentials, liveTest, since032, stateKey } from "./helpers.ts";
+import { failure, guardResolvedCredentials, liveTest, stateKey } from "./helpers.ts";
 import { secondOrganization } from "./orgFixtures.ts";
 import { TEST_PREFIX } from "./testRows.ts";
 
@@ -203,7 +203,7 @@ test.provider(
 );
 
 test.provider(
-  "limits a key to what is declared, replaces it on a change, and refuses it before v0.32.0",
+  "limits a key to what is declared and replaces it on a change",
   (stack) => {
     const made = new Map<string, string>();
     const projects: Array<string> = [];
@@ -211,12 +211,6 @@ test.provider(
     return Effect.gen(function* () {
       yield* guardResolvedCredentials;
       suiteKeys = yield* suiteKeyIds;
-      if (!(yield* since032)) {
-        const refused = yield* failure(stack.deploy(declare({ access: { type: "readOnly" } })));
-        expect(refused).toMatchObject({ _tag: "Dokploy.DokployReleaseRequired" });
-        expect((yield* suiteKeyIds).size).toBe(suiteKeys.size);
-        return;
-      }
       for (const name of ["key-in", "key-out"]) {
         const { project } = yield* ProjectApi.create({ name: `${TEST_PREFIX}${name}` });
         projects.push(project.projectId);

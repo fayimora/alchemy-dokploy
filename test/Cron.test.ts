@@ -1,10 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
-import CronParser from "cron-parser";
+import { CronExpressionParser } from "cron-parser";
 import {
   backupRun,
   CRON_REFUSALS,
-  MAX_CRON_LENGTH,
   nextRun,
   runsBetween,
   runsBetweenInAnyZone,
@@ -22,7 +21,7 @@ const notACron = (
   ) as { readonly request: { readonly schedule: string } }
 ).request.schedule;
 
-// 4.9.0 runs out of memory on this expression (GHSA-r9w7-75q6-r884).
+// An earlier cron-parser ran out of memory on this expression (GHSA-r9w7-75q6-r884).
 const exhausting = `${"*,".repeat(800_000)}* * * * * *`;
 
 /** Every value from `from` to `to`, as a cron list. */
@@ -30,9 +29,21 @@ const every = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, index) => from + index).join(",");
 
 describe("nextRun", () => {
-  it("refuses an expression too long to parse safely", () => {
-    expect(nextRun(exhausting, undefined)).toEqual({ ok: false, reason: "too-long" });
-    expect(backupRun(exhausting)).toEqual({ ok: false, reason: "too-long" });
+  // The provider has no cap of its own: cron-parser refuses more than 1024
+  // characters, or 256 values in a field, before it expands them.
+  it.each([
+    ["a long list of wildcards", exhausting],
+    ["wildcards within the length cron-parser takes", `${"*,".repeat(500)}* * * * *`],
+    ["steps within that length", `${"*/1,".repeat(250)}* * * * *`],
+    ["ranges within that length", `${"0-59,".repeat(200)}0 * * * *`],
+    ["a range past the field's values", "0-999999999999999 * * * *"],
+  ])("refuses %s without expanding it", (_, cron) => {
+    const heap = process.memoryUsage().heapUsed;
+    const started = performance.now();
+    expect(nextRun(cron, undefined)).toEqual({ ok: false, reason: "parse" });
+    expect(backupRun(cron)).toEqual({ ok: false, reason: "parse" });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(process.memoryUsage().heapUsed - heap).toBeLessThan(50_000_000);
   });
 
   it("reads six fields that list every value", () => {
@@ -46,7 +57,6 @@ describe("nextRun", () => {
     ]
       .map(([from, to]) => every(from!, to!))
       .join(" ");
-    expect(cron.length).toBeLessThan(MAX_CRON_LENGTH);
     expect(nextRun(cron, undefined).ok).toBe(true);
   });
 
@@ -56,15 +66,15 @@ describe("nextRun", () => {
   });
 
   it.each([
-    ["not a cron", notACron, "parse"],
-    ["a date", "2027-01-01T00:00:00Z", "parse"],
+    ["not a cron", notACron, "fields"],
+    ["a date", "2027-01-01T00:00:00Z", "fields"],
     ["the 31st of February or April", "0 0 31 2,4 *", "never"],
   ])("refuses %s", (_, cron, reason) => {
     expect(nextRun(cron, undefined)).toEqual({ ok: false, reason });
   });
 });
 
-describe("the releases' two parsers", () => {
+describe("what Dokploy takes", () => {
   it.each([
     ["a value listed twice", "5,5 * * * *", "repeated"],
     ["a value a * already holds", "*,5 * * * *", "repeated"],
@@ -73,14 +83,27 @@ describe("the releases' two parsers", () => {
     ["two fields", "* *", "fields"],
     ["one field", "*", "fields"],
     ["no field", " ", "fields"],
-    ["a last weekday in the day of month", "0 0 5L * *", "release"],
-    ["a hashed value, which only 5.11.0 reads", "H * * * *", "parse"],
-    ["a macro only 5.11.0 reads", "@weekdays", "parse"],
-    ["a macro neither reads", "@midnight", "parse"],
-    ["seven fields", "* * * * * * *", "parse"],
+    ["seven fields", "* * * * * * *", "fields"],
+    ["a last weekday in the day of month", "0 0 5L * *", "parse"],
+    ["a macro cron-parser does not have", "@midnight", "parse"],
+    ["a macro in upper case", "@DAILY", "parse"],
   ])("refuses %s, for a schedule and a backup", (_, cron, reason) => {
     expect(nextRun(cron, undefined)).toEqual({ ok: false, reason });
     expect(backupRun(cron)).toEqual({ ok: false, reason });
+  });
+
+  it.each(["H H * * *", "H(0-29) 3 * * *", "H/15 * * * *", "0,H 3 * * *", "0 0 31 H *"])(
+    "refuses %j, whose H Dokploy draws",
+    (cron) => {
+      expect(nextRun(cron, undefined)).toEqual({ ok: false, reason: "hashed" });
+      expect(backupRun(cron)).toEqual({ ok: false, reason: "hashed" });
+    },
+  );
+
+  it("counts the fields of a long text without splitting it whole", () => {
+    const heap = process.memoryUsage().heapUsed;
+    expect(nextRun("* ".repeat(5_000_000), undefined)).toEqual({ ok: false, reason: "fields" });
+    expect(process.memoryUsage().heapUsed - heap).toBeLessThan(50_000_000);
   });
 
   it("compares two expressions without the blanks around them", () => {
@@ -91,7 +114,6 @@ describe("the releases' two parsers", () => {
   it("says what to change in what an earlier version accepted", () => {
     expect(CRON_REFUSALS.fields).toContain("Write * for each leading field");
     expect(CRON_REFUSALS.repeated).toContain("Name each value once");
-    expect(CRON_REFUSALS.release).toContain("Write it with numbers");
   });
 
   it.each([
@@ -104,22 +126,15 @@ describe("the releases' two parsers", () => {
     " 0  3 * * * ",
     "@hourly",
     "@yearly",
+    "@weekdays",
   ])("reads %j", (cron) => {
     expect(nextRun(cron, "Europe/Berlin").ok).toBe(true);
   });
 
-  it("counts a run of either parser near a window", () => {
-    // 4.9.0 runs it on Sundays only, 5.11.0 every day.
-    const cron = "0 0 */1 * 0";
+  it("counts a run Dokploy's parser puts near a window", () => {
+    // `*/1` leaves the day of month restricted, so it runs every day.
     const saturday = Date.parse("2027-01-16T00:00:00Z");
-    expect(
-      CronParser.parseExpression(cron, { currentDate: new Date(saturday - 1), tz: "UTC" })
-        .next()
-        .getTime(),
-    ).not.toBe(saturday);
-    expect(runsBetween(cron, saturday, saturday)).toBe(true);
-    // One only the older parser reads is still read by it.
-    expect(runsBetween("0,0 3 * * *", saturday, saturday)).toBe(false);
+    expect(runsBetween("0 0 */1 * 0", saturday, saturday)).toBe(true);
   });
 });
 
@@ -130,6 +145,7 @@ describe("backupRun", () => {
     ["six fields with a fixed second", "0 30 2 * * *"],
     ["a fixed second other than 0", "30 * * * * *"],
     ["a macro", "@daily"],
+    ["Thursdays, whose name holds an H", "0 0 3 * * THU"],
   ])("accepts %s", (_, cron) => {
     expect(backupRun(cron).ok).toBe(true);
   });
@@ -142,8 +158,9 @@ describe("backupRun", () => {
   it.each([
     ["every ten seconds", "*/10 * * * * *", "sub-minute"],
     ["two seconds in a minute", "0,30 * * * * *", "sub-minute"],
-    ["the probe's saved non-cron", notACron, "parse"],
-    ["a date string", "2027-01-01T00:00:00Z", "parse"],
+    ["a macro that runs every second", "@secondly", "sub-minute"],
+    ["the probe's saved non-cron", notACron, "fields"],
+    ["a date string", "2027-01-01T00:00:00Z", "fields"],
     ["the 31st of February or April", "0 0 31 2,4 *", "never"],
   ])("refuses %s", (_, cron, reason) => {
     expect(backupRun(cron)).toEqual({ ok: false, reason });
@@ -171,6 +188,16 @@ describe("runsBetween", () => {
   it("counts a schedule it cannot read as having a run", () => {
     expect(runsBetween("not a cron", 0, 1)).toBe(true);
     expect(runsBetween(exhausting, 0, 1)).toBe(true);
+    // Dokploy no longer runs it, but a row an earlier release saved may hold it.
+    expect(runsBetween("0,0 3 * * *", 0, 1)).toBe(true);
+  });
+
+  it("counts a schedule whose times Dokploy drew as having a run", () => {
+    const [from, to] = [at("2026-01-01T03:00:01Z"), at("2026-01-01T03:00:02Z")];
+    expect(runsBetween("H H H * *", from, to)).toBe(true);
+    // Not a name with an H in it, nor a macro.
+    expect(runsBetween("0 3 * * thu", from, to)).toBe(false);
+    expect(runsBetween("@monthly", from, to)).toBe(false);
   });
 });
 
@@ -180,7 +207,7 @@ describe("runsBetweenInAnyZone", () => {
 
   it("counts a run of a panel set to another time zone", () => {
     // 09:00 in Tokyo is midnight UTC.
-    const tokyo = CronParser.parseExpression("0 9 * * *", {
+    const tokyo = CronExpressionParser.parse("0 9 * * *", {
       currentDate: new Date(midnight - 1),
       tz: "Asia/Tokyo",
     });
@@ -197,7 +224,7 @@ describe("runsBetweenInAnyZone", () => {
     ["New York in summer", "America/New_York"],
   ])("counts a run in %s", (_, tz) => {
     for (const day of ["2026-01-15T00:00:00Z", "2026-07-15T00:00:00Z"]) {
-      const tick = CronParser.parseExpression("7 3 * * *", {
+      const tick = CronExpressionParser.parse("7 3 * * *", {
         currentDate: new Date(at(day)),
         tz,
       })

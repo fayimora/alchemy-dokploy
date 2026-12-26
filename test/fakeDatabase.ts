@@ -7,7 +7,7 @@ import { refusal, type Reply } from "./fakeDokploy.ts";
 import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 
 // A Dokploy instance that keeps the database rows of one engine and their
-// Swarm services in memory and answers as Dokploy v0.31.4 does
+// Swarm services in memory and answers as Dokploy v0.32.0 does
 // (`probes/fixtures/databases/`): create adds the data mount row, deploy
 // builds the service from the row the way the engine's builder in
 // `utils/databases/` does, and every request is recorded. As probed for
@@ -74,19 +74,16 @@ interface EngineShape {
   readonly notFound: string;
   /** The columns `create` stores besides the common ones. */
   readonly columns: Record<string, unknown>;
-  /** The data path Dokploy's create gives the mount row on `version`. */
-  readonly mountPath: (image: string, version: string) => string;
+  /** The data path Dokploy's create gives the mount row. */
+  readonly mountPath: (image: string) => string;
   /** The env Dokploy builds before it appends the row's. */
   readonly env: (row: DbRow) => string;
   /** The entrypoint and arguments Dokploy gives the container, when it gives any. */
-  readonly command?: (
-    row: DbRow,
-    exec: boolean,
-  ) => { Command?: Array<string>; Args?: Array<string> };
+  readonly command?: (row: DbRow) => { Command?: Array<string>; Args?: Array<string> };
   readonly stopGracePeriod: number;
 }
 
-/** The Postgres major version Dokploy v0.31.13 and later read from an extension image's tag. */
+/** The Postgres major version Dokploy reads from an extension image's tag. */
 const familyMajor = (image: string) => {
   if (
     !/(?:^|\/)(?:postgis\/postgis|pgvector\/pgvector|timescale\/timescaledb)(?::|@|$)/.test(image)
@@ -100,18 +97,11 @@ const familyMajor = (image: string) => {
 };
 
 /**
- * Where Dokploy `version` mounts the data volume of a Postgres created
- * with `image`: `getMountPath` in `services/postgres.ts`, and from
- * v0.31.13 on in `utils/databases/mount-path.ts`, which also knows the
- * extension images.
+ * Where Dokploy mounts the data volume of a Postgres created with `image`
+ * (`getPostgresDataPath` in `utils/databases/mount-path.ts`).
  */
-export const postgresMountPath = (image: string, version: string) => {
-  const patch = /^v0\.31\.(\d+)$/.exec(version)?.[1];
-  const major = Number(
-    /postgres:(\d+)/.exec(image)?.[1] ??
-      (patch === undefined || Number(patch) >= 13 ? familyMajor(image) : undefined) ??
-      0,
-  );
+export const postgresMountPath = (image: string) => {
+  const major = Number(/postgres:(\d+)/.exec(image)?.[1] ?? familyMajor(image) ?? 0);
   return major >= 18 ? `/var/lib/postgresql/${major}/docker` : "/var/lib/postgresql/data";
 };
 
@@ -164,7 +154,7 @@ const SHAPES: Record<Engine, EngineShape> = {
     mountPath: () => "/data",
     env: (row) => `REDIS_PASSWORD="${row.databasePassword}"`,
     // `command || args` replaces the default entrypoint, even with no arguments.
-    command: (row, exec) =>
+    command: (row) =>
       row.command || row.args
         ? {
             ...(row.command ? { Command: row.command.split(" ") } : {}),
@@ -172,20 +162,16 @@ const SHAPES: Record<Engine, EngineShape> = {
           }
         : {
             Command: ["/bin/sh"],
-            Args: [
-              "-c",
-              `${exec ? "exec " : ""}redis-server --requirepass ${row.databasePassword}`,
-            ],
+            Args: ["-c", `exec redis-server --requirepass ${row.databasePassword}`],
           },
     stopGracePeriod: 10_000_000_000,
   },
 };
 
-/** A row of `engine` as Dokploy `version` creates it; `change` overrides any column. */
+/** A row of `engine` as Dokploy creates it; `change` overrides any column. */
 export const databaseRow = (
   engine: Engine,
   change: Partial<DbRow> & { appName: string },
-  version = "v0.31.4",
 ): DbRow => {
   const shape = SHAPES[engine];
   const id = change[ID_FIELDS[engine]] as string;
@@ -214,6 +200,8 @@ export const databaseRow = (
     networkSwarm: null,
     endpointSpecSwarm: null,
     networkIds: [],
+    shmSize: null,
+    logDriverSwarm: null,
     detachDokployNetwork: false,
     environment: {
       environmentId: ENVIRONMENT_ID,
@@ -227,7 +215,7 @@ export const databaseRow = (
         mountId: `m-${id}`,
         type: "volume",
         volumeName: `${change.appName}-data`,
-        mountPath: shape.mountPath(change.dockerImage ?? shape.image, version),
+        mountPath: shape.mountPath(change.dockerImage ?? shape.image),
       },
     ],
     ...change,
@@ -267,7 +255,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   /**
    * Remote servers by id. A Docker read with a `serverId` asks that
    * server's Docker, one without asks the Dokploy host's, as Dokploy
-   * v0.31.4 does (`services/docker.ts`, `routers/cluster.ts`). A server
+   * v0.32.0 does (`services/docker.ts`, `routers/cluster.ts`). A server
    * that cannot be reached answers every CLI read empty and
    * `cluster.getNodes` with a 500 (`remote/main/*.cut-one.json`).
    */
@@ -282,8 +270,8 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     ids: 0,
     tasks: 0,
     suffix: "x1y2z3",
-    /** The release Dokploy runs; from v0.32.0 on it starts Redis with `exec`. */
-    version: "v0.31.4",
+    /** The release `settings.getDokployVersion` answers. */
+    version: "v0.32.0",
   };
   /** Services whose newest task starts after this many more task listings. */
   const starting = new Map<string, number>();
@@ -382,7 +370,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
           ContainerSpec: {
             Image: row.dockerImage,
             Env: Redacted.value(env),
-            ...(shape.command?.(row, state.version === "v0.32.0") ?? {
+            ...(shape.command?.(row) ?? {
               ...(row.command ? { Command: row.command.split(" ") } : {}),
               ...(row.args?.length > 0 ? { Args: row.args } : {}),
             }),
@@ -493,21 +481,17 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
           .filter((column) => body[column] !== undefined)
           .map((column) => [column, body[column]]),
       );
-      const row = databaseRow(
-        engine,
-        {
-          [idField]: id,
-          appName: `${body.appName}-${state.suffix}`,
-          name: body.name,
-          description: body.description ?? null,
-          ...columns,
-          databasePassword: body.databasePassword,
-          dockerImage: body.dockerImage,
-          environmentId: body.environmentId,
-          serverId: body.serverId ?? null,
-        },
-        state.version,
-      );
+      const row = databaseRow(engine, {
+        [idField]: id,
+        appName: `${body.appName}-${state.suffix}`,
+        name: body.name,
+        description: body.description ?? null,
+        ...columns,
+        databasePassword: body.databasePassword,
+        dockerImage: body.dockerImage,
+        environmentId: body.environmentId,
+        serverId: body.serverId ?? null,
+      });
       rows.set(id, row);
       return ok({ ...row });
     },
@@ -767,7 +751,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       ids: 0,
       tasks: 0,
       suffix: "x1y2z3",
-      version: "v0.31.4",
+      version: "v0.32.0",
     });
   };
   /** Register the remote server `serverId`, reachable, with one node `node-remote`. */

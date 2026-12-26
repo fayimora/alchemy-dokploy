@@ -171,8 +171,8 @@ export const ApplicationDetail = Schema.Struct({
   memoryReservation: Schema.NullOr(Schema.String),
   cpuLimit: Schema.NullOr(Schema.String),
   cpuReservation: Schema.NullOr(Schema.String),
-  /** Since v0.31.5, a generated tmpfs outside the mount rows. */
-  shmSize: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Bytes for a generated /dev/shm tmpfs outside the mount rows. */
+  shmSize: Schema.NullOr(Schema.String),
   labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
   /** The kind of `modeSwarm`, or `null` when the row derives the mode from `replicas`. */
   modeSwarm: SwarmMode,
@@ -252,7 +252,7 @@ export type ApplicationDetail = typeof ApplicationDetail.Type;
  * whether a generated Service may own it and upload to it: where it runs,
  * its source and build columns, the env-file switch, delivery triggers, and
  * whether each Swarm override, mount, port or extra network is set. Every
- * v0.31.4 field is required. Later overrides are optional on older releases.
+ * field is required.
  * Columns that may hold secrets (`buildArgs`, `buildSecrets`, the registry
  * password and the source URLs) are read as
  * present or not; the env is decoded straight into `Redacted`. Fixture:
@@ -309,8 +309,8 @@ export const ServiceDetail = Schema.Struct({
   hasStopGracePeriodSwarm: Present,
   hasEndpointSpecSwarm: Present,
   hasUlimitsSwarm: Present,
-  hasShmSize: Schema.optionalKey(Present),
-  hasLogDriverSwarm: Schema.optionalKey(Present),
+  hasShmSize: Present,
+  hasLogDriverSwarm: Present,
   detachDokployNetwork: Schema.Boolean,
   /** How many extra networks, mounts and published ports; nothing else about them is kept. */
   networkCount: Count,
@@ -428,7 +428,7 @@ export const missingApplication = (applicationId: string) =>
  * - 401 `Invalid role`: `checkPermission` (`permission.ts:385,108-113`).
  * - 401 `You don't have access to this project`: `checkServiceAccess`
  *   (`permission.ts:389-394`).
- * - 401 `You don't have access to this environment`: from v0.32.0 on,
+ * - 401 `You don't have access to this environment`:
  *   `checkServiceCreationAccess`, right after `checkServiceAccess`.
  * - 401 `You need to use a server to create an application`: router lines
  *   103-111.
@@ -732,9 +732,9 @@ export const dropDeployment = (input: {
 
 /**
  * Delete an application with its ports, domains, deployment rows, queued
- * jobs and Swarm service. Dokploy swallows every cleanup error. From
- * v0.31.13 on it refuses first, before it deletes anything, while the
- * application's status is `running` (`R/application.ts` `delete`).
+ * jobs and Swarm service. Dokploy swallows every cleanup error. It
+ * refuses first, before it deletes anything, while the application's status is
+ * `running` (`R/application.ts` `delete`).
  */
 export const remove = (applicationId: string) =>
   DokployApplication.deleteApplication({ applicationId }).pipe(

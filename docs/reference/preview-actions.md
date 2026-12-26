@@ -2,8 +2,6 @@
 
 `deployPreview` deploys a preview of a [`Dokploy.Application`](resources/application.md) that a stack deployed. A preview is a second copy of the application, built from another Git branch or run from another image tag, with an address of its own. Call the action from a script, such as a CI job. Deploy never calls it.
 
-The action needs Dokploy v0.32.0 or later. On an earlier release, it fails with `DokployReleaseRequired` and sends nothing.
-
 ```ts
 const preview = yield* Dokploy.deployPreview(web, { branch: "feature/login" });
 yield* Effect.log(`${preview.url} (deployment ${preview.deployment.deploymentId})`);
@@ -39,7 +37,7 @@ A preview does not get the application's env or its published ports. Set the env
 
 A preview can mount the same volumes and host directories as the application. A program under test could then change or delete production data. The setting **Isolated volumes** prevents that: each preview gets its own empty volumes and no host directory.
 
-Dokploy v0.32.0 turns the setting on for new applications. It leaves the setting off for every application that existed before the upgrade. If the setting is off and the application has a volume or a bind mount, the action fails with `PreviewDataAtRisk` and sends nothing. To turn the setting on:
+Dokploy turns the setting on for new applications. The setting is off for every application from before the panel's upgrade to v0.32.0. If the setting is off and the application has a volume or a bind mount, the action fails with `PreviewDataAtRisk` and sends nothing. To turn the setting on:
 
 1. Open the application in the dashboard.
 2. Open its preview settings.

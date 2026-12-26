@@ -32,7 +32,7 @@ export const recordingDokploy = (routes: Record<string, Route>) => {
     "user.get": { status: 200, body: { organizationId: "org-1", role: "owner" } },
     "settings.isCloud": fixtureReply("settings.isCloud"),
     "settings.getWebServerSettings": { status: 200, body: { id: "instance-1" } },
-    "settings.getDokployVersion": { status: 200, body: "v0.31.4" },
+    "settings.getDokployVersion": { status: 200, body: "v0.32.0" },
     ...routes,
   };
   const client = HttpClient.make((request, url) =>

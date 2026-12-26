@@ -1,9 +1,7 @@
 import {
   createPrivateKey,
   createPublicKey,
-  generateKeyPair,
   type KeyObject,
-  randomBytes,
   randomUUID,
   sign,
   verify,
@@ -38,14 +36,11 @@ const TYPE = "Dokploy.SshKey";
 
 /**
  * The key pair: one generated, of the type given, or one given. Dokploy
- * generates it, except on v0.31.9 and v0.31.10, whose generation fails:
- * there the provider makes it in memory as Dokploy does, an RSA key of
- * 4096 bits or an Ed25519 key in OpenSSH format, commented `dokploy`.
- * A given pair must be in a format Dokploy accepts: the private key an
- * unencrypted OpenSSH key (`BEGIN OPENSSH PRIVATE KEY`) or a PKCS#1 RSA
- * PEM key (`BEGIN RSA PRIVATE KEY`), the public key an `ssh-ed25519` or
- * `ssh-rsa` line. The public key derived from the private one must be
- * the one given.
+ * generates it, an RSA key of 4096 bits or an Ed25519 key. A given pair must be
+ * in a format Dokploy accepts: the private key an unencrypted OpenSSH key
+ * (`BEGIN OPENSSH PRIVATE KEY`) or a PKCS#1 RSA PEM key
+ * (`BEGIN RSA PRIVATE KEY`), the public key an `ssh-ed25519` or `ssh-rsa` line.
+ * The public key derived from the private one must be the one given.
  */
 export type SshKeyMaterial =
   | { readonly generate: "ed25519" | "rsa" }
@@ -640,124 +635,6 @@ export const checkPair = (
   return Effect.void;
 };
 
-/**
- * The releases whose `sshKey.generate` fails: their build broke the import
- * of ssh2, which Dokploy generates keys with (fixed in Dokploy 7bd444bd4,
- * first released in v0.31.11).
- */
-const BROKEN_GENERATE: ReadonlySet<string> = new Set(["v0.31.9", "v0.31.10"]);
-
-// What Dokploy's `generateSSHKey` passes to ssh2 (`utils/filesystem/ssh.ts`).
-const GENERATED_COMMENT = "dokploy";
-const GENERATED_RSA_BITS = 4096;
-
-const uint32 = (value: number) => {
-  const out = Buffer.alloc(4);
-  out.writeUInt32BE(value);
-  return out;
-};
-
-/** Local key generation failed before the provider sent a create. */
-export class SshKeyGenerationFailed extends Data.TaggedError("Dokploy.SshKeyGenerationFailed")<{
-  readonly type: "rsa" | "ed25519";
-}> {
-  override get message() {
-    return `Could not generate an ${this.type} key locally. Check that Node supports this key type or supply a key pair. No key was sent to Dokploy.`;
-  }
-}
-
-/** Generate asynchronously: a 4096-bit RSA key can take several seconds. */
-const newKeyObject = (type: "rsa" | "ed25519") =>
-  new Promise<KeyObject>((resolve, reject) => {
-    const done = (error: Error | null, _public: KeyObject, privateKey: KeyObject) =>
-      error === null ? resolve(privateKey) : reject(error);
-    if (type === "rsa") generateKeyPair("rsa", { modulusLength: GENERATED_RSA_BITS }, done);
-    else generateKeyPair("ed25519", undefined, done);
-  });
-
-/**
- * A new pair in the format ssh2's `generateKeyPairSync` writes for
- * Dokploy: an unencrypted OpenSSH private key with the comment
- * `dokploy`, its base64 in lines of 64, and the public key line with the
- * same comment. node:crypto makes the key; this only encodes it. The
- * buffers holding private parts are zeroed once encoded; the strings
- * cannot be, and the private key is only ever held as `Redacted`.
- */
-const encodeGenerated = (key: KeyObject) => {
-  const jwk = key.export({ format: "jwk" });
-  const part = (value: string | undefined) => Buffer.from(value ?? "", "base64url");
-  const secrets: Array<Buffer> = [];
-  const secret = (data: Buffer) => {
-    secrets.push(data);
-    return data;
-  };
-  let type: PublicLine["type"];
-  let blob: Buffer;
-  let inner: Buffer;
-  if (jwk.kty === "OKP") {
-    type = "ssh-ed25519";
-    const pub = part(jwk.x);
-    blob = publicBlob.ed25519(pub);
-    const seedAndPublic = secret(Buffer.concat([secret(part(jwk.d)), pub]));
-    inner = Buffer.concat([
-      sshString(Buffer.from(type)),
-      sshString(pub),
-      secret(sshString(seedAndPublic)),
-    ]);
-  } else {
-    type = "ssh-rsa";
-    const [n, e] = [part(jwk.n), part(jwk.e)];
-    blob = publicBlob.rsa(e, n);
-    // OpenSSH's order: n, e, d, iqmp, p, q.
-    const privates = [jwk.d, jwk.qi, jwk.p, jwk.q].map((value) =>
-      secret(mpint(secret(part(value)))),
-    );
-    inner = Buffer.concat([sshString(Buffer.from(type)), mpint(n), mpint(e), ...privates]);
-  }
-  secrets.push(inner);
-  const comment = sshString(Buffer.from(GENERATED_COMMENT));
-  const checkInt = randomBytes(4);
-  const unpadded = 8 + inner.length + comment.length;
-  const padding = Buffer.from(Array.from({ length: (8 - (unpadded % 8)) % 8 }, (_, i) => i + 1));
-  const section = secret(Buffer.concat([checkInt, checkInt, inner, comment, padding]));
-  const bytes = secret(
-    Buffer.concat([
-      OPENSSH_MAGIC,
-      sshString(Buffer.from("none")),
-      sshString(Buffer.from("none")),
-      sshString(Buffer.alloc(0)),
-      uint32(1),
-      sshString(blob),
-      secret(sshString(section)),
-    ]),
-  );
-  const base64 = bytes.toString("base64");
-  for (const buffer of secrets) buffer.fill(0);
-  return {
-    privateKey: Redacted.make(
-      `-----BEGIN OPENSSH PRIVATE KEY-----\n${base64.match(/.{1,64}/g)!.join("\n")}\n-----END OPENSSH PRIVATE KEY-----\n`,
-    ),
-    publicKey: `${type} ${blob.toString("base64")} ${GENERATED_COMMENT}`,
-  };
-};
-
-/**
- * A new pair of `type`, in memory only: Dokploy's on a release whose
- * `sshKey.generate` works, this process's like Dokploy's otherwise. It
- * is checked as a given pair is, and is never logged or written to disk.
- */
-const generatePair = Effect.fn(function* (type: "rsa" | "ed25519") {
-  const version = yield* (yield* Target).version;
-  if (!BROKEN_GENERATE.has(version)) return yield* SshKeyApi.generate(type);
-  const failed = () => new SshKeyGenerationFailed({ type });
-  const pair = yield* Effect.tryPromise({
-    try: () => newKeyObject(type).then(encodeGenerated),
-    catch: failed,
-  });
-  yield* checkPair(Redacted.value(pair.privateKey), pair.publicKey).pipe(Effect.mapError(failed));
-  return pair;
-});
-
 const NOT_REDACTED = "must be a Redacted string, so it stays out of logs and plans.";
 
 /**
@@ -1185,7 +1062,7 @@ export const SshKeyProvider = () =>
       if (current === undefined) {
         // A generated private key lives only in memory and in Dokploy.
         const pair =
-          "generate" in desired.key ? yield* generatePair(desired.key.generate) : desired.key;
+          "generate" in desired.key ? yield* SshKeyApi.generate(desired.key.generate) : desired.key;
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it and this public key: never one
         // by its name.
@@ -1220,8 +1097,7 @@ export const SshKeyProvider = () =>
         const refused = Result.isFailure(sent) ? sent.failure : undefined;
         // The one refusal that proves no row was inserted.
         if (refused?._tag === "Dokploy.SshKeyInputRefused") return yield* refused;
-        // Before v0.31.11 the answer has no id. Use the same token lookup
-        // on every release, including after a lost answer.
+        // The row is found by its token, after a lost answer too.
         const made = yield* findAttempt(attempt);
         if (made === undefined) {
           // A 400 is an answer: Dokploy refused, and inserted nothing.

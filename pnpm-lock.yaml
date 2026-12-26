@@ -192,11 +192,8 @@ importers:
         specifier: 1.0.0-rc.25
         version: 1.0.0-rc.25(effect@4.2.1)
       cron-parser:
-        specifier: 4.9.0
-        version: 4.9.0
-      cron-parser-5:
-        specifier: npm:cron-parser@5.11.0
-        version: cron-parser@5.11.0
+        specifier: 5.11.0
+        version: 5.11.0
       dotenv:
         specifier: 16.4.5
         version: 16.4.5
@@ -1132,11 +1129,6 @@ packages:
   chokidar@5.0.0:
     resolution: {integrity: sha512-TQMmc3w+5AxjpL8iIiwebF73dRDF4fBIieAqGn9RGCWaEVwQ6Fb2cGe31Yns0RRIzii5goJ1Y7xbMwo1TxMplw==}
     engines: {node: '>= 20.19.0'}
-
-  cron-parser@4.9.0:
-    resolution: {integrity: sha512-p0SaNjrHOnQeR8/VnfGbmg9te2kfyYSQ7Sc/j/6DtPL3JQvKxmjO9TSjNFpujqV3vEYYBvNNvXSxzyksBWAx1Q==}
-    engines: {node: '>=12.0.0'}
-    deprecated: v4 is no longer maintained, upgrade to v5
 
   cron-parser@5.11.0:
     resolution: {integrity: sha512-xdyeE3iQWwgRPaS3DJfVD/ZJ5doAdR6xZ8nSXxwWhfupKAUJ32kJKSYGycYl7BWNWoZUXsXKnizs/GcR2DkHyA==}
@@ -2088,10 +2080,6 @@ snapshots:
   chokidar@5.0.0:
     dependencies:
       readdirp: 5.1.1
-
-  cron-parser@4.9.0:
-    dependencies:
-      luxon: 3.7.2
 
   cron-parser@5.11.0:
     dependencies:

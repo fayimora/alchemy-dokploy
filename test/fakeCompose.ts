@@ -463,7 +463,7 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
     ok((map.get(url.searchParams.get("id") ?? "") ?? []).map((id) => ({ [key]: id })));
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
-    "settings.getDokployVersion": () => ok("v0.31.4"),
+    "settings.getDokployVersion": () => ok("v0.32.0"),
     "registry.all": () => ok([]),
     "compose.create": (body) => {
       const composeId = `cmp${++state.ids}`;

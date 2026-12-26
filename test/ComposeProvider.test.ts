@@ -1085,26 +1085,23 @@ describe("Compose registry logins", () => {
     imagePrefix: null,
   });
 
-  const onRelease = (version: string) => {
+  const fresh = () => {
     fake.reset();
     fake.addServer(SERVER);
-    fake.intercepts["settings.getDokployVersion"] = () => ok(version);
   };
 
-  test.provider("checks every saved destination before a remote create from v0.31.6", (stack) =>
+  test.provider("checks every saved destination before a remote create", (stack) =>
     Effect.gen(function* () {
-      for (const [version, address] of [
-        ["v0.31.6", "localhost:5000"],
-        ["v0.31.7", "10.2.3.4"],
-        ["v0.31.8", "images.internal"],
-        ["v0.31.9", "169.254.1.2"],
-        ["v0.31.10", "registry"],
-        ["v0.31.11", "127.1:1234"],
-        ["v0.31.12", "http://private-user:secret@registry.example.com"],
-        ["v0.31.13", "registry"],
-        ["v0.32.0", "10.2.3.4"],
-      ] as const) {
-        onRelease(version);
+      for (const address of [
+        "localhost:5000",
+        "10.2.3.4",
+        "images.internal",
+        "169.254.1.2",
+        "registry",
+        "127.1:1234",
+        "http://private-user:secret@registry.example.com",
+      ]) {
+        fresh();
         fake.intercepts["registry.all"] = () =>
           ok([registry("hub", ""), registry("public", "ghcr.io"), registry("unsafe", address)]);
         const error = yield* Effect.flip(stack.deploy(remote()));
@@ -1121,16 +1118,11 @@ describe("Compose registry logins", () => {
     }),
   );
 
-  test.provider("does not list registries before v0.31.6 or on the Dokploy host", (stack) =>
+  test.provider("lists no registries for a Compose on the Dokploy host", (stack) =>
     Effect.gen(function* () {
-      onRelease("v0.31.4");
-      yield* stack.deploy(remote());
-      fake.intercepts["settings.getDokployVersion"] = () => ok("v0.31.5");
-      yield* stack.deploy(remote({ composeFile: file("b") }));
-      yield* stack.destroy();
-      fake.intercepts["settings.getDokployVersion"] = () => ok("v0.31.12");
+      fresh();
       yield* stack.deploy(declare());
-      expect(fake.count("compose.deploy")).toBe(3);
+      expect(fake.count("compose.deploy")).toBe(1);
       expect(fake.count("registry.all")).toBe(0);
       yield* stack.destroy();
     }),
@@ -1140,7 +1132,7 @@ describe("Compose registry logins", () => {
     "checks again before updates and before sending a rollout, never on delete",
     (stack) =>
       Effect.gen(function* () {
-        onRelease("v0.31.12");
+        fresh();
         fake.intercepts["registry.all"] = () =>
           ok([registry("hub", ""), registry("public", "registry.example.com:5000")]);
         yield* stack.deploy(remote());

@@ -602,27 +602,21 @@ describe("Postgres extension images", () => {
   const DIGEST = `@sha256:${"a1".repeat(32)}`;
   const PG18 = "pgvector/pgvector:0.8.7-pg18";
   const PG18_PATH = "/var/lib/postgresql/18/docker";
-  const NEEDS = "Creating pgvector, PostGIS or TimescaleDB on Postgres 18 or later";
-  /** A fresh fake on `version`. */
-  const on = (version: string) => {
-    fake.reset();
-    fake.state.version = version;
-  };
   const creates = () => fake.count("postgres.create");
   const deploys = () => fake.count("postgres.deploy") + fake.count("postgres.saveExternalPort");
 
-  for (const [version, image] of [
-    ["v0.31.13", `${PG18}${DIGEST}`],
-    ["v0.32.0", "pgvector/pgvector:pg18-trixie"],
-    ["v0.31.13", "postgis/postgis:18-3.6-alpine"],
-    ["v0.32.0", `timescale/timescaledb:latest-pg18${DIGEST}`],
-    ["v0.31.4", `pgvector/pgvector:0.8.7-pg17${DIGEST}`],
-    ["v0.31.4", "postgis/postgis:17-3.5"],
-    ["v0.31.4", "postgres:18.1-alpine"],
-  ] as const) {
-    test.provider(`creates ${image.replace(DIGEST, " with a digest")} on ${version}`, (stack) =>
+  for (const image of [
+    `${PG18}${DIGEST}`,
+    "pgvector/pgvector:pg18-trixie",
+    "postgis/postgis:18-3.6-alpine",
+    `timescale/timescaledb:latest-pg18${DIGEST}`,
+    `pgvector/pgvector:0.8.7-pg17${DIGEST}`,
+    "postgis/postgis:17-3.5",
+    "postgres:18.1-alpine",
+  ]) {
+    test.provider(`creates ${image.replace(DIGEST, " with a digest")}`, (stack) =>
       Effect.gen(function* () {
-        on(version);
+        fake.reset();
         const db = yield* stack.deploy(declare({ image }));
         expect(fake.bodies("postgres.create")).toEqual([
           expect.objectContaining({ dockerImage: image }),
@@ -652,7 +646,7 @@ describe("Postgres extension images", () => {
     const title = String(image).replace(DIGEST, " by digest only");
     test.provider(`refuses ${title} with no request`, (stack) =>
       Effect.gen(function* () {
-        on("v0.32.0");
+        fake.reset();
         const waiting = Effect.flatMap(Postgres("Up", props()), (up) =>
           declare({ image, environmentId: Output.map(up.environmentId, (id) => id) as never }),
         );
@@ -668,7 +662,7 @@ describe("Postgres extension images", () => {
 
   test.provider("deploys the image a scoped Config gave the check", (stack) =>
     Effect.gen(function* () {
-      on("v0.32.0");
+      fake.reset();
       process.env.ALCHEMY_TEST_PLAN_IMAGE = "my-org/postgres:17";
       // The accepted image under the declaration's provider, the other under the plan's.
       const image = Config.String("ALCHEMY_TEST_DECLARED_IMAGE").pipe(
@@ -684,62 +678,9 @@ describe("Postgres extension images", () => {
     }),
   );
 
-  for (const version of ["v0.31.4", "v0.31.12", "v0.31.13-rc.1"]) {
-    test.provider(`plans no create of a Postgres 18 one on ${version}`, (stack) =>
-      Effect.gen(function* () {
-        on(version);
-        const error = yield* Effect.flip(stack.deploy(declare({ image: PG18 })));
-        expect(error).toMatchObject({
-          _tag: "Dokploy.DokployReleaseRequired",
-          feature: NEEDS,
-          required: "v0.31.13",
-          version,
-        });
-        expect(fake.writes()).toEqual([]);
-        // The plan refused it, so nothing was recorded.
-        expect(yield* recorded(stack)).toBeUndefined();
-      }),
-    );
-  }
-
-  test.provider("sends no create on an old release for an attempt the plan resumes", (stack) =>
-    Effect.gen(function* () {
-      on("v0.31.12");
-      fake.state.nodes = 2;
-      yield* Effect.flip(stack.deploy(declare({ image: "pgvector/pgvector:pg17" })));
-      expect((yield* recorded(stack))?.status).toBe("creating");
-      fake.state.nodes = 1;
-      const error = yield* Effect.flip(stack.deploy(declare({ image: PG18 })));
-      expect(error).toMatchObject({ _tag: "Dokploy.DokployReleaseRequired", version: "v0.31.12" });
-      expect(fake.writes()).toEqual([]);
-      // The refused attempt still destroys.
-      yield* stack.destroy();
-      expect(yield* recorded(stack)).toBeUndefined();
-    }),
-  );
-
-  test.provider("recovers a create whose answer was lost, whatever the release is now", (stack) =>
-    Effect.gen(function* () {
-      on("v0.31.12");
-      once("postgres.create", (_body, _url, real) => {
-        real();
-        // As v0.31.13 would have created it, before a downgrade of the panel.
-        const row = fake.rows.get("pg1")!;
-        row.dockerImage = PG18;
-        row.mounts[0].mountPath = PG18_PATH;
-        return lost;
-      });
-      yield* Effect.flip(stack.deploy(declare({ image: "pgvector/pgvector:pg17" })));
-      const db = yield* stack.deploy(declare({ image: PG18 }));
-      expect(db).toMatchObject({ postgresId: "pg1", rollout: { image: PG18 } });
-      expect(creates()).toBe(1);
-      expect(deploys()).toBe(1);
-    }),
-  );
-
   test.provider("deploys nothing when the create mounts the volume on the old path", (stack) =>
     Effect.gen(function* () {
-      on("v0.31.13");
+      fake.reset();
       once("postgres.create", (_body, _url, real) => {
         const reply = real();
         fake.rows.get("pg1")!.mounts[0].mountPath = "/var/lib/postgresql/data";
@@ -760,7 +701,7 @@ describe("Postgres extension images", () => {
     "changes the digest and the extension version with one deploy each",
     (stack) =>
       Effect.gen(function* () {
-        on("v0.31.13");
+        fake.reset();
         yield* stack.deploy(declare({ image: "pgvector/pgvector:pg18" }));
         for (const image of [
           `pgvector/pgvector:pg18${DIGEST}`,
@@ -796,7 +737,7 @@ describe("Postgres extension images", () => {
 
   test.provider("switches no official Postgres to an extension image", (stack) =>
     Effect.gen(function* () {
-      on("v0.31.13");
+      fake.reset();
       yield* stack.deploy(declare({ image: "postgres:17.5" }));
       const before = fake.writes().length;
       const error = yield* Effect.flip(stack.deploy(declare({ image: "pgvector/pgvector:pg17" })));
@@ -808,22 +749,24 @@ describe("Postgres extension images", () => {
     }),
   );
 
-  for (const [created, adopted] of [
-    ["v0.31.13", true],
-    ["v0.31.12", false],
+  // Dokploy before v0.31.13 mounted these images on the old path, and the
+  // row keeps it through a panel upgrade.
+  for (const [mountPath, adopted] of [
+    [PG18_PATH, true],
+    ["/var/lib/postgresql/data", false],
   ] as const) {
     test.provider(
-      `${adopted ? "adopts" : "refuses to adopt"} a Postgres 18 one that ${created} created`,
+      `${adopted ? "adopts" : "refuses to adopt"} a Postgres 18 one whose row mounts ${mountPath}`,
       (stack) =>
         Effect.gen(function* () {
-          // The release connected now does not matter, only the row's mount.
-          on(adopted ? "v0.31.12" : "v0.31.13");
+          fake.reset();
           const image = `${PG18}${DIGEST}`;
-          const { mounts } = pgRow(
-            { postgresId: "pgx", appName: "legacy-db-abc123", dockerImage: image },
-            created,
-          );
-          seed({ dockerImage: image, mounts });
+          const { mounts } = pgRow({
+            postgresId: "pgx",
+            appName: "legacy-db-abc123",
+            dockerImage: image,
+          });
+          seed({ dockerImage: image, mounts: [{ ...mounts[0], mountPath }] });
           if (adopted) {
             const db = yield* stack.deploy(adopting({ image }));
             expect(db).toMatchObject({ claimed: true, adopted: true, rollout: { image } });

@@ -1,28 +1,39 @@
 # alchemy-dokploy documentation
 
-## Dokploy versions
+## Dokploy version
 
-The provider accepts the ten releases from v0.31.4 through v0.31.13, and v0.32.0. A later release requires a separate review. The unit tests cover all of them. The live results cited in these pages are for v0.31.4.
+This version of the provider supports Dokploy v0.32.0 only. The [table in the README](../README.md#status) lists the Dokploy release for each provider version. On another release, every write fails with [`UnsupportedDokployVersion`](reference/errors.md#credential-and-target-errors).
 
-- Starting with v0.31.5, only the instance owner can [create an organization](reference/resources/organization.md) on a self-hosted panel.
-- Starting with v0.31.6, [remote Compose deploys](reference/resources/compose.md#remote-servers) use every registry saved in the organization.
-- Starting with v0.31.8, Dokploy writes [database dumps](reference/resources/backup.md#folder) and [volume archives](reference/resources/volume-backup.md) under the prefix first. Old files stay where they are.
-- On v0.31.9 and v0.31.10, the provider [generates SSH keys](reference/resources/ssh-key.md) in memory because Dokploy's generator fails.
-- Starting with v0.31.13, Dokploy refuses to [delete an application](reference/resources/application.md#destroy) while it is being deployed, and [local monitoring](reference/resources/monitoring-configuration.md) runs as another service with other settings.
-- Starting with v0.31.13, you can create a [pgvector, PostGIS, or TimescaleDB database](reference/resources/postgres.md#extension-images) on Postgres 18 or later. Postgres 17 and earlier work on every supported release.
-- Starting with v0.32.0, a [notification](reference/resources/notification.md#projects) can be limited to projects, an [API key](reference/resources/api-key.md#access) can be limited in what it does, and a script can [deploy a preview](reference/preview-actions.md).
+The live results cited in these pages are for v0.31.4.
 
-### Upgrade a panel to v0.32.0
+## Upgrade to Dokploy v0.32.0
 
-Resources in state keep working after the upgrade. An unchanged stack plans no change. Check these points:
+These steps are for a stack that you deployed with provider v0.1.1 on Dokploy v0.31.4. Each provider version refuses to write to the other's release, so upgrade the panel and the provider together. Keep your state: the new provider uses it as it is, and an unchanged stack plans no change.
 
-- **Cron expressions.** Dokploy v0.32.0 no longer runs a schedule or backup whose expression names a value twice in one field, such as `*,5` or `0,7`. Change such an expression before the upgrade. The provider refuses it on every release. See the [rules for `cron`](reference/resources/schedule.md#props).
-- **Servers and schedules.** Dokploy v0.32.0 removes their descriptions, which held the ownership marker. The id in state is then the proof of ownership, so keep your state. Nuke finds no [schedules](reference/resources/schedule.md#nuke) on that release.
-- **Unfinished creates.** If a deploy of a [server](reference/resources/server.md#unconfirmed-creates) or a [schedule](reference/resources/schedule.md#writes) stopped in the middle of its create, deploy it again before the upgrade.
-- **API key.** The provider needs an API key with full access. Keys from before the upgrade have it.
+### Before you upgrade the panel
+
+Do these with provider v0.1.1:
+
+- **Finish every create.** If a deploy of a [server](reference/resources/server.md#unconfirmed-creates) or a [schedule](reference/resources/schedule.md#writes) stopped in the middle of its create, deploy it again until the deploy succeeds. If a server's deploy keeps failing with `ServerCreateUnconfirmed`, no server holds the create's token: remove the declaration, deploy, declare the server again, and deploy. Do not upgrade with an unfinished create. Dokploy v0.32.0 drops the field that holds the token, and then nothing shows which row the create made.
+- **Change cron expressions that v0.32.0 refuses.** Dokploy v0.32.0 no longer runs a schedule or backup whose expression names a value twice in one field, such as `*,5` or `0,7`. It also refuses to save fewer than five fields, such as `* *`. See the [rules for `cron`](reference/resources/schedule.md#props).
+- **Check the days of a cron that restricts two day fields.** If one of the two uses a step such as `*/1`, v0.32.0 can run the expression on other days. An example is `0 0 */1 * 0`, which ran on Sundays and now runs every day. Write `*` for a field that you do not restrict.
+- **Note where your backups are.** Dokploy v0.31.4 wrote [dumps](reference/resources/backup.md#folder) to `<database appName>/<prefix>/`, and v0.32.0 writes to `<prefix>/<database appName>/`. [Volume archives](reference/resources/volume-backup.md#folder) move the same way. Nothing moves the old files, and `listBackupFiles` does not list them. Copy them if you need them in the new folder.
+- **Check that no new folder is another backup's old folder.** The two parts of the path change places, so a backup of database `orders` with prefix `billing` moves into the old folder of database `billing` with prefix `orders`. The provider compares only the new folders. A backup with retention, which you can set in the dashboard, can then delete the other's old files. If two folders match, copy the old files elsewhere before you upgrade.
+
+### Upgrade
+
+1. Upgrade the panel to v0.32.0.
+2. Upgrade the provider to the version for v0.32.0.
+3. Run `pnpm exec alchemy plan`, read the plan, and deploy.
+
+### After the upgrade
+
+- **Servers and schedules.** Dokploy v0.32.0 removes their descriptions, which held the ownership marker. The id in state is now the only proof of ownership. `alchemy unsafe nuke` no longer finds [schedules](reference/resources/schedule.md#nuke).
 - **Redis.** A Redis keeps its old start command until its next deploy. The provider accepts both commands.
-- **Backups.** New dumps have [other file names](reference/resources/backup.md#files). Old dumps keep theirs, and `listBackupFiles` lists both.
 - **Previews.** Applications from before the upgrade share their volumes with their previews. Turn on [isolated volumes](reference/preview-actions.md#your-data) before you deploy a preview of one.
+- **Organizations.** Only the instance owner's API key can [create an organization](reference/resources/organization.md).
+- **Remote Compose services.** Each deploy logs the remote server in to [every registry saved in the organization](reference/resources/compose.md#remote-servers).
+- **Local monitoring.** Dokploy runs a new agent in place of the old service once someone sets up monitoring again. The [lookup](reference/resources/monitoring-configuration.md) no longer returns `port` or `containerRefreshRate`.
 - **Resource limit profiles.** The provider does not support them. See [Limitations](reference/limitations.md#applications).
 
 ## Tutorial

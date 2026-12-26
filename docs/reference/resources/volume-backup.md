@@ -141,12 +141,14 @@ Each deploy that runs the mount check also reads the volume's key again in the f
 
 ## Folder
 
-Through v0.31.7, Dokploy writes `<volume>-<time>.tar` under `<Compose appName>_<service>/<prefix>/`. Starting with v0.31.8, it writes under `<prefix>/<Compose appName>_<service>/`. Encrypted destinations add `.bin` to the file name. Old archives stay in their original folder.
+Dokploy writes `<volume>-<time>.tar` under `<prefix>/<Compose appName>_<service>/`. Encrypted destinations add `.bin` to the file name.
 
-With `prefix: "production/my-app"`, service `web`, and a Compose whose `appName` is `app-x1y2z3`, v0.31.7 writes to `app-x1y2z3_web/production/my-app/`, and v0.31.8 writes to `production/my-app/app-x1y2z3_web/`.
+With `prefix: "production/my-app"`, service `web`, and a Compose whose `appName` is `app-x1y2z3`, Dokploy writes to `production/my-app/app-x1y2z3_web/`.
+
+Dokploy before v0.31.8 wrote under `<Compose appName>_<service>/<prefix>/`. Those archives stay there after an upgrade of the panel.
 
 - Without a declared prefix, the provider generates one once per volume backup.
-- A declared prefix is checked for overlaps like any other folder, against database backups too. On v0.31.8 and later, a prefix such as `production/app-x1y2z3_web` puts this folder inside the folder of a backup of service `web` with prefix `production`, and the deploy fails.
+- A declared prefix is checked for overlaps like any other folder, against database backups too. A prefix such as `production/app-x1y2z3_web` puts this folder inside the folder of a backup of service `web` with prefix `production`, and the deploy fails.
 - The folder sits under the path that the destination's bucket field holds after the bucket's name.
 - The overlap check works as for [`Dokploy.Backup`](backup.md#overlap-check), with the failures `VolumeBackupFolderAtRisk` and `BackupInventoryIncomplete`.
 - The overlap check runs on every deploy, even one with nothing to change. It runs before the create, and again right before the write that enables the job.
@@ -249,7 +251,7 @@ The row must meet these conditions. Otherwise destroy fails and deletes nothing.
 
 Dokploy's delete leaves the job running. Destroy therefore runs these steps:
 
-1. It writes the row disabled and reads it back. It does so also when the row already reads disabled. A disable whose answer was lost may have saved the row before Dokploy cancelled the job. If Dokploy v0.32.0 would refuse the row's stored `schedule`, this write replaces it with `@daily`.
+1. It writes the row disabled and reads it back. It does so also when the row already reads disabled. A disable whose answer was lost may have saved the row before Dokploy cancelled the job. A row that an earlier Dokploy release saved can hold a `schedule` that Dokploy now refuses. This write replaces such a value with `@daily`.
 2. If the row is still enabled, destroy fails with `VolumeBackupDisableUnconfirmed` and does not delete the row.
 3. It deletes the row. A row that is still there after the delete fails with `VolumeBackupDeleteUnconfirmed`.
 
@@ -282,7 +284,7 @@ Under `RemovalPolicy.retain()`, the plan refuses the replacement with `VolumeBac
 
 1. The provider checks the live row, as in drift repair. A mismatch fails with `VolumeBackupOwnershipChanged` or `VolumeBackupDrifted`.
 2. It runs the checks for an enabling deploy. These cover the destination, the folder, the server and its node, and the mount.
-3. It checks the Dokploy release. An untested release fails with `UntestedDokployVersion` unless you set `DOKPLOY_ALLOW_UNTESTED_VERSION`.
+3. It checks the Dokploy release. Another release fails with [`UnsupportedDokployVersion`](../errors.md#credential-and-target-errors).
 4. Right before sending the run, it reads the remote server's node again. Then it reads the volume backup row with its nested Compose.
 
 Dokploy reads the destination and the Compose's server from the row when the run starts. The final row must still match the marker, target, folder, destination, retention, `turnOff`, and enabled state that the provider checked first. A mismatch fails with `VolumeBackupOwnershipChanged` or `VolumeBackupDrifted`. If the Compose no longer runs on the recorded server, the action fails with `VolumeBackupServerChanged`.

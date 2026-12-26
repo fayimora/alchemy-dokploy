@@ -342,24 +342,26 @@ describe("deployPreview", () => {
     }),
   );
 
-  it.effect("sends nothing before v0.32.0, to another target or for an unclaimed application", () =>
-    Effect.gen(function* () {
-      const fake = world();
-      fake.state.version = "v0.31.13";
-      expect(yield* Effect.flip(fake.run({ branch: "main" }))).toMatchObject({
-        _tag: "Dokploy.DokployReleaseRequired",
-        feature: "deployPreview",
-      });
-      fake.state.version = "v0.32.0";
-      const elsewhere = web({ target: { ...stamp, origin: "https://other.test" } });
-      expect(yield* Effect.flip(fake.run({ branch: "main" }, elsewhere))).toMatchObject({
-        _tag: "Dokploy.TargetMismatch",
-      });
-      expect(
-        yield* Effect.flip(fake.run({ branch: "main" }, web({ claimed: false }))),
-      ).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
-      expect(fake.creates()).toEqual([]);
-    }),
+  it.effect(
+    "sends nothing to an older Dokploy, to another target or for an unclaimed application",
+    () =>
+      Effect.gen(function* () {
+        const fake = world();
+        fake.state.version = "v0.31.13";
+        expect(yield* Effect.flip(fake.run({ branch: "main" }))).toMatchObject({
+          _tag: "Dokploy.UnsupportedDokployVersion",
+          version: "v0.31.13",
+        });
+        fake.state.version = "v0.32.0";
+        const elsewhere = web({ target: { ...stamp, origin: "https://other.test" } });
+        expect(yield* Effect.flip(fake.run({ branch: "main" }, elsewhere))).toMatchObject({
+          _tag: "Dokploy.TargetMismatch",
+        });
+        expect(
+          yield* Effect.flip(fake.run({ branch: "main" }, web({ claimed: false }))),
+        ).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
+        expect(fake.creates()).toEqual([]);
+      }),
   );
 
   for (const status of ["error", "cancelled"] as const) {

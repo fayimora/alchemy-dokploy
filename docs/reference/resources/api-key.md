@@ -59,7 +59,6 @@ The capabilities are `canCreateProjects`, `canDeleteProjects`, `canCreateEnviron
 
 Rules and errors:
 
-- `access` needs Dokploy v0.32.0 or later. An earlier release would ignore it and make a full-access key, so the provider fails with `DokployReleaseRequired` before it sends anything.
 - A custom role needs a Dokploy enterprise license, and the provider's user must be an owner or admin of the organization. Otherwise the create fails with `ApiKeyRoleRefused`. A key stops working if the license ends or the role is deleted.
 - A resource that does not exist or that the user cannot reach fails with `ApiKeyResourcesRefused`.
 - Dokploy makes the key first and limits it afterwards. The provider therefore reads the key back before it keeps the secret. If the read does not show the declared access, the provider deletes the key and fails with `ApiKeyAccessNotApplied`. The secret does not reach state, logs, or errors.

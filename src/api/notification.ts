@@ -383,7 +383,7 @@ export const update = <T extends ChannelType>(input: {
   readonly channel: ChannelOf<T>;
   /**
    * The projects whose events it reports, `null` for all. Left out, the
-   * stored scope stays; releases before v0.32.0 have none and drop it.
+   * stored scope stays.
    */
   readonly projectIds?: ReadonlyArray<string> | null;
 }) =>
@@ -469,10 +469,10 @@ export const NotificationDetail = Schema.Struct({
   ...NotificationHead,
   organizationId: Schema.String,
   /**
-   * The projects whose events it reports, `null` for all. Absent before
-   * Dokploy v0.32.0. Ids of deleted projects stay in it.
+   * The projects whose events it reports, `null` for all. Ids of deleted
+   * projects stay in it.
    */
-  projectIds: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
+  projectIds: Schema.NullOr(Schema.Array(Schema.String)),
   ...EventFields,
   ...ChannelIds,
   slack: ChannelRow({ channel: NullOrString }),

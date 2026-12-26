@@ -62,7 +62,7 @@ A first claim that goes wrong:
 - It has five fields separated by single spaces: minute, hour, day of month, month, and day of week.
 - Each field is a comma-separated list of `*`, numbers, and ranges.
 - A `*` or a range can take a step of at least 1, as in `*/15` or `8-18/2`. A single number cannot.
-- A field names each value once. Dokploy v0.32.0 refuses repeats such as `*,5` or `0,7`, so the provider refuses them on every release.
+- A field names each value once. Dokploy refuses repeats such as `*,5` or `0,7`.
 - It is at most 256 characters, and it must run at least once.
 - The provider refuses strings, aliases such as `@daily`, a seconds field, and dates that never come.
 

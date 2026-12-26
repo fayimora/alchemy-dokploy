@@ -21,7 +21,7 @@ const cache = yield* Dokploy.Redis("Cache", {
 
 ### Why only Alpine images
 
-Before v0.32.0, Dokploy starts Redis with `/bin/sh -c` and no `exec`. On Debian, the shell stays the parent process and takes Swarm's stop signal. Swarm then kills Redis before it writes its shutdown snapshot. A redeploy loses every write since the last snapshot. Dokploy v0.32.0 adds the `exec`, but a service that an earlier release started runs without it until its next deploy. The rule is therefore the same on every release.
+Dokploy before v0.32.0 started Redis with `/bin/sh -c` and no `exec`. On Debian, the shell stays the parent process and takes Swarm's stop signal. Swarm then kills Redis before it writes its shutdown snapshot. A redeploy loses every write since the last snapshot. Dokploy v0.32.0 adds the `exec`, but a service that an earlier release started runs without it until its next deploy.
 
 The live test writes a key without saving, changes the password, and reads the key back. `redis:7.4.7-alpine` kept the key, and `redis:7.4.7` lost it.
 
@@ -42,7 +42,7 @@ A release series is the major version.
 
 ## Password changes
 
-Dokploy starts Redis with `/bin/sh -c "redis-server --requirepass <password>"`, and from v0.32.0 on with `exec` before `redis-server`, so Redis reads the password only when it starts.
+Dokploy starts Redis with `/bin/sh -c "exec redis-server --requirepass <password>"`, so Redis reads the password only when it starts.
 
 - A password change writes the password to the row and deploys. The deploy restarts Redis stop-first, so Redis is down for the restart.
 - The provider never sends `changePassword`. Dokploy's `changePassword` for Redis changes the running process and the row, but not the task spec of the Swarm service. The arguments in that spec still carry the old password, so the next restart from the spec brings the old password back.
@@ -52,7 +52,7 @@ Dokploy starts Redis with `/bin/sh -c "redis-server --requirepass <password>"`, 
 ## Command line
 
 - Any stored `command` or `args` on the row replaces Dokploy's command line, even an empty argument list. It fails with `DatabaseUnsupported` (field `command` or `args`) before anything is written.
-- The running service must use one of Dokploy's two command lines exactly, but it can use a different password than the next deploy. An upgrade to v0.32.0 changes nothing until the next deploy, which gives the service the command line with `exec`.
+- The running service must use Dokploy's command line exactly, or the one without `exec` that Dokploy used before v0.32.0. It can use a different password than the next deploy. The next deploy gives the service the command line with `exec`.
 - Other arguments, such as `--dir` or `--dbfilename`, could keep the data off the volume. They fail with `DatabaseDataOutsideVolume` (field `args`) before anything is written.
 
 Redis writes its snapshot in the directory where it starts. Dokploy sets no working directory during a deploy, so the service must start in the image's `/data` directory. If the service sets another working directory, the provider fails with `DatabaseDataOutsideVolume` (field `workingDir`) before any write. If the service starts elsewhere after a deploy, the deploy fails with `DatabaseDeployFailed` (reason `config-changed`).

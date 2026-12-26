@@ -358,7 +358,6 @@ describe("Certificate create, update and destroy", () => {
       expect(create).toMatchObject({
         certificateData: first.certificate,
         privateKey: first.privateKey,
-        autoRenew: false,
         organizationId: "org-1",
       });
       expect(create.name).toMatch(TOKEN);

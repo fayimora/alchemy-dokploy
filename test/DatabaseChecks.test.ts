@@ -89,7 +89,7 @@ describe("Postgres images", () => {
     for (const image of images) {
       const parsed = parseImage(POSTGRES, image);
       expect(parsed?.series).toBe(series);
-      expect(POSTGRES.dataTarget(parsed!)).toBe(postgresMountPath(image, "v0.31.13"));
+      expect(POSTGRES.dataTarget(parsed!)).toBe(postgresMountPath(image));
     }
   });
 

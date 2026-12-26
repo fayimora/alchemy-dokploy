@@ -197,7 +197,13 @@ describe("isTestTelemetry", () => {
 });
 
 describe("isTestOrganization", () => {
-  const suite = { id: "m1", organizationId: "org-suite", userId: "u1", role: "owner" };
+  const suite = {
+    id: "m1",
+    organizationId: "org-suite",
+    userId: "u1",
+    role: "owner",
+    isInstanceOwner: true,
+  };
   const row = (id: string, name: string, ownerId = "u1") => ({ id, name, ownerId, members: [] });
   it("selects an organization of the suite's user by a test's name or a create token", () => {
     expect(isTestOrganization(row("o1", "alchemy-test-org-1"), suite)).toBe(true);
@@ -240,7 +246,13 @@ describe("deleteOrganization", () => {
     fakeDokploy({
       "user.get": {
         status: 200,
-        body: { id: "m1", organizationId: "org-suite", userId: "u1", role: "owner" },
+        body: {
+          id: "m1",
+          organizationId: "org-suite",
+          userId: "u1",
+          role: "owner",
+          isInstanceOwner: true,
+        },
       },
       "organization.delete": { status: 200, body: { success: true } },
     });

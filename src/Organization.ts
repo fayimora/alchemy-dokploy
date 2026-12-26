@@ -111,12 +111,11 @@ export class OrganizationInvalidProps extends Data.TaggedError("Dokploy.Organiza
 /**
  * The declaration asks for something this provider does not do: adopt an
  * existing organization, run on Dokploy Cloud, or create one with an API
- * key whose user Dokploy does not let create one: on v0.31.5 and later
- * anyone but the instance owner (`instanceOwner`), on v0.31.4 a member
- * (`role`). Nothing was written to Dokploy.
+ * key whose user is not the instance owner (`instanceOwner`). Nothing was
+ * written to Dokploy.
  */
 export class OrganizationUnsupported extends Data.TaggedError("Dokploy.OrganizationUnsupported")<{
-  readonly reason: "adoption" | "cloud" | "role" | "instanceOwner";
+  readonly reason: "adoption" | "cloud" | "instanceOwner";
 }> {
   override get message() {
     switch (this.reason) {
@@ -124,10 +123,8 @@ export class OrganizationUnsupported extends Data.TaggedError("Dokploy.Organizat
         return "Adopting an existing Dokploy organization is not supported, so nothing was written. Read it with Dokploy.Organization.lookup({ organizationId }) instead.";
       case "cloud":
         return "Dokploy Cloud is not supported for organizations, so nothing was written.";
-      case "role":
-        return "Creating a Dokploy organization needs an owner's or an admin's API key, so nothing was written.";
       case "instanceOwner":
-        return "Only the instance owner can create an organization on Dokploy v0.31.5 or later. Use the instance owner's API key. Nothing was written.";
+        return "Only the instance owner can create a Dokploy organization. Use the instance owner's API key. Nothing was written.";
     }
   }
 }
@@ -337,8 +334,7 @@ export const checkProps = Effect.fn(function* (props: OrganizationProps) {
  * schedules, and the stack's key cannot see inside the organization to
  * prove it empty. Existing organizations cannot be adopted; read one with
  * `Dokploy.Organization.lookup({ organizationId })`. Creating one needs
- * the instance owner's API key on Dokploy v0.31.5 and later, and an
- * owner's or an admin's on v0.31.4. Not on Dokploy Cloud.
+ * the instance owner's API key. Not on Dokploy Cloud.
  *
  * @example
  * ```typescript
@@ -486,28 +482,13 @@ const claim = Effect.fn(function* (
 });
 
 /**
- * v0.31.4 reports only the organization role. Keep its owner/admin check.
- * Later releases check instance ownership only for new organizations.
- */
-const admit = Effect.fn(function* (stamp: TargetStamp) {
-  if (stamp.instanceId === undefined) {
-    return yield* new OrganizationUnsupported({ reason: "cloud" });
-  }
-  const scope = yield* currentScope;
-  if (scope.isInstanceOwner === undefined && scope.role !== "owner" && scope.role !== "admin") {
-    return yield* new OrganizationUnsupported({ reason: "role" });
-  }
-  return scope;
-});
-
-/**
  * Check instance ownership after recovery. A change of instance owner
  * must not block recovery or updates to an organization the user owns.
  */
 const admitCreate = (scope: Scope) =>
-  scope.isInstanceOwner === false
-    ? Effect.fail(new OrganizationUnsupported({ reason: "instanceOwner" }))
-    : Effect.void;
+  scope.isInstanceOwner
+    ? Effect.void
+    : Effect.fail(new OrganizationUnsupported({ reason: "instanceOwner" }));
 
 /**
  * Bring the organization to the props: check it is not the key's own and
@@ -612,7 +593,10 @@ export const OrganizationProvider = () =>
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
-      const scope = yield* admit(stamp);
+      if (stamp.instanceId === undefined) {
+        return yield* new OrganizationUnsupported({ reason: "cloud" });
+      }
+      const scope = yield* currentScope;
       const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       let current: Identified | undefined =
         recorded?.organizationId === undefined ? undefined : recorded;
@@ -666,7 +650,7 @@ export const OrganizationProvider = () =>
           // So is Dokploy's own denial: it is checked before the insert,
           // as when the instance owner changed since the scope was read.
           if (refused._tag === "Dokploy.OrganizationCreateDenied") {
-            return yield* new OrganizationUnsupported({ reason: refused.reason });
+            return yield* new OrganizationUnsupported({ reason: "instanceOwner" });
           }
           const found = yield* findAttempt(token);
           if (found === undefined) return yield* new OrganizationCreateUnconfirmed({ fqn });

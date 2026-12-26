@@ -6,13 +6,7 @@ import type { WorkloadList } from "../api/environment.ts";
 import * as ProjectApi from "../api/project.ts";
 import * as UserApi from "../api/user.ts";
 import * as VolumeBackupApi from "../api/volumeBackup.ts";
-import {
-  folderOf,
-  storageOf,
-  type BackupLayout,
-  type Folder,
-  type Storage,
-} from "./BackupFolder.ts";
+import { folderOf, storageOf, type Folder, type Storage } from "./BackupFolder.ts";
 
 /**
  * The organization's backups could not all be read, so nothing that
@@ -107,7 +101,7 @@ const none = () => Effect.succeed([]);
  * outside Dokploy, or the same storage reached through another endpoint
  * spelling.
  */
-export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* (layout: BackupLayout) {
+export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
   const membership = yield* UserApi.get();
   if (membership.role !== "owner" && membership.role !== "admin") {
     return yield* new BackupInventoryIncomplete({ reason: "role" });
@@ -204,7 +198,7 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* (lay
     rows.push({
       ...row,
       bucketKey: storage.key,
-      folder: folderOf(service, prefix, storage.root, layout),
+      folder: folderOf(service, prefix, storage.root),
     });
   }
   return rows;

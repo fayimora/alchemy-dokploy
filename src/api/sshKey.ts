@@ -58,11 +58,10 @@ export type GeneratedPair = typeof GeneratedPair.Type;
 
 /**
  * Store a key pair. Dokploy requires `organizationId` but stores the
- * caller's organization. Through v0.31.10 the answer is empty
- * (`sshKey.create.with-organization.json`); v0.31.11 returns the row with
- * a blank private key. Discard either answer before tracing it and find the
- * row with {@link all}. Names are not unique. The private key is unwrapped
- * only into the request. Sent once, never retried.
+ * caller's organization. It answers the row with a blank
+ * private key. Discard the answer before tracing it and find the row with
+ * {@link all}. Names are not unique. The private key is unwrapped only into the
+ * request. Sent once, never retried.
  */
 export const create = (input: {
   readonly name: string;
@@ -103,7 +102,7 @@ export const update = (input: {
   );
 
 /**
- * Delete a key. From v0.31.7 Dokploy refuses deletion if a cloud server
+ * Delete a key. Dokploy refuses deletion if a cloud server
  * uses it. Otherwise it clears the application's and Compose service's
  * `customGitSSHKeyId` and the server's `sshKeyId` (`sshKey.remove.in-use.json`).
  * Sent once.

@@ -5,19 +5,16 @@ import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps organizations, members, invitations and the
-// API keys of one user in memory, and answers as Dokploy v0.31.4 does
-// (`probes/fixtures/org-a/`), or, once `instance.ownerId` is set, as
-// v0.31.5 and later do: `user.get` says whether the key's user owns the
+// API keys of one user in memory, and answers as Dokploy v0.32.0 does
+// (`probes/fixtures/org-a/`): `user.get` says whether the key's user owns the
 // instance, and only that user may create an organization (Dokploy's
-// `routers/organization.ts` and `routers/user.ts` at those tags). The
+// `routers/organization.ts` and `routers/user.ts`). The
 // calling key acts as {@link SCOPE}; an
 // API key minted here returns {@link KEY_CANARY} as its secret, and an
 // invitation id carries {@link INVITATION_CANARY}, so a test can search
-// for either. With `instance.version` at v0.32.0 a key keeps the `access` it
-// is made with, a custom role is refused unless `instance.roles` has it, as
+// for either. A key keeps the `access` it is made with, a custom role is refused unless `instance.roles` has it, as
 // is a resource other than `instance.resources`, and `user.get` lists each
-// key's access; an earlier release drops the field (`routers/user.ts`,
-// `services/api-key-access.ts`). Every request is recorded.
+// key's access (`routers/user.ts`, `services/api-key-access.ts`). Every request is recorded.
 
 export const KEY_CANARY = "alchemy-test-key-canary-5b0e";
 export const INVITATION_CANARY = "alchemy-test-invitation-canary-a91c";
@@ -89,10 +86,8 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
   /** Notifications that can deliver an invitation, by id, and those that cannot. */
   const channels = new Map<string, "email" | "other">();
   const intercepts: Record<string, Intercept> = {};
-  /** The instance owner of v0.31.5 and later; `undefined` answers as v0.31.4. */
   const instance = {
-    ownerId: undefined as string | undefined,
-    version: "v0.31.4",
+    ownerId: SCOPE.userId as string,
     /** The custom roles a license lets a key act with. */
     roles: [] as Array<string>,
     /** The projects, environments and services the user reaches. */
@@ -148,7 +143,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
     );
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
-    "settings.getDokployVersion": () => ok(instance.version),
+    "settings.getDokployVersion": () => ok("v0.32.0"),
     "user.get": () => {
       const caller = members.get(SCOPE.id)!;
       return ok({
@@ -158,9 +153,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
           email: SCOPE.email,
           apiKeys: [...apiKeys.values()].map(({ organizationId: _, ...key }) => key),
         },
-        ...(instance.ownerId === undefined
-          ? {}
-          : { isInstanceOwner: caller.userId === instance.ownerId }),
+        isInstanceOwner: caller.userId === instance.ownerId,
       });
     },
     "user.all": () => ok(inScope().map(memberWire)),
@@ -219,7 +212,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
       if (memberOf(organizationId, SCOPE.userId) === undefined) {
         return failure("user.createApiKey", 403, "You are not a member of this organization");
       }
-      const limits = instance.version === "v0.32.0" ? (body.access ?? null) : undefined;
+      const limits = body.access ?? null;
       if (limits?.type === "role" && !instance.roles.includes(limits.role)) {
         return failure(
           "user.createApiKey",
@@ -274,18 +267,11 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
     },
     "organization.create": (body) => {
       const caller = members.get(SCOPE.id)!;
-      if (instance.ownerId !== undefined && caller.userId !== instance.ownerId) {
+      if (caller.userId !== instance.ownerId) {
         return failure(
           "organization.create",
           403,
           "Only the instance owner can create an organization",
-        );
-      }
-      if (instance.ownerId === undefined && caller.role !== "owner" && caller.role !== "admin") {
-        return failure(
-          "organization.create",
-          403,
-          "Only the organization owner can create an organization",
         );
       }
       const id = next("organization");
@@ -409,8 +395,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     Object.assign(instance, {
-      ownerId: undefined,
-      version: "v0.31.4",
+      ownerId: SCOPE.userId,
       roles: [],
       resources: [],
     });

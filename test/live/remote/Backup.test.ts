@@ -8,7 +8,7 @@ import { Backup, listBackupFiles, runBackup } from "../../../src/index.ts";
 import { Postgres } from "../../../src/Postgres.ts";
 import { Project } from "../../../src/Project.ts";
 import { failure, liveTest, TEST_PREFIX } from "../helpers.ts";
-import { backupPath, getObject, listObjects, REGION } from "../s3.ts";
+import { backupFolder, getObject, listObjects, REGION } from "../s3.ts";
 import { liveDestinationOps, settleDestinations } from "./destinations.ts";
 import { guardRemote, withLedger } from "./fixtures.ts";
 import { remoteMinio, type RemoteMinioKeys } from "./minio.ts";
@@ -115,7 +115,7 @@ test.provider(
             // The run dumps on the server and uploads to the MinIO there.
             const run = yield* runBackup(backup);
             expect(run.deploymentId).toEqual(expect.any(String));
-            const { folder } = backupPath(pg.appName, backup.prefix);
+            const folder = backupFolder(pg.appName, backup.prefix);
             const objects = yield* listObjects(minio, remoteMinio.bucket, folder);
             expect(objects).toHaveLength(1);
             const dump = gunzipSync(yield* getObject(minio, remoteMinio.bucket, objects[0]!.key));

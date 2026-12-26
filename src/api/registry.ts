@@ -2,11 +2,9 @@ import * as DokployRegistry from "@distilled.cloud/dokploy/registry";
 import { Data, Effect, Schema } from "effect";
 import { query, queryNarrowed, whenNotFound } from "./operation.ts";
 
-// `registry.all` includes plaintext passwords on v0.31.4
-// (`deps-a/registry/registry.all.json`). From v0.31.5 it omits them, like
-// `registry.one`. No schema here names the password, so it is dropped while
-// decoding. Registries are only read: a write logs the whole Dokploy server
-// in to or out of the registry's host.
+// `registry.all` and `registry.one` omit the passwords. No schema here names
+// the password, so it is dropped while decoding. Registries are only read: a
+// write logs the whole Dokploy server in to or out of the registry's host.
 
 /** No registry with this id exists in the caller's organization. */
 export class RegistryNotFound extends Data.TaggedError("Dokploy.RegistryNotFound")<{

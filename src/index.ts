@@ -291,8 +291,7 @@ export { InvalidCredentials } from "./internal/InstanceUrl.ts";
 export { NukeOriginMismatch } from "./internal/NukeOrigin.ts";
 export { AbsenceNotConfirmed, ObjectGone } from "./internal/Gone.ts";
 export { DestroyUnfinished } from "./internal/StateRow.ts";
-export { TargetMismatch, UntestedDokployVersion } from "./internal/Target.ts";
-export { DokployReleaseRequired, type ReleaseFeature } from "./internal/Release.ts";
+export { TargetMismatch, UnsupportedDokployVersion } from "./internal/Target.ts";
 export {
   Domain,
   DomainAdoptionWithdrawn,
@@ -539,7 +538,6 @@ export {
 export {
   ScheduleDeleteUnconfirmed,
   ScheduleInvalidProps,
-  ScheduleNukeRemoteRefused,
   ScheduleOwnershipAmbiguous,
   ScheduleAttemptUnidentifiable,
   ScheduleOwnershipChanged,
@@ -579,7 +577,6 @@ export {
   SshKey,
   SshKeyCreateUnconfirmed,
   SshKeyDeleteUnconfirmed,
-  SshKeyGenerationFailed,
   SshKeyInUse,
   SshKeyInvalidProps,
   SshKeyMaterialChanged,
@@ -601,7 +598,6 @@ export {
   ServerAttemptUnidentifiable,
   ServerCreateUnconfirmed,
   ServerInvalidProps,
-  ServerMarkerBlocked,
   ServerNodeChanged,
   ServerNotVerified,
   ServerOwnershipAmbiguous,

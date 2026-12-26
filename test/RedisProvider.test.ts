@@ -91,38 +91,39 @@ describe("Redis", () => {
     }),
   );
 
-  for (const [title, before, after] of [
-    ["on Dokploy v0.32.0", "v0.32.0", "v0.32.0"],
-    ["across an upgrade to Dokploy v0.32.0", "v0.31.12", "v0.32.0"],
+  // Dokploy before v0.32.0 started Redis without `exec`, and a service keeps
+  // that command line through a panel upgrade, until its next deploy.
+  for (const [title, before] of [
+    ["", "exec "],
+    [" that an earlier Dokploy release started", ""],
   ] as const) {
-    test.provider(`deploys, plans no change, redeploys and is adopted ${title}`, (stack) =>
+    test.provider(`plans no change for, redeploys and adopts a Redis${title}`, (stack) =>
       Effect.gen(function* () {
-        fake.reset();
-        fake.state.version = before;
-        const first = yield* stack.deploy(declare());
-        const args = (secret: string, version: string) => [
+        const args = (secret: string, exec: string) => [
           "-c",
-          `${version === "v0.32.0" ? "exec " : ""}redis-server --requirepass ${secret}`,
+          `${exec}redis-server --requirepass ${secret}`,
         ];
-        const running = () => serviceOf(first).Spec.TaskTemplate.ContainerSpec.Args;
-        expect(running()).toEqual(args(PASSWORD, before));
-        // The service keeps its command line until its next deploy.
-        fake.state.version = after;
+        fake.reset();
+        const first = yield* stack.deploy(declare());
+        const running = () => serviceOf(first).Spec.TaskTemplate.ContainerSpec;
+        expect(running().Args).toEqual(args(PASSWORD, "exec "));
+        running().Args = args(PASSWORD, before);
         const writes = fake.writes().length;
         expect(yield* stack.deploy(declare())).toEqual(first);
         expect(fake.writes().length).toBe(writes);
-        expect(running()).toEqual(args(PASSWORD, before));
         const second = yield* stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) }));
         expect(fake.writes().slice(writes)).toEqual(["redis.update", "redis.deploy"]);
-        expect(running()).toEqual(args(NEW_PASSWORD, after));
+        expect(running().Args).toEqual(args(NEW_PASSWORD, "exec "));
         expect(second.rollout?.password).toBe(second.passwordRevision);
         yield* stack.destroy();
 
         // A Redis made in the dashboard, whichever command line it runs.
         fake.reset();
-        fake.state.version = before;
-        seed();
-        fake.state.version = after;
+        const row = seed();
+        serviceOf(row).Spec.TaskTemplate.ContainerSpec.Args = args(
+          row.databasePassword as string,
+          before,
+        );
         expect((yield* stack.deploy(adopting())).rollout).toBeDefined();
         expect(fake.writes()).toEqual(["redis.update"]);
       }),

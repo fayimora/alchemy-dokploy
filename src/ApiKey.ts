@@ -10,7 +10,6 @@ import { RequestFailed } from "./api/errors.ts";
 import * as OrganizationApi from "./api/organization.ts";
 import * as UserApi from "./api/user.ts";
 import { currentScope } from "./internal/OrgScope.ts";
-import { requireRelease } from "./internal/Release.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
@@ -75,9 +74,8 @@ export interface ApiKeyProps {
    */
   rateLimit?: ApiKeyRateLimit;
   /**
-   * Defaults to full access. Needs Dokploy v0.32.0; the provider refuses it
-   * on an earlier release, which would mint a full-access key. The provider
-   * itself needs a full-access key, so do not run it with one limited here.
+   * Defaults to full access. The provider itself needs a full-access key,
+   * so do not run it with one limited here.
    */
   access?: ApiKeyAccess;
 }
@@ -734,7 +732,6 @@ export const ApiKeyProvider = () =>
       yield* renamed(fqn);
       yield* typeChanged(fqn);
       const desired = isResolved(news) ? yield* checkProps(news as ApiKeyProps) : undefined;
-      if (desired?.access !== undefined) yield* requireRelease("ApiKey access");
       if (output === undefined) return undefined;
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
@@ -809,8 +806,6 @@ export const ApiKeyProvider = () =>
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
       if (stamp.instanceId === undefined) return yield* new ApiKeyUnsupported({ reason: "cloud" });
-      // An earlier release would drop the access and mint a full-access key.
-      if (desired.access !== undefined) yield* requireRelease("ApiKey access");
       const scope =
         recorded === undefined ? yield* currentScope : yield* checkIssuer(fqn, recorded);
       const organizationId = desired.organizationId ?? scope.organizationId;

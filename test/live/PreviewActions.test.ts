@@ -13,7 +13,7 @@ import {
   Project,
   type ApplicationAttributes,
 } from "../../src/index.ts";
-import { failure, liveTest, since032, TEST_PREFIX } from "./helpers.ts";
+import { failure, liveTest, TEST_PREFIX } from "./helpers.ts";
 
 const { test } = liveTest();
 
@@ -42,14 +42,6 @@ test.provider(
   (stack) =>
     Effect.gen(function* () {
       const app = (yield* stack.deploy(web())) as ApplicationAttributes;
-      if (!(yield* since032)) {
-        expect(yield* failure(deployPreview(app, { tag: "v1.10" }))).toMatchObject({
-          _tag: "Dokploy.DokployReleaseRequired",
-          feature: "deployPreview",
-        });
-        yield* stack.destroy();
-        return;
-      }
       const first = yield* deployPreview(app, { tag: "v1.10" });
       expect(first.url).toMatch(/^https?:\/\/preview-/);
       expect(first.deployment.finishedAt).not.toBeNull();

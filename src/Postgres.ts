@@ -24,8 +24,7 @@ export interface PostgresProps extends DatabaseProps {
    * version or operating system release. It must be the digest of that
    * tag: a build of another Postgres major version could keep its data
    * outside the volume. The tag must name the Postgres
-   * major version, from which Dokploy chooses the data directory. On
-   * Postgres 18 or later, creating one needs Dokploy v0.31.13 or later.
+   * major version, from which Dokploy chooses the data directory.
    *
    * After create the image keeps its repository, Postgres major version
    * and variant, and a version its tag states never goes down.
@@ -121,7 +120,7 @@ export const POSTGRES: DatabaseEngine<"postgres", "postgresId", PostgresProps> =
   // upgrade needs pg_upgrade. Before 10 it took two numbers.
   series: ([major]) => (major! >= 10 ? String(major) : undefined),
   // Each tag must give the major version that Dokploy reads from it when it
-  // mounts the data volume (`utils/databases/mount-path.ts`, v0.31.13).
+  // mounts the data volume (`utils/databases/mount-path.ts`, v0.32.0).
   families: [
     {
       repository: "pgvector/pgvector",
@@ -143,10 +142,6 @@ export const POSTGRES: DatabaseEngine<"postgres", "postgresId", PostgresProps> =
         "latest-pg<major> or <version>-pg<major>, optionally with an -oss suffix, such as timescale/timescaledb:2.32.3-pg18",
     },
   ],
-  createNeeds: ({ repository, series }) =>
-    repository !== "postgres" && Number(series) >= 18
-      ? "Creating pgvector, PostGIS or TimescaleDB on Postgres 18 or later"
-      : undefined,
   port: 5432,
   // Every image keeps its data in PGDATA: from Postgres 18 on, a directory
   // named for the major version.

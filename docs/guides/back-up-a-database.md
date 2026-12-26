@@ -29,7 +29,7 @@ Use this guide to dump a Postgres, MySQL, MariaDB, or Mongo database to an S3 bu
    ```
 
 2. For another engine, use `{ postgresId }`, `{ mariadbId }`, or `{ mongoId }` as `database`. For Mongo, also set `databaseName`.
-3. For MySQL, MariaDB, and Mongo, pass the database's `passwordRevision` as `databaseRevision`. The provider then reschedules the job with the new password after a password change.
+3. For MySQL, MariaDB, and Mongo, pass the database's `passwordRevision` as `databaseRevision`. The prop is required for these engines.
 4. Set `schedule` in the Dokploy panel's time zone. The official image uses UTC. See the [backup props](../reference/resources/backup.md#props).
 5. Deploy.
 

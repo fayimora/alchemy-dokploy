@@ -118,6 +118,8 @@ export const blankRow = (change: Record<string, unknown>) => ({
   networkSwarm: null,
   stopGracePeriodSwarm: null,
   endpointSpecSwarm: null,
+  shmSize: null,
+  logDriverSwarm: null,
   ulimitsSwarm: null,
   detachDokployNetwork: false,
   networkIds: [],
@@ -194,7 +196,7 @@ export const fakeService = () => {
     /** The organization the API key belongs to. */
     organizationId: "org-1",
     /** The Dokploy release the instance reports. */
-    version: "v0.31.4",
+    version: "v0.32.0",
     /** The Swarm nodes, as `swarm.getNodes` lists them. */
     nodes: [{ Status: "Ready", Availability: "Active" }] as Array<{
       Status: string;
@@ -624,7 +626,7 @@ export const fakeService = () => {
       onRows: undefined,
       beforeJob: undefined,
       organizationId: "org-1",
-      version: "v0.31.4",
+      version: "v0.32.0",
       nodes: [{ Status: "Ready", Availability: "Active" }],
       server: {},
       duringObserve: undefined,
