@@ -72,42 +72,32 @@ interface BackupCommonProps {
    * are.
    */
   prefix?: string;
-}
-
-interface WithRevision {
   /**
-   * The database's `passwordRevision` output. Dokploy reads the database's
-   * current password at each run, so a backup works without a current value
-   * here. A change of it only rewrites the backup.
+   * The database's `passwordRevision` output. No backup needs it: Dokploy
+   * reads the database's current password at each run. A change of it only
+   * rewrites the backup.
    */
-  databaseRevision: string | undefined;
+  databaseRevision?: string | undefined;
 }
 
 export type BackupProps = BackupCommonProps &
   (
     | {
-        database: { readonly postgresId: string };
-        /**
-         * Optional for Postgres, whose dump logs in over `localhost`
-         * without a password.
-         */
-        databaseRevision?: string | undefined;
+        database:
+          | { readonly postgresId: string }
+          | { readonly mysqlId: string }
+          | { readonly mariadbId: string };
         /** The database inside the server to dump. Default: the row's `databaseName`. */
         databaseName?: string;
       }
-    | (WithRevision & {
-        database: { readonly mysqlId: string } | { readonly mariadbId: string };
-        /** The database inside the server to dump. Default: the row's `databaseName`. */
-        databaseName?: string;
-      })
-    | (WithRevision & {
+    | {
         database: { readonly mongoId: string };
         /**
          * The database inside the server to dump. Required: a Mongo row
          * names none.
          */
         databaseName: string;
-      })
+      }
   );
 
 export interface BackupAttributes {
@@ -209,7 +199,6 @@ export type Backup = Resource<"Dokploy.Backup", BackupProps, BackupAttributes, n
  * const db = yield* Dokploy.MySQL("Db", { ... });
  * yield* Dokploy.Backup("Nightly", {
  *   database: { mysqlId: db.mysqlId },
- *   databaseRevision: db.passwordRevision,
  *   destinationId: Dokploy.Destination.lookup({ destinationId: "Abc123" }).destinationId,
  *   schedule: "0 3 * * *",
  * });

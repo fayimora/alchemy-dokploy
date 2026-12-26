@@ -1113,22 +1113,14 @@ describe("Backup refusals before any write", () => {
     }),
   );
 
-  it.effect("needs a databaseRevision for every engine but Postgres", () =>
+  it.effect("needs a databaseRevision for no engine", () =>
     Effect.gen(function* () {
       const rest = { destinationId: "d", schedule: "@daily" };
-      // @ts-expect-error MySQL needs the database's revision.
       const mysql: BackupProps = { ...rest, database: { mysqlId: "m" } };
-      // @ts-expect-error MariaDB needs the database's revision.
       const mariadb: BackupProps = { ...rest, database: { mariadbId: "m" } };
-      // @ts-expect-error Mongo needs the database's revision.
       const mongo: BackupProps = { ...rest, database: { mongoId: "m" }, databaseName: "app" };
       const postgres: BackupProps = { ...rest, database: { postgresId: "p" } };
-      const declared: BackupProps = {
-        ...rest,
-        database: { mysqlId: "m" },
-        databaseRevision: undefined,
-      };
-      for (const value of [mysql, mariadb, mongo, postgres, declared]) {
+      for (const value of [mysql, mariadb, mongo, postgres]) {
         expect(yield* checkProps(value)).toMatchObject({ enabled: true });
       }
     }),

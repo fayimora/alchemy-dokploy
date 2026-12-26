@@ -22,16 +22,14 @@ Use this guide to dump a Postgres, MySQL, MariaDB, or Mongo database to an S3 bu
    const db = yield* Dokploy.MySQL("Db", { ... });
    const nightly = yield* Dokploy.Backup("Nightly", {
      database: { mysqlId: db.mysqlId },
-     databaseRevision: db.passwordRevision,
      destinationId: Dokploy.Destination.lookup({ destinationId: "Abc123" }).destinationId,
      schedule: "0 3 * * *",
    });
    ```
 
 2. For another engine, use `{ postgresId }`, `{ mariadbId }`, or `{ mongoId }` as `database`. For Mongo, also set `databaseName`.
-3. For MySQL, MariaDB, and Mongo, pass the database's `passwordRevision` as `databaseRevision`. The prop is required for these engines.
-4. Set `schedule` in the Dokploy panel's time zone. The official image uses UTC. See the [backup props](../reference/resources/backup.md#props).
-5. Deploy.
+3. Set `schedule` in the Dokploy panel's time zone. The official image uses UTC. See the [backup props](../reference/resources/backup.md#props).
+4. Deploy.
 
 ## Run a backup now
 

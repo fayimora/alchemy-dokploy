@@ -6,7 +6,6 @@ A scheduled dump of a Postgres, MySQL, MariaDB, or Mongo database to an S3 desti
 const db = yield* Dokploy.MySQL("Db", { ... });
 yield* Dokploy.Backup("Nightly", {
   database: { mysqlId: db.mysqlId }, // or { postgresId }, { mariadbId }, { mongoId }
-  databaseRevision: db.passwordRevision,
   destinationId: Dokploy.Destination.lookup({ destinationId: "Abc123" }).destinationId,
   schedule: "0 3 * * *",
   databaseName: "app", // defaults to the database's; required for Mongo
@@ -25,12 +24,7 @@ These schedules fail with `BackupInvalidProps`:
 - An expression with no next run.
 - An expression that can run more than once a minute.
 
-`databaseRevision` takes the database's `passwordRevision`.
-
-- Dokploy reads the database's current password at each run. A backup keeps working after a password change, whatever `databaseRevision` holds.
-- A new revision rewrites the backup. Nothing else depends on it.
-- `databaseRevision` is required for MySQL, MariaDB, and Mongo, whose dumps log in with a password.
-- `databaseRevision` is optional for Postgres, whose dump logs in over `localhost`.
+`databaseRevision` is optional, and no backup needs it. Dokploy reads the database's current password at each run, so a backup keeps working after a password change. If you pass the database's `passwordRevision`, a password change also rewrites the backup.
 
 `prefix` is optional. It names the folder under which Dokploy writes the dumps. See [Folder](#folder) for where Dokploy puts it.
 
