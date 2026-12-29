@@ -873,6 +873,76 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
   );
 });
 
+describe("TelemetryProvider credentials that were never stored", () => {
+  const { apiKey: _, ...keyless } = loki();
+  const rotated = loki({ apiKey: secret("rotated") });
+  const renamed = { name: "alchemy-test-renamed" };
+
+  for (const [what, first, refused] of [
+    ["an added key", keyless, loki()],
+    ["a rotated key", loki(), rotated],
+  ] as const) {
+    test.provider(`renames a bound provider after it refused ${what}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare(first));
+        fake.bound.add("telemetry-1");
+        const { keySentTo } = (yield* recorded(stack))!.attr;
+        expect(yield* Effect.flip(stack.deploy(declare(refused)))).toMatchObject({
+          _tag: "Dokploy.TelemetryProviderInUse",
+        });
+        expect((yield* recorded(stack))!.attr.keySentTo).toEqual(keySentTo);
+        const logs = yield* stack.deploy(declare({ ...first, ...renamed }));
+        expect(logs.name).toBe(renamed.name);
+        expect(fake.sent.at(-1)!.procedure).toBe("telemetryProvider.one");
+        // Once nothing uses it, the refused key is still sent.
+        fake.bound.clear();
+        yield* stack.deploy(declare({ ...refused, ...renamed }));
+        expect(fake.telemetry.get("telemetry-1")!.apiKey).toBe(Redacted.value(refused.apiKey!));
+      }),
+    );
+
+    test.provider(`renames a bound provider after Dokploy answered 400 to ${what}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare(first));
+        once("telemetryProvider.update", () => failure("telemetryProvider.update", 400, "refused"));
+        yield* Effect.flip(stack.deploy(declare(refused)));
+        fake.bound.add("telemetry-1");
+        expect((yield* stack.deploy(declare({ ...first, ...renamed }))).name).toBe(renamed.name);
+        fake.bound.clear();
+      }),
+    );
+  }
+
+  test.provider("sends a key elsewhere that a refused create did not store", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("telemetryProvider.create", () => failure("telemetryProvider.create", 400, "refused"));
+      yield* Effect.flip(stack.deploy(declare()));
+      const endpoint = "http://127.0.0.1:2/loki";
+      yield* stack.deploy(declare(loki({ endpoint })));
+      expect(fake.telemetry.get("telemetry-1")!.endpoint).toBe(endpoint);
+    }),
+  );
+
+  test.provider("sends a rotated key again when its answer was lost, bound or not", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("telemetryProvider.update", () => lost);
+      yield* Effect.flip(stack.deploy(declare(rotated)));
+      fake.bound.add("telemetry-1");
+      expect(yield* Effect.flip(stack.deploy(declare({ ...rotated, ...renamed })))).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderInUse",
+      });
+      fake.bound.clear();
+      yield* stack.deploy(declare(rotated));
+      expect(fake.telemetry.get("telemetry-1")!.apiKey).toBe(Redacted.value(rotated.apiKey!));
+    }),
+  );
+});
+
 describe("TelemetryProvider drift repair", () => {
   const repair = driftWith(layer, Drift.repair);
 

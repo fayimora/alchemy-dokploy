@@ -819,6 +819,8 @@ const converge = Effect.fn(function* (input: {
   readonly current: Recorded & { readonly telemetryProviderId: string };
   readonly desired: Desired;
   readonly owner: Owner;
+  /** Where writes sent the credentials so far. */
+  readonly sent: ReadonlyArray<KeySent> | undefined;
   /** Whether `apiKey` or `apiSecret` may differ from what Dokploy holds. */
   readonly secretsChanged: boolean;
 }) {
@@ -938,21 +940,28 @@ const converge = Effect.fn(function* (input: {
     );
   }
   const settled = dropped.length > 0 ? { ...current, extraConfigReset: true } : current;
-  const adds = ships && (!sameType || credentials.some((field) => !held.includes(field)));
-  if (adds) {
-    // Recorded before it is sent: with the answer lost, only this says that
-    // Dokploy may hold a credential a later declaration leaves out.
-    yield* checkpoint({
+  const adds = !sameType || credentials.some((field) => !held.includes(field));
+  if (ships) {
+    // Recorded once nothing here refuses the write, and before it is sent:
+    // with the answer lost, only this says where the credentials may sit,
+    // and which Dokploy may hold that a later declaration leaves out. Where
+    // state cannot record it, as in drift repair, they go only where it
+    // records they were sent.
+    const saved = yield* checkpoint({
       ...settled,
-      credentialsSent: sendingCredentials(live.providerType, held, desired),
+      keySentTo: sending(input.sent, desired),
+      ...(adds ? { credentialsSent: sendingCredentials(live.providerType, held, desired) } : {}),
     } as Recorded);
+    if (!saved && !alreadySent(input.sent, desired)) {
+      return yield* new TelemetryProviderKeyUnrecorded({ fqn: input.fqn });
+    }
   }
   // Dokploy's update is partial: a write that ships nothing new sends the
   // name alone, so it never restores a credential rotated in the dashboard.
   yield* write(ships ? fieldsOf(desired, expected) : { name: desired.name }, attributes).pipe(
     // A 400 is an answer: Dokploy refused, and stored nothing.
     Effect.tapErrorTag("Dokploy.RequestFailed", (error) =>
-      adds && error.reason === "BadRequest" ? checkpoint(settled as Recorded) : Effect.void,
+      ships && error.reason === "BadRequest" ? checkpoint(settled as Recorded) : Effect.void,
     ),
   );
   const fields = unapplied(yield* readLive, desired, expected);
@@ -1085,16 +1094,7 @@ export const TelemetryProviderProvider = () =>
         yield* checkpoint({ target: stamp, keySentTo: sent });
       }
       yield* refuseCredentialAtNewUrl(fqn, sent, desired);
-      const keySentTo = sending(sent, desired);
       const owner = yield* currentOwner(fqn);
-      // Recorded before the write that sends the credentials. Where state
-      // cannot record it, as in drift repair, they go only where it records
-      // they were sent.
-      const recordSending = Effect.fn(function* (attr: Recorded) {
-        if (!(yield* checkpoint(attr)) && !alreadySent(sent, desired)) {
-          return yield* new TelemetryProviderKeyUnrecorded({ fqn });
-        }
-      });
       let current =
         recorded?.telemetryProviderId === undefined
           ? undefined
@@ -1103,8 +1103,8 @@ export const TelemetryProviderProvider = () =>
       if (current === undefined && recorded !== undefined) {
         const found = yield* findAttempt(recorded);
         if (found !== undefined) {
-          current = { ...attributesOf(found, recorded), attempt: recorded.attempt, keySentTo };
-          yield* recordSending(current);
+          current = attributesOf(found, recorded);
+          yield* checkpoint(current);
           created = true;
         }
       }
@@ -1122,26 +1122,29 @@ export const TelemetryProviderProvider = () =>
             desired,
           ),
         };
+        const keySentTo = sending(sent, desired);
         const attempt: TelemetryProviderAttempt = { attempt: token, target: stamp, keySentTo };
         yield* target.assertWritable;
         if (!(yield* checkpoint({ ...attempt, credentialsSent }))) {
           return yield* new TelemetryProviderRepairNeedsDeploy({ fqn, step: "create" });
         }
         // Disabled until the full write, so nothing bound to it ships yet.
-        const sent = yield* Effect.result(
+        const answer = yield* Effect.result(
           TelemetryApi.create({
             ...fieldsOf(desired, attemptText(token)),
             enabled: false,
           }),
         );
-        const made = Result.isSuccess(sent) ? sent.success : yield* findAttempt(attempt);
+        const made = Result.isSuccess(answer) ? answer.success : yield* findAttempt(attempt);
         if (made === undefined) {
-          const refused = Result.isFailure(sent) ? sent.failure : undefined;
+          const refused = Result.isFailure(answer) ? answer.failure : undefined;
           // A 400 is an answer: Dokploy refused, and inserted nothing.
           if (refused?._tag === "Dokploy.RequestFailed" && refused.reason === "BadRequest") {
-            yield* checkpoint(
-              earlier === undefined ? attempt : { ...attempt, credentialsSent: earlier },
-            );
+            yield* checkpoint({
+              ...attempt,
+              keySentTo: sent ?? [],
+              ...(earlier === undefined ? {} : { credentialsSent: earlier }),
+            });
             return yield* refused;
           }
           return yield* new TelemetryProviderCreateUnconfirmed({ fqn });
@@ -1156,7 +1159,7 @@ export const TelemetryProviderProvider = () =>
         current = {
           ...attributesOf(
             made,
-            Result.isSuccess(sent)
+            Result.isSuccess(answer)
               ? { target: stamp, credentials: credentialsOf(desired) }
               : { target: stamp, credentialsSent },
           ),
@@ -1166,19 +1169,27 @@ export const TelemetryProviderProvider = () =>
         };
         yield* checkpoint(current);
         created = true;
-      } else if (!created) {
-        current = { ...current, keySentTo };
-        yield* recordSending(current);
       }
       // A credential write whose answer was lost may have landed, so the
-      // declared credentials are sent again, never the name alone.
+      // declared credentials are sent again, never the name alone. The last
+      // props may be ones that were refused, so they count only for a row
+      // whose state does not record what was sent.
       const secretsChanged =
         created ||
         olds === undefined ||
         unconfirmedWrite(sent, desired) ||
-        !sameSecret(olds.apiKey, news.apiKey) ||
-        !sameSecret(olds.apiSecret, news.apiSecret);
-      return yield* converge({ fqn, instanceId, current, desired, owner, secretsChanged }).pipe(
+        (recorded?.keySentTo === undefined
+          ? !sameSecret(olds.apiKey, news.apiKey) || !sameSecret(olds.apiSecret, news.apiSecret)
+          : !alreadySent(sent, desired));
+      return yield* converge({
+        fqn,
+        instanceId,
+        current,
+        desired,
+        owner,
+        sent,
+        secretsChanged,
+      }).pipe(
         Effect.catchTag("Dokploy.ObjectGone", (error) => failGone(fqn, TYPE, instanceId, error)),
       );
     }),
