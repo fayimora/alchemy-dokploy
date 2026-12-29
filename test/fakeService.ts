@@ -23,7 +23,7 @@ import {
   serverDaemon,
 } from "./fakeDocker.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { ok, recordingDokploy } from "./recordingDokploy.ts";
+import { intercepted, ok, recordingDokploy } from "./recordingDokploy.ts";
 
 // A fake Dokploy for generated Services: application rows and domains over
 // HTTP, as `application.one` and `domain.*` answer, and the rollout reads
@@ -383,16 +383,12 @@ export const fakeService = () => {
 
   const log: Array<string> = [];
   const WRITE = /^(application|domain)\.(create|update|delete)$/;
-  const wired = Object.fromEntries(
-    Object.entries(real).map(([procedure, answer]) => [
-      procedure,
-      (body: any, url: URL) => {
-        if (WRITE.test(procedure)) log.push(procedure);
-        const intercept = intercepts[procedure];
-        if (intercept === undefined) return answer(body, url);
-        return intercept(body, url, () => answer(body, url));
-      },
-    ]),
+  const wired = intercepted(
+    real,
+    () => intercepts,
+    (procedure) => {
+      if (WRITE.test(procedure)) log.push(procedure);
+    },
   );
   const http = recordingDokploy(wired);
 

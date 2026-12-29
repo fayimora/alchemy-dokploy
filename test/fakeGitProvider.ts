@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import type { GitProviderType } from "../src/api/gitProvider.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { EMPTY, fakeServices, intercepted, lost, type Intercept } from "./fakeReferences.ts";
-import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
+import { EMPTY, fakeServices, lost, type Intercept } from "./fakeReferences.ts";
+import { intercepted, ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -254,7 +254,7 @@ export const fakeGitProvider = (routes: Record<string, Route> = {}) => {
     },
   };
 
-  const fake = recordingDokploy({ ...intercepted(real, intercepts), ...routes });
+  const fake = recordingDokploy({ ...intercepted(real, () => intercepts), ...routes });
   /** Every request that changes a connection, by procedure. */
   const writes = () =>
     fake.sent

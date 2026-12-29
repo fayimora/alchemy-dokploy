@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { fakeServices, intercepted, lost, type Intercept } from "./fakeReferences.ts";
-import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
+import { fakeServices, lost, type Intercept } from "./fakeReferences.ts";
+import { intercepted, ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -50,7 +50,7 @@ export const fakeRegistry = (routes: Record<string, Route> = {}) => {
     "registry.all": () => ok([...registries.values()]),
   };
 
-  const fake = recordingDokploy({ ...intercepted(real, intercepts), ...routes });
+  const fake = recordingDokploy({ ...intercepted(real, () => intercepts), ...routes });
   const reset = () => {
     services.reset();
     registries.clear();

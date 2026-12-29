@@ -52,6 +52,30 @@ export const onceOn =
   };
 
 /**
+ * Answer each procedure of `real` through its intercept, if a test set
+ * one, so the test can lose an answer or change a row first. `intercepts`
+ * is read on each request, so it may belong to a fake built from these
+ * routes. `observe` sees each request before its intercept does.
+ */
+export const intercepted = (
+  real: Record<string, (body: any, url: URL) => Reply>,
+  intercepts: () => Record<string, Intercept>,
+  observe?: (procedure: string, url: URL) => void,
+): Record<string, Route> =>
+  Object.fromEntries(
+    Object.entries(real).map(([procedure, answer]) => [
+      procedure,
+      (body: any, url: URL) => {
+        observe?.(procedure, url);
+        const intercept = intercepts()[procedure];
+        return intercept === undefined
+          ? answer(body, url)
+          : intercept(body, url, () => answer(body, url));
+      },
+    ]),
+  );
+
+/**
  * A fake Dokploy that resolves to {@link stamp} and answers each procedure
  * from `routes`, recording every request with its body. Nothing leaves the
  * process.

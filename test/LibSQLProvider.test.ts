@@ -11,7 +11,7 @@ import { appliedThenLost } from "./databaseProvider.ts";
 import { ENVIRONMENT_ID, fakeDatabase, PROJECT_ID, type Intercept } from "./fakeDatabase.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { destroyFailure, driftWith, recordedAt } from "./providerHarness.ts";
-import { ok, onceOn } from "./recordingDokploy.ts";
+import { intercepted, ok, onceOn } from "./recordingDokploy.ts";
 
 // `Dokploy.LibSQL` driven by the Alchemy engine. LibSQL's rows live here,
 // answered as Dokploy v0.31.4 does (`probes/fixtures/databases/libsql.*`):
@@ -164,17 +164,7 @@ const containerSpec = (appName: string) =>
 
 const fake = fakeDatabase(
   "redis",
-  Object.fromEntries(
-    Object.entries(real).map(([procedure, answer]) => [
-      procedure,
-      (body: any, url: URL) => {
-        const intercept = intercepts[procedure];
-        return intercept === undefined
-          ? answer(body, url)
-          : intercept(body, url, () => answer(body, url));
-      },
-    ]),
-  ),
+  intercepted(real, () => intercepts),
 );
 
 const layer = () =>

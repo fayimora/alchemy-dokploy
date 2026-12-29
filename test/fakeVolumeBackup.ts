@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { composeRow, fakeCompose, lost, type Intercept } from "./fakeCompose.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
-import { ok } from "./recordingDokploy.ts";
+import { intercepted, ok } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -343,17 +343,7 @@ export const fakeVolumeBackup = () => {
       ok({ userId: "u1", apiKeys: [{ key: CANARY }], backups: webServerBackups }),
   };
 
-  const wired = Object.fromEntries(
-    Object.entries(real).map(([procedure, answer]) => [
-      procedure,
-      (body: any, url: URL) => {
-        const intercept = compose.intercepts[procedure];
-        return intercept === undefined
-          ? answer(body, url)
-          : intercept(body, url, () => answer(body, url));
-      },
-    ]),
-  );
+  const wired = intercepted(real, () => compose.intercepts);
   const compose = fakeCompose(wired);
 
   /** Every request that changes a volume backup, by procedure. */

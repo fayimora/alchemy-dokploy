@@ -1,7 +1,7 @@
 import type { Reply } from "./fakeDokploy.ts";
 import { failure } from "./fakeOrg.ts";
-import { intercepted, lost, type Intercept } from "./fakeReferences.ts";
-import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
+import { lost, type Intercept } from "./fakeReferences.ts";
+import { intercepted, ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -406,7 +406,7 @@ export const fakeIntegrations = (routes: Record<string, Route> = {}) => {
       ]),
   };
 
-  const fake = recordingDokploy({ ...intercepted(real, intercepts), ...routes });
+  const fake = recordingDokploy({ ...intercepted(real, () => intercepts), ...routes });
   const reset = () => {
     for (const map of [ais, dns, vaults, telemetry]) map.clear();
     allowlist.length = 0;

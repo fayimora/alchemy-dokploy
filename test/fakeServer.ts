@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { EMPTY, intercepted, lost, type Intercept } from "./fakeReferences.ts";
+import { EMPTY, lost, type Intercept } from "./fakeReferences.ts";
 import { fakeSshKey } from "./fakeSshKey.ts";
-import { ok } from "./recordingDokploy.ts";
+import { intercepted, ok } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -372,7 +372,7 @@ export const fakeServer = () => {
     },
   };
 
-  const fake = fakeSshKey(intercepted(real, intercepts));
+  const fake = fakeSshKey(intercepted(real, () => intercepts));
 
   /** A server made in the dashboard, or by another stack. */
   const addServer = (serverId: string, change: Partial<ServerRecord> = {}) => {

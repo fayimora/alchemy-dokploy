@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { lost, type Intercept } from "./fakeDatabase.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
+import { intercepted, ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -76,26 +76,6 @@ export const domainRow = (
   certificateType: "none",
   ...change,
 });
-
-/**
- * Answer each procedure of `real` through its intercept, if a test set
- * one, so the test can lose an answer or change a row first.
- */
-export const intercepted = (
-  real: Record<string, (body: any, url: URL) => Reply>,
-  intercepts: Record<string, Intercept>,
-): Record<string, Route> =>
-  Object.fromEntries(
-    Object.entries(real).map(([procedure, answer]) => [
-      procedure,
-      (body: any, url: URL) => {
-        const intercept = intercepts[procedure];
-        return intercept === undefined
-          ? answer(body, url)
-          : intercept(body, url, () => answer(body, url));
-      },
-    ]),
-  );
 
 /**
  * The services and servers, and the routes that read them. A family fake
@@ -246,7 +226,7 @@ export type FakeServices = ReturnType<typeof fakeServices>;
 export const fakeReferences = (routes: Record<string, Route> = {}) => {
   const services = fakeServices();
   const intercepts: Record<string, Intercept> = {};
-  const fake = recordingDokploy({ ...intercepted(services.routes, intercepts), ...routes });
+  const fake = recordingDokploy({ ...intercepted(services.routes, () => intercepts), ...routes });
   const reset = () => {
     services.reset();
     fake.sent.length = 0;

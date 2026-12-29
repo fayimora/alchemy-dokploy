@@ -3,7 +3,7 @@ import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { MARKER_LABEL } from "../src/internal/WorkloadMarker.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { lost, type Intercept } from "./fakePostgres.ts";
-import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
+import { intercepted, ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -340,33 +340,8 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
       ]),
   };
 
-  const wired = Object.fromEntries(
-    Object.entries(real).map(([procedure, answer]) => [
-      procedure,
-      (body: any, url: URL) => {
-        const intercept = intercepts[procedure];
-        return intercept === undefined
-          ? answer(body, url)
-          : intercept(body, url, () => answer(body, url));
-      },
-    ]),
-  );
-  const all: Record<string, Route> = {
-    "settings.getDokployVersion": { status: 200, body: "v0.32.1" },
-    ...wired,
-    ...routes,
-  };
-  const fake = recordingDokploy(
-    Object.fromEntries(
-      Object.keys(all).map((procedure) => [
-        procedure,
-        (body: any, url: URL) => {
-          const route = all[procedure]!;
-          return typeof route === "function" ? route(body, url) : route;
-        },
-      ]),
-    ),
-  );
+  const wired = intercepted(real, () => intercepts);
+  const fake = recordingDokploy({ ...wired, ...routes });
   /** Every request that changes a schedule, by procedure. */
   const writes = () =>
     fake.sent

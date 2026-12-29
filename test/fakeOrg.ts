@@ -1,6 +1,6 @@
 import type { Reply } from "./fakeDokploy.ts";
-import { EMPTY, intercepted, lost, type Intercept } from "./fakeReferences.ts";
-import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
+import { EMPTY, lost, type Intercept } from "./fakeReferences.ts";
+import { intercepted, ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -385,7 +385,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
     },
   };
 
-  const fake = recordingDokploy({ ...intercepted(real, intercepts), ...routes });
+  const fake = recordingDokploy({ ...intercepted(real, () => intercepts), ...routes });
   const reset = () => {
     organizations.clear();
     members.clear();

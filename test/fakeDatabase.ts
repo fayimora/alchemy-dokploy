@@ -4,7 +4,14 @@ import { ID_FIELDS, type Engine } from "../src/api/database.ts";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { swarmEnv } from "../src/internal/Env.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { lost, ok, recordingDokploy, type Intercept, type Route } from "./recordingDokploy.ts";
+import {
+  intercepted,
+  lost,
+  ok,
+  recordingDokploy,
+  type Intercept,
+  type Route,
+} from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -718,17 +725,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       ]),
   };
 
-  const wired = Object.fromEntries(
-    Object.entries(real).map(([procedure, answer]) => [
-      procedure,
-      (body: any, url: URL) => {
-        const intercept = intercepts[procedure];
-        return intercept === undefined
-          ? answer(body, url)
-          : intercept(body, url, () => answer(body, url));
-      },
-    ]),
-  );
+  const wired = intercepted(real, () => intercepts);
   const fake = recordingDokploy({ ...wired, ...routes });
   const changes = new RegExp(
     `^${engine}\\.(create|update|deploy|saveExternalPort|changePassword|remove)$`,

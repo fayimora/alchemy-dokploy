@@ -4,7 +4,7 @@ import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts"
 import { ENVIRONMENT_ID, fakeDatabase, lost, PROJECT_ID, type Intercept } from "./fakeDatabase.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { pgRow } from "./fakePostgres.ts";
-import { ok } from "./recordingDokploy.ts";
+import { intercepted, ok } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -483,17 +483,7 @@ export const fakeBackup = () => {
       ]),
   };
 
-  const wired = Object.fromEntries(
-    Object.entries(real).map(([procedure, answer]) => [
-      procedure,
-      (body: any, url: URL) => {
-        const intercept = pg.intercepts[procedure];
-        return intercept === undefined
-          ? answer(body, url)
-          : intercept(body, url, () => answer(body, url));
-      },
-    ]),
-  );
+  const wired = intercepted(real, () => pg.intercepts);
   const pg = fakeDatabase("postgres", wired);
 
   /** Every request that changes a backup or runs one, by procedure. */

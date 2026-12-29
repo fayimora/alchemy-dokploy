@@ -4,7 +4,7 @@ import { parse } from "yaml";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { lost, type Intercept } from "./fakePostgres.ts";
-import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
+import { intercepted, ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -746,19 +746,14 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
 
   /** Every Docker and node read, with the server it asked, `null` for the Dokploy server. */
   const asked: Array<{ readonly procedure: string; readonly serverId: string | null }> = [];
-  const wired = Object.fromEntries(
-    Object.entries(real).map(([procedure, answer]) => [
-      procedure,
-      (body: any, url: URL) => {
-        if (/^(docker|cluster|swarm)\./.test(procedure)) {
-          asked.push({ procedure, serverId: url.searchParams.get("serverId") });
-        }
-        const intercept = intercepts[procedure];
-        return intercept === undefined
-          ? answer(body, url)
-          : intercept(body, url, () => answer(body, url));
-      },
-    ]),
+  const wired = intercepted(
+    real,
+    () => intercepts,
+    (procedure, url) => {
+      if (/^(docker|cluster|swarm)\./.test(procedure)) {
+        asked.push({ procedure, serverId: url.searchParams.get("serverId") });
+      }
+    },
   );
   const fake = recordingDokploy({ ...wired, ...routes });
   /** Every request that changes something in Dokploy, by procedure. */
