@@ -427,31 +427,14 @@ const NullOrString = Schema.NullOr(Schema.String);
 const ChannelRow = <Fields extends Schema.Struct.Fields>(fields: Fields) =>
   Schema.NullOr(Schema.Struct(fields));
 
-const EventFields = {
-  appDeploy: Schema.Boolean,
-  appBuildError: Schema.Boolean,
-  databaseBackup: Schema.Boolean,
-  volumeBackup: Schema.Boolean,
-  dokployRestart: Schema.Boolean,
-  dokployBackup: Schema.Boolean,
-  dockerCleanup: Schema.Boolean,
-  serverThreshold: Schema.Boolean,
-};
+const EventFields = Object.fromEntries(EVENTS.map((event) => [event, Schema.Boolean])) as Record<
+  Event,
+  typeof Schema.Boolean
+>;
 
-const ChannelIds = {
-  slackId: NullOrString,
-  telegramId: NullOrString,
-  discordId: NullOrString,
-  emailId: NullOrString,
-  resendId: NullOrString,
-  gotifyId: NullOrString,
-  ntfyId: NullOrString,
-  mattermostId: NullOrString,
-  pushoverId: NullOrString,
-  customId: NullOrString,
-  larkId: NullOrString,
-  teamsId: NullOrString,
-};
+const ChannelIds = Object.fromEntries(
+  CHANNEL_TYPES.map((type) => [`${type}Id`, NullOrString]),
+) as Record<`${ChannelType}Id`, typeof NullOrString>;
 
 const NotificationHead = {
   notificationId: Schema.String,
@@ -499,24 +482,9 @@ export const NotificationDetail = Schema.Struct({
 });
 export type NotificationDetail = typeof NotificationDetail.Type;
 
-const CHANNEL_ID = {
-  slack: "slackId",
-  telegram: "telegramId",
-  discord: "discordId",
-  email: "emailId",
-  resend: "resendId",
-  gotify: "gotifyId",
-  ntfy: "ntfyId",
-  mattermost: "mattermostId",
-  pushover: "pushoverId",
-  custom: "customId",
-  lark: "larkId",
-  teams: "teamsId",
-} as const satisfies Record<ChannelType, keyof typeof ChannelIds>;
-
 /** The id of the notification's channel row, which every update names. */
 export const channelIdOf = (row: NotificationDetail): string | null =>
-  row[CHANNEL_ID[row.notificationType]];
+  row[`${row.notificationType}Id`];
 
 /** A notification as `notification.all` and `notification.remove` answer it: id, name and type. */
 export const NotificationSummary = Schema.Struct(NotificationHead);
