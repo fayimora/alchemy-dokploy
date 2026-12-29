@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import type { ResourceState } from "alchemy/State";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as AiApi from "./api/ai.ts";
 import { currentOwner } from "./internal/CurrentOwner.ts";
@@ -16,6 +15,7 @@ import { requireSelfHostedAdmin } from "./internal/SelfHostedAdmin.ts";
 import {
   checkpointAttributes,
   failGone,
+  replacedKeySentTo,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -520,24 +520,6 @@ const alreadySent = (sent: ReadonlyArray<KeySent> | undefined, desired: DesiredA
 };
 
 /**
- * Where the generations a replacement of the resource at `fqn` replaces
- * sent the key, while that replacement, generation `instanceId`, runs.
- * The engine passes the replacement no olds, so only the state row holds
- * them.
- */
-const replacedKeySentTo = Effect.fn(function* (fqn: string, instanceId: string) {
-  const row = yield* stateRow(fqn, TYPE);
-  if (row?.status !== "replacing" || row.instanceId !== instanceId) return undefined;
-  const sent: Array<KeySent> = [];
-  let old: ResourceState | undefined = row.old;
-  while (old !== undefined) {
-    sent.push(...((old.attr as Recorded | undefined)?.keySentTo ?? []));
-    old = old.status === "replacing" || old.status === "replaced" ? old.old : undefined;
-  }
-  return sent;
-});
-
-/**
  * Fail before any write when the declared key may sit at another origin
  * than the declared URL's: Dokploy would send the stored key to the new
  * server.
@@ -726,7 +708,7 @@ export const AiProviderProvider = () =>
       // engine wrote into the row, which a resumed destroy may hold unapplied.
       // A replacement that recorded nothing yet compares with the
       // generations it replaces.
-      const sent = output?.keySentTo ?? (yield* replacedKeySentTo(fqn, instanceId));
+      const sent = output?.keySentTo ?? (yield* replacedKeySentTo<KeySent>(fqn, TYPE, instanceId));
       const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       // Recorded before anything can refuse, so a destroy that drains the
       // generations it replaces leaves a row that still holds their record.

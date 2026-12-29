@@ -266,6 +266,29 @@ export const typeChangedMessage = (object: string, fqn: string, recordedType: st
   `The state at ${fqn} records a ${recordedType}, not a Dokploy ${object}, so nothing was changed. A logical id cannot change resource type: declare the ${object} under a new logical id.`;
 
 /**
+ * The `keySentTo` entries of the generations that a replacement of the
+ * resource at `fqn` replaces, newest generation first, while that
+ * replacement, generation `instanceId`, runs; `undefined` outside one. The
+ * engine passes the replacement no olds, so only the state row holds them.
+ */
+export const replacedKeySentTo = Effect.fn(function* <KeySent>(
+  fqn: string,
+  resourceType: string,
+  instanceId: string,
+) {
+  const row = yield* stateRow(fqn, resourceType);
+  if (row?.status !== "replacing" || row.instanceId !== instanceId) return undefined;
+  const sent: Array<KeySent> = [];
+  let old: ResourceState | undefined = row.old;
+  while (old !== undefined) {
+    const attr = old.attr as { readonly keySentTo?: ReadonlyArray<KeySent> } | undefined;
+    sent.push(...(attr?.keySentTo ?? []));
+    old = old.status === "replacing" || old.status === "replaced" ? old.old : undefined;
+  }
+  return sent;
+});
+
+/**
  * Whether `read` runs while a replacement of the resource at `fqn` is
  * pending, so that what it finds would become the replacement. The engine
  * passes `previous` when it admits a replacement whose replaced generation
