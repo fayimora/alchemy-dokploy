@@ -31,7 +31,7 @@ import {
   type Intercept,
 } from "./fakeSchedule.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
+import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
 // The Schedule provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps schedules, the workloads they run in, and the jobs
@@ -1757,7 +1757,7 @@ describe("Schedule secrets", () => {
         JSON.stringify(error),
         String(error.message),
         ...logged,
-        ...traced.spans.map(exported),
+        ...traced.spans.map(exportedWithValue),
       ]) {
         expect(text).not.toContain(ENV_CANARY);
       }

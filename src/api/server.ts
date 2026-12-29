@@ -4,7 +4,7 @@ import * as DokployDocker from "@distilled.cloud/dokploy/docker";
 import * as DokployServer from "@distilled.cloud/dokploy/server";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { DeploymentRow } from "./deployment.ts";
-import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
+import { Ignored, mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
 
 // `server.all` nests each server's metrics configuration, whose token is a
 // secret (`deps-a/server/server.all.json`), `server.create`,
@@ -250,7 +250,7 @@ export const remove = (serverId: string) =>
   DokployServer.deleteServer({ serverId }).pipe(
     mutation(
       "server.remove",
-      Schema.Unknown,
+      Ignored,
       whenNotFound(/^Server not found$/, () => new ServerNotFound({ serverId })),
       whenBadRequest(
         /^Server has active services, please delete them first$/,
@@ -291,7 +291,7 @@ export const setupRows = (serverId: string) =>
  */
 export const setup = (serverId: string) =>
   DokployServer.setupServer({ serverId }).pipe(
-    mutation("server.setup", Schema.Unknown, serverMissing(serverId)),
+    mutation("server.setup", Ignored, serverMissing(serverId)),
     Effect.asVoid,
   );
 

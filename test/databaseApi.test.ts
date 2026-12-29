@@ -5,7 +5,6 @@ import type { Engine } from "../src/api/database.ts";
 import { isDokployRefusal } from "../src/api/operation.ts";
 import { failAgainst, fakeDokploy, fixtureReply, type ApiCall, type Reply } from "./fakeDokploy.ts";
 import {
-  exported,
   exportedWithValue,
   recordingLogger,
   recordingTracer,
@@ -746,7 +745,7 @@ describe("secrets in logs and spans", () => {
       expect(updated).toMatchObject({ _tag: "Success" });
       expect(JSON.stringify([read, created, updated])).not.toContain("canary");
       expect(logged.some((line) => line.includes(CANARY))).toBe(false);
-      expect(traced.spans.some((span) => exported(span).includes(CANARY))).toBe(false);
+      expect(traced.spans.some((span) => exportedWithValue(span).includes(CANARY))).toBe(false);
       expect(traced.spans.map((span) => span.name)).toEqual(
         expect.arrayContaining([
           "Dokploy.redis.one",

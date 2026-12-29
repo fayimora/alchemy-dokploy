@@ -16,7 +16,12 @@ import {
   type ApiCall,
   type Reply,
 } from "./fakeDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // Fixtures are under `probes/fixtures/compose/`, with every secret replaced.
 // Each test plants made-up canaries where Dokploy sends secrets: the env,
@@ -790,7 +795,7 @@ describe("secrets in logs and spans", () => {
       ]);
       expect(JSON.stringify(results)).not.toContain(CANARY);
       expect(logged.some((line) => line.includes(CANARY))).toBe(false);
-      expect(traced.spans.some((span) => exported(span).includes(CANARY))).toBe(false);
+      expect(traced.spans.some((span) => exportedWithValue(span).includes(CANARY))).toBe(false);
       expect(traced.spans.map((span) => span.name)).toEqual(
         expect.arrayContaining([
           "Dokploy.compose.one",

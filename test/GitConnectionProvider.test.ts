@@ -42,7 +42,12 @@ import { refusal } from "./fakeDokploy.ts";
 import { fakeGitProvider, GIT_CANARY, lost, type Intercept } from "./fakeGitProvider.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The Git connection providers driven by the Alchemy engine, against a fake
 // Dokploy that keeps connections, and the applications and Compose services
@@ -807,7 +812,7 @@ describe("GiteaConnection secrets", () => {
         JSON.stringify(State.encodeState(checkpoint)),
         ...[lostError, failed].flatMap((error) => [JSON.stringify(error), String(error.message)]),
         ...logged,
-        ...traced.spans.map(exported),
+        ...traced.spans.map(exportedWithValue),
       ]) {
         expect(text).not.toContain(GIT_CANARY);
       }

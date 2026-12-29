@@ -1,10 +1,10 @@
 import * as DokployDeployment from "@distilled.cloud/dokploy/deployment";
 import * as Retry from "@distilled.cloud/dokploy/Retry";
-import { Schema, SchemaGetter } from "effect";
+import { Effect, Schema, SchemaGetter } from "effect";
 import { missingApplication } from "./application.ts";
 import { BackupNotFound } from "./backup.ts";
 import { missingCompose } from "./compose.ts";
-import { query, whenNotFound } from "./operation.ts";
+import { query, queryNarrowed, whenNotFound } from "./operation.ts";
 import { VolumeBackupNotFound } from "./volumeBackup.ts";
 
 /** An ISO time from Dokploy or Docker, decoded to milliseconds since the epoch. */
@@ -138,5 +138,5 @@ export const queue = () =>
  */
 export const readLogs = (deploymentId: string, tail: number) =>
   DokployDeployment.readDeploymentLogs({ deploymentId, tail }).pipe(
-    query("deployment.readLogs", Schema.String),
+    queryNarrowed("deployment.readLogs", Schema.String, (log) => Effect.succeed(log)),
   );

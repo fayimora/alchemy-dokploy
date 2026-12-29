@@ -1,7 +1,14 @@
 import * as DokployUser from "@distilled.cloud/dokploy/user";
 import { Data, Effect, Option, Redacted, Schema } from "effect";
 import { Endpoint } from "./destination.ts";
-import { mutation, onlyDokployDenials, query, whenKnown, whenNotFound } from "./operation.ts";
+import {
+  Ignored,
+  mutation,
+  onlyDokployDenials,
+  query,
+  whenKnown,
+  whenNotFound,
+} from "./operation.ts";
 import { withUnlisted } from "./sdkGaps.ts";
 
 // `user.get` answers the API key's member row with the user and the
@@ -229,7 +236,7 @@ export const all = () =>
  */
 export const assignPermissions = (userId: string, permissions: Permissions) =>
   DokployUser.assignUserPermissions({ id: userId, ...sixteen(permissions) }).pipe(
-    mutation("user.assignPermissions", Schema.Unknown),
+    mutation("user.assignPermissions", Ignored),
     Effect.asVoid,
   );
 

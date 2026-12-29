@@ -1,4 +1,5 @@
 import * as DokployDnsProvider from "@distilled.cloud/dokploy/dns_provider";
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { Data, Effect, Schema } from "effect";
 import {
   DNS_CONFIGS,
@@ -8,7 +9,7 @@ import {
   type PlainConfig,
 } from "../internal/MaskedConfig.ts";
 import { UnexpectedResponse } from "./errors.ts";
-import { mutation, query, whenKnown, whenNotFound, type ErrorRule } from "./operation.ts";
+import { queryNarrowed, mutation, whenKnown, whenNotFound, type ErrorRule } from "./operation.ts";
 
 // DNS providers of the caller's organization (`probes/fixtures/org-b/dns/`).
 // Reads mask the secret config fields and show the others; only the
@@ -105,15 +106,14 @@ export const create = (input: { readonly name: string; readonly config: Declared
     name: input.name,
     config: configBody(input.config),
   }).pipe(
-    mutation("dnsProvider.create", Row, ...nameTaken),
-    Effect.flatMap(toRow("dnsProvider.create", "$")),
+    Retry.none,
+    queryNarrowed("dnsProvider.create", Row, toRow("dnsProvider.create", "$"), ...nameTaken),
   );
 
 /** Every DNS provider of the caller's organization. */
 export const all = () =>
   DokployDnsProvider.listDnsProviders({}).pipe(
-    query("dnsProvider.all", Schema.Array(Row)),
-    Effect.flatMap((rows) =>
+    queryNarrowed("dnsProvider.all", Schema.Array(Row), (rows) =>
       Effect.forEach(rows, (row, index) => toRow("dnsProvider.all", `$[${index}]`)(row)),
     ),
   );
@@ -121,8 +121,13 @@ export const all = () =>
 /** Read one DNS provider. */
 export const one = (dnsProviderId: string) =>
   DokployDnsProvider.getDnsProvider({ dnsProviderId }).pipe(
-    query("dnsProvider.one", Row, missing(dnsProviderId), foreign(dnsProviderId)),
-    Effect.flatMap(toRow("dnsProvider.one", "$")),
+    queryNarrowed(
+      "dnsProvider.one",
+      Row,
+      toRow("dnsProvider.one", "$"),
+      missing(dnsProviderId),
+      foreign(dnsProviderId),
+    ),
   );
 
 /**
@@ -138,14 +143,15 @@ export const update = (
     name: input.name,
     config: configBody(input.config),
   }).pipe(
-    mutation(
+    Retry.none,
+    queryNarrowed(
       "dnsProvider.update",
       Row,
+      toRow("dnsProvider.update", "$"),
       missing(dnsProviderId),
       foreign(dnsProviderId),
       ...nameTaken,
     ),
-    Effect.flatMap(toRow("dnsProvider.update", "$")),
   );
 
 /** Delete a DNS provider. Records made through it stay in the zone. Sent once. */

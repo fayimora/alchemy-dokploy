@@ -32,7 +32,12 @@ import {
 } from "../src/internal/DatabaseDeploy.ts";
 import { MARKER_LABEL } from "../src/internal/WorkloadMarker.ts";
 import { failAgainst, fakeDokploy, fixtureReply, type Reply } from "./fakeDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // Values follow the database probe's fixtures
 // (`probes/fixtures/databases/`): a Postgres service with `ForceUpdate` 0
@@ -460,7 +465,7 @@ describe("databaseRollout", () => {
       expect(queries).toHaveLength(1);
       expect(`${(error as Error).message} ${JSON.stringify(exit)}`).not.toContain("canary");
       expect(logged.some((line) => line.includes(CANARY))).toBe(false);
-      expect(traced.spans.some((span) => exported(span).includes(CANARY))).toBe(false);
+      expect(traced.spans.some((span) => exportedWithValue(span).includes(CANARY))).toBe(false);
     }),
   );
 

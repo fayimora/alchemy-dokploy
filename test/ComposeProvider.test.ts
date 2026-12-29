@@ -18,7 +18,7 @@ import { Providers } from "../src/Providers.ts";
 import { composeRow, fakeCompose, lost, type Intercept } from "./fakeCompose.ts";
 import { diffArgs, noteTaker, notFound, provide, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
+import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
 // The Compose provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps Compose rows, domains, deployments and containers in
@@ -1056,7 +1056,7 @@ describe("Compose secrets", () => {
         JSON.stringify(error),
         String(error.message),
         ...logged,
-        ...traced.spans.map(exported),
+        ...traced.spans.map(exportedWithValue),
       ]) {
         expect(text).not.toContain(ENV_CANARY);
         expect(text).not.toContain(FILE_CANARY);

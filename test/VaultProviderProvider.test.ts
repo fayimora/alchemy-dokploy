@@ -23,7 +23,12 @@ import { fakeIntegrations, lost, type Intercept } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok, type Route } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The VaultProvider provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps vault providers in memory and masks their secrets as
@@ -493,7 +498,7 @@ describe("VaultProvider names", () => {
         JSON.stringify(error),
         String(error.message),
         ...logged,
-        ...traced.spans.map(exported),
+        ...traced.spans.map(exportedWithValue),
       ]) {
         expect(text).not.toContain(CANARY);
       }
@@ -1192,7 +1197,7 @@ describe("VaultProvider secrets", () => {
             String(error.message),
           ]),
           ...logged,
-          ...traced.spans.map(exported),
+          ...traced.spans.map(exportedWithValue),
         ]) {
           expect(text).not.toContain(CANARY);
         }

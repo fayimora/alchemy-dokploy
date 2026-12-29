@@ -44,7 +44,12 @@ import {
   recordVolumeBackupCreate,
 } from "./live/ledger.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The VolumeBackup provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps volume backups, the Compose rows they read and
@@ -3456,7 +3461,7 @@ describe("VolumeBackup secrets", () => {
             String(error.message),
           ]),
           ...logged,
-          ...traced.spans.map(exported),
+          ...traced.spans.map(exportedWithValue),
         ]) {
           expect(text).not.toContain(CANARY);
         }

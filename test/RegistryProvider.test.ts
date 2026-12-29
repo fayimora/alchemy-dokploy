@@ -11,7 +11,12 @@ import { Registry, RegistryProvider } from "../src/Registry.ts";
 import { fakeRegistry, REGISTRY_CANARY } from "./fakeRegistry.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The Registry provider, lookup only, against a fake Dokploy that keeps
 // registries with a password canary.
@@ -87,7 +92,11 @@ describe("Registry lookup", () => {
       );
       expect(found?.registryId).toBe("r1");
       expect(traced.spans.length).toBeGreaterThan(0);
-      for (const text of [JSON.stringify(found), ...logged, ...traced.spans.map(exported)]) {
+      for (const text of [
+        JSON.stringify(found),
+        ...logged,
+        ...traced.spans.map(exportedWithValue),
+      ]) {
         expect(text).not.toContain(REGISTRY_CANARY);
       }
     }),

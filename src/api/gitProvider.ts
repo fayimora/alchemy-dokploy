@@ -5,7 +5,7 @@ import * as DokployGithub from "@distilled.cloud/dokploy/github";
 import * as DokployGitlab from "@distilled.cloud/dokploy/gitlab";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { Present } from "./application.ts";
-import { mutation, query, whenKnown, whenNotFound, type ErrorRule } from "./operation.ts";
+import { Ignored, mutation, query, whenKnown, whenNotFound, type ErrorRule } from "./operation.ts";
 
 // Git provider connections: a shared `git_provider` row (`gitProvider.*`)
 // and a typed row per provider (`gitlab.*`, `bitbucket.*`, `gitea.*`,
@@ -163,7 +163,7 @@ export interface GitLabWrite {
  * OAuth callback. Sent once, never retried.
  */
 export const createGitLab = (input: GitLabWrite & { readonly authId: string }) =>
-  DokployGitlab.createGitlab(input).pipe(mutation("gitlab.create", Schema.Unknown), Effect.asVoid);
+  DokployGitlab.createGitlab(input).pipe(mutation("gitlab.create", Ignored), Effect.asVoid);
 
 export const oneGitLab = (gitlabId: string) =>
   DokployGitlab.getGitlab({ gitlabId }).pipe(
@@ -179,7 +179,7 @@ export const updateGitLab = (
   input: GitLabWrite & { readonly gitlabId: string; readonly gitProviderId: string },
 ) =>
   DokployGitlab.updateGitlab(input).pipe(
-    mutation("gitlab.update", Schema.Unknown, missing("gitlab", input.gitlabId)),
+    mutation("gitlab.update", Ignored, missing("gitlab", input.gitlabId)),
     Effect.asVoid,
   );
 
@@ -230,7 +230,7 @@ const bitbucketFields = ({ auth, ...input }: BitbucketWrite) => ({
  */
 export const createBitbucket = (input: BitbucketWrite & { readonly authId: string }) =>
   DokployBitbucket.createBitbucket({ ...bitbucketFields(input), authId: input.authId }).pipe(
-    mutation("bitbucket.create", Schema.Unknown),
+    mutation("bitbucket.create", Ignored),
     Effect.asVoid,
   );
 
@@ -306,7 +306,7 @@ export const updateGitea = (
   input: GiteaWrite & { readonly giteaId: string; readonly gitProviderId: string },
 ) =>
   DokployGitea.updateGitea(input).pipe(
-    mutation("gitea.update", Schema.Unknown, missing("gitea", input.giteaId)),
+    mutation("gitea.update", Ignored, missing("gitea", input.giteaId)),
     Effect.asVoid,
   );
 
@@ -369,6 +369,6 @@ export const updateGitHub = (input: {
   readonly githubAppName: string;
 }) =>
   DokployGithub.updateGithub(input).pipe(
-    mutation("github.update", Schema.Unknown, missing("github", input.githubId)),
+    mutation("github.update", Ignored, missing("github", input.githubId)),
     Effect.asVoid,
   );

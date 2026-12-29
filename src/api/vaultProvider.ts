@@ -1,3 +1,4 @@
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import * as DokployVaultProvider from "@distilled.cloud/dokploy/vault_provider";
 import { Data, Effect, Schema } from "effect";
 import {
@@ -10,8 +11,8 @@ import {
 import { NAME_MAY_BE_TAKEN } from "./dnsProvider.ts";
 import { UnexpectedResponse } from "./errors.ts";
 import {
+  queryNarrowed,
   mutation,
-  query,
   whenBadRequest,
   whenKnown,
   whenNotFound,
@@ -179,15 +180,20 @@ export const create = (fields: VaultFields) =>
     config: configBody(fields.config),
     assignments: assignmentsBody(fields.assignments),
   }).pipe(
-    mutation("vaultProvider.create", Row, ...assignmentRefused, ...nameTaken),
-    Effect.flatMap(toRow("vaultProvider.create", "$")),
+    Retry.none,
+    queryNarrowed(
+      "vaultProvider.create",
+      Row,
+      toRow("vaultProvider.create", "$"),
+      ...assignmentRefused,
+      ...nameTaken,
+    ),
   );
 
 /** Every vault provider of the caller's organization. */
 export const all = () =>
   DokployVaultProvider.listVaultProviders({}).pipe(
-    query("vaultProvider.all", Schema.Array(Row)),
-    Effect.flatMap((rows) =>
+    queryNarrowed("vaultProvider.all", Schema.Array(Row), (rows) =>
       Effect.forEach(rows, (row, index) => toRow("vaultProvider.all", `$[${index}]`)(row)),
     ),
   );
@@ -195,8 +201,13 @@ export const all = () =>
 /** Read one vault provider. */
 export const one = (vaultProviderId: string) =>
   DokployVaultProvider.getVaultProvider({ vaultProviderId }).pipe(
-    query("vaultProvider.one", Row, missing(vaultProviderId), foreign(vaultProviderId)),
-    Effect.flatMap(toRow("vaultProvider.one", "$")),
+    queryNarrowed(
+      "vaultProvider.one",
+      Row,
+      toRow("vaultProvider.one", "$"),
+      missing(vaultProviderId),
+      foreign(vaultProviderId),
+    ),
   );
 
 /**
@@ -210,15 +221,16 @@ export const update = (vaultProviderId: string, fields: VaultFields) =>
     config: configBody(fields.config),
     assignments: assignmentsBody(fields.assignments),
   }).pipe(
-    mutation(
+    Retry.none,
+    queryNarrowed(
       "vaultProvider.update",
       Row,
+      toRow("vaultProvider.update", "$"),
       missing(vaultProviderId),
       foreign(vaultProviderId),
       ...assignmentRefused,
       ...nameTaken,
     ),
-    Effect.flatMap(toRow("vaultProvider.update", "$")),
   );
 
 /**

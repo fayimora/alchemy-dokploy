@@ -2,7 +2,12 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Logger, References } from "effect";
 import * as VolumeBackupApi from "../src/api/volumeBackup.ts";
 import { against, failAgainst, fakeDokploy, fixtureReply, type Reply } from "./fakeDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // Fixtures are under `probes/fixtures/backups/volume/`. They keep only some
 // fields, so `full` adds the rest as the fixtures record them by type.
@@ -308,7 +313,7 @@ describe("secrets in logs and spans", () => {
       expect(read._tag).toBe("Success");
       expect(JSON.stringify(read)).not.toContain("canary");
       expect(logged.some((line) => line.includes(CANARY))).toBe(false);
-      expect(traced.spans.some((span) => exported(span).includes(CANARY))).toBe(false);
+      expect(traced.spans.some((span) => exportedWithValue(span).includes(CANARY))).toBe(false);
       expect(traced.spans.map((span) => span.name)).toContain("Dokploy.volumeBackups.one");
     }),
   );

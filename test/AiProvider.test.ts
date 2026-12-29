@@ -22,7 +22,12 @@ import { fakeIntegrations, lost, type Intercept } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The AiProvider provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps AI providers in memory, leaves the key out of every
@@ -814,7 +819,7 @@ describe("AiProvider secrets", () => {
           String(error.message),
         ]),
         ...logged,
-        ...traced.spans.map(exported),
+        ...traced.spans.map(exportedWithValue),
       ]) {
         expect(text).not.toContain(CANARY);
       }

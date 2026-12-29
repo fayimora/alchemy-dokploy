@@ -1,6 +1,6 @@
 import * as DokployAi from "@distilled.cloud/dokploy/ai";
 import { Data, Effect, Redacted, Schema } from "effect";
-import { mutation, query, whenNotFound, type ErrorRule } from "./operation.ts";
+import { Ignored, mutation, query, whenNotFound, type ErrorRule } from "./operation.ts";
 
 // AI providers of the caller's organization (`probes/fixtures/org-b/ai/`).
 // No read returns the API key: `ai.one` masks it and `ai.getAll` leaves it
@@ -73,7 +73,7 @@ const body = (fields: AiFields) => ({
 /** Create an AI provider. Dokploy answers no id; names repeat. Sent once. */
 export const create = (fields: AiFields) =>
   DokployAi.createAi(body(fields)).pipe(
-    mutation("ai.create", Schema.Unknown, notAllowed(fields.apiUrl)),
+    mutation("ai.create", Ignored, notAllowed(fields.apiUrl)),
     Effect.asVoid,
   );
 
@@ -91,7 +91,7 @@ export const one = (aiId: string) =>
  */
 export const update = (aiId: string, fields: AiFields) =>
   DokployAi.updateAi({ aiId, ...body(fields) }).pipe(
-    mutation("ai.update", Schema.Unknown, missing(aiId), notAllowed(fields.apiUrl)),
+    mutation("ai.update", Ignored, missing(aiId), notAllowed(fields.apiUrl)),
     Effect.asVoid,
   );
 

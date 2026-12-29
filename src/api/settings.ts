@@ -47,7 +47,10 @@ export type MaintenanceSettings = typeof MaintenanceSettings.Type;
 
 export const readMaintenance = () =>
   DokploySettings.getWebServerSettings({}).pipe(
-    query("settings.getWebServerSettings", MaintenanceSettings),
+    // The cleanup schedule can be any text someone typed: keep it out of spans.
+    queryNarrowed("settings.getWebServerSettings", MaintenanceSettings, (row) =>
+      Effect.succeed(row),
+    ),
   );
 
 /**

@@ -46,7 +46,6 @@ import { selfSigned, type SelfSigned } from "./live/tls.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
 import {
-  exported,
   exportedWithValue,
   recordingLogger,
   recordingTracer,
@@ -2845,7 +2844,7 @@ describe("Certificate secrets", () => {
           String(error.message),
         ]),
         ...logged,
-        ...traced.spans.map(exported),
+        ...traced.spans.map(exportedWithValue),
       ]) {
         for (const pair of [first, second, elsewhere]) expect(text).not.toContain(keyLine(pair));
       }

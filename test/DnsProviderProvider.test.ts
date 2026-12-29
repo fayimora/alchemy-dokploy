@@ -36,7 +36,12 @@ import {
 import { failure } from "./fakeOrg.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The DnsProvider provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps DNS providers in memory and masks their secrets in
@@ -601,7 +606,7 @@ describe("DnsProvider secrets", () => {
           JSON.stringify(clash),
           String(clash.message),
           ...logged,
-          ...traced.spans.map(exported),
+          ...traced.spans.map(exportedWithValue),
         ]) {
           expect(text).not.toContain(CANARY);
           expect(text).not.toContain(INTEGRATION_CANARY);

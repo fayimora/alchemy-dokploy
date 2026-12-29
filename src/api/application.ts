@@ -2,7 +2,7 @@ import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { EnvironmentNotFound } from "./environment.ts";
 import { RequestFailed } from "./errors.ts";
-import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
+import { Ignored, mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
 import { PortRow } from "./port.ts";
 
 /** No application with this id exists in the caller's organization. */
@@ -700,7 +700,7 @@ export const deploy = (input: {
   readonly description: string;
 }) =>
   DokployApplication.deployApplication(input).pipe(
-    mutation("application.deploy", Schema.Unknown, missingApplication(input.applicationId)),
+    mutation("application.deploy", Ignored, missingApplication(input.applicationId)),
     Effect.asVoid,
   );
 

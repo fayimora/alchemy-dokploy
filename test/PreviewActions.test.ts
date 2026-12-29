@@ -8,7 +8,7 @@ import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts"
 import { deployPreview, type PreviewOptions } from "../src/PreviewActions.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { ok, recordingDokploy, stamp } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
+import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
 // The preview action against a fake Dokploy v0.32.1 that keeps previews in
 // memory as `services/preview-deployment.ts` does: a create finds the
@@ -390,7 +390,7 @@ describe("deployPreview", () => {
           JSON.stringify(error),
           error.message,
           ...logged,
-          ...traced.spans.map(exported),
+          ...traced.spans.map(exportedWithValue),
         ]) {
           expect(text).not.toContain(BUILD_CANARY);
         }

@@ -1,7 +1,8 @@
+import * as Retry from "@distilled.cloud/dokploy/Retry";
 import * as DokployTelemetryProvider from "@distilled.cloud/dokploy/telemetry_provider";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { RequestFailed } from "./errors.ts";
-import { mutation, query, whenNotFound, type ErrorRule } from "./operation.ts";
+import { mutation, query, queryNarrowed, whenNotFound, type ErrorRule } from "./operation.ts";
 
 // Telemetry providers of the caller's organization
 // (`probes/fixtures/org-b/telemetry/`). No read returns the endpoint, the
@@ -51,10 +52,11 @@ const WrittenWire = Schema.Struct({
   warning: Schema.optional(Schema.Unknown),
 });
 
-const toWritten = ({ warning, ...row }: typeof WrittenWire.Type): Written => ({
-  row,
-  agentsNotReapplied: warning !== undefined && warning !== null,
-});
+const toWritten = ({ warning, ...row }: typeof WrittenWire.Type) =>
+  Effect.succeed<Written>({
+    row,
+    agentsNotReapplied: warning !== undefined && warning !== null,
+  });
 
 /** A target of the organization that can run a telemetry agent: a server or the Dokploy host. */
 export const AgentTarget = Schema.Struct({
@@ -187,13 +189,14 @@ export const update = (
     ...body({ ...fields, extraConfig: fields.extraConfig ?? undefined }),
     ...(fields.extraConfig === null ? { extraConfig: null } : {}),
   }).pipe(
-    mutation(
+    Retry.none,
+    queryNarrowed(
       "telemetryProvider.update",
       WrittenWire,
+      toWritten,
       missing(telemetryProviderId),
       foreign(telemetryProviderId),
     ),
-    Effect.map(toWritten),
     withinAgentRewrite("telemetryProvider.update"),
   );
 
@@ -204,13 +207,14 @@ export const update = (
  */
 export const remove = (telemetryProviderId: string) =>
   DokployTelemetryProvider.deleteTelemetryProvider({ telemetryProviderId }).pipe(
-    mutation(
+    Retry.none,
+    queryNarrowed(
       "telemetryProvider.remove",
       WrittenWire,
+      toWritten,
       missing(telemetryProviderId),
       foreign(telemetryProviderId),
     ),
-    Effect.map(toWritten),
     withinAgentRewrite("telemetryProvider.remove"),
   );
 

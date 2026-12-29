@@ -5,7 +5,7 @@ import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { DomainRef } from "./application.ts";
 import { BackupEntry } from "./database.ts";
 import { EnvironmentNotFound } from "./environment.ts";
-import { IdsOf, mutation, query, whenNotFound } from "./operation.ts";
+import { Ignored, IdsOf, mutation, query, whenNotFound } from "./operation.ts";
 
 /** No Compose service with this id exists in the caller's organization. */
 export class ComposeNotFound extends Data.TaggedError("Dokploy.ComposeNotFound")<{
@@ -143,10 +143,7 @@ export const update = ({
   DokployCompose.updateCompose({
     ...input,
     ...(composeFile === undefined ? {} : { composeFile: Redacted.value(composeFile) }),
-  }).pipe(
-    mutation("compose.update", Schema.Unknown, missingCompose(input.composeId)),
-    Effect.asVoid,
-  );
+  }).pipe(mutation("compose.update", Ignored, missingCompose(input.composeId)), Effect.asVoid);
 
 /**
  * Replace the env and set whether a deploy writes it to `.env`. Answers
@@ -175,7 +172,7 @@ export const deploy = (input: {
   readonly description: string;
 }) =>
   DokployCompose.deployCompose(input).pipe(
-    mutation("compose.deploy", Schema.Unknown, missingCompose(input.composeId)),
+    mutation("compose.deploy", Ignored, missingCompose(input.composeId)),
     Effect.asVoid,
   );
 
@@ -188,7 +185,7 @@ export const deploy = (input: {
  */
 export const remove = (composeId: string) =>
   DokployCompose.deleteCompose({ composeId, deleteVolumes: false }).pipe(
-    mutation("compose.delete", Schema.Unknown, missingCompose(composeId)),
+    mutation("compose.delete", Ignored, missingCompose(composeId)),
     Effect.asVoid,
   );
 

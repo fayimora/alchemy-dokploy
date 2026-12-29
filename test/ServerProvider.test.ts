@@ -35,7 +35,12 @@ import {
 } from "./fakeServer.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The Server provider driven by the Alchemy engine, against a fake Dokploy
 // that keeps servers and SSH keys in memory and answers Dokploy's host
@@ -1023,7 +1028,7 @@ describe("Server props", () => {
           String(error.message),
           JSON.stringify(row ?? null),
           ...logged,
-          ...traced.spans.map(exported),
+          ...traced.spans.map(exportedWithValue),
         ]) {
           expect(text).not.toContain(canary);
         }

@@ -852,12 +852,12 @@ export const taskSpec = (taskId: string, placement: Placement) =>
  */
 export const tasks = (appName: string, placement: Placement) =>
   DokployDocker.getDockerServiceContainersByAppName({ appName, ...serverField(placement) }).pipe(
-    query(
+    queryNarrowed(
       "docker.getServiceContainersByAppName",
       Schema.Union([Schema.Array(TaskLine), NoObject]),
+      (lines) => Effect.succeed<ReadonlyArray<Task>>(lines === undefined ? [] : lines.map(toTask)),
       refused,
     ),
-    Effect.map((lines): ReadonlyArray<Task> => (lines === undefined ? [] : lines.map(toTask))),
   );
 
 /** A container of a Compose project as `docker ps -a` lists it, without its free text. */

@@ -2,7 +2,14 @@ import * as DokployDomain from "@distilled.cloud/dokploy/domain";
 import { Data, Effect, Schema } from "effect";
 import { ApplicationNotFound, missingApplication } from "./application.ts";
 import { ComposeNotFound, missingCompose } from "./compose.ts";
-import { mutation, query, whenBadRequest, whenNotFound, type ErrorRule } from "./operation.ts";
+import {
+  Ignored,
+  mutation,
+  query,
+  whenBadRequest,
+  whenNotFound,
+  type ErrorRule,
+} from "./operation.ts";
 
 /** No domain with this id exists on the instance. */
 export class DomainNotFound extends Data.TaggedError("Dokploy.DomainNotFound")<{
@@ -200,7 +207,7 @@ export const updateForCompose = (
   input: DomainTuple & { readonly domainId: string; readonly serviceName: string },
 ) =>
   DokployDomain.updateDomain({ ...input, enabled: true }).pipe(
-    mutation("domain.update", Schema.Unknown, missing(input.domainId), forbidden(input.host)),
+    mutation("domain.update", Ignored, missing(input.domainId), forbidden(input.host)),
     Effect.asVoid,
   );
 

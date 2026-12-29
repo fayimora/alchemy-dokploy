@@ -17,7 +17,12 @@ import { Providers } from "../src/Providers.ts";
 import { failure, fakeOrg, KEY_CANARY, lost, SCOPE, type Intercept } from "./fakeOrg.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The ApiKey provider driven by the Alchemy engine, against a fake Dokploy
 // that keeps the API keys of one user in memory and answers a create with
@@ -1261,7 +1266,7 @@ describe("ApiKey secrets", () => {
         JSON.stringify(lostError),
         String(lostError.message),
         ...logged,
-        ...traced.spans.map(exported),
+        ...traced.spans.map(exportedWithValue),
       ]) {
         expect(text).not.toContain(KEY_CANARY);
       }

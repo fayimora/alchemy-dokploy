@@ -1,7 +1,12 @@
 import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Effect, Layer, Logger, References } from "effect";
 import type { ApiCall } from "./fakeDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 /**
  * Run each call against `layer` with debug logging, the SDK's debug
@@ -30,6 +35,6 @@ export const secretTrail = Effect.fn(function* (
     exits: exits.map((exit) => exit._tag),
     spans: traced.spans.map((span) => span.name),
     /** Everything the calls left, as one text to search. */
-    text: [JSON.stringify(exits), ...logged, ...traced.spans.map(exported)].join("\n"),
+    text: [JSON.stringify(exits), ...logged, ...traced.spans.map(exportedWithValue)].join("\n"),
   };
 });

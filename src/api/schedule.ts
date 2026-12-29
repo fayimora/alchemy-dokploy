@@ -5,7 +5,7 @@ import { Data, Effect, Schema } from "effect";
 import { missingApplication } from "./application.ts";
 import { missingCompose } from "./compose.ts";
 import { ID_FIELDS, markedPlaceOf, missingDatabase, type DatabaseKind } from "./database.ts";
-import { IdsOf, mutation, query, whenNotFound } from "./operation.ts";
+import { Ignored, IdsOf, mutation, query, whenNotFound } from "./operation.ts";
 import { withUnlisted } from "./sdkGaps.ts";
 
 /** No schedule with this id exists in the caller's organization. */
@@ -149,7 +149,7 @@ export const one = (scheduleId: string) =>
  */
 export const update = (scheduleId: string, input: ScheduleWrite) =>
   DokploySchedule.updateSchedule({ scheduleId, ...writeBody(input) }).pipe(
-    mutation("schedule.update", Schema.Unknown, missingSchedule(scheduleId)),
+    mutation("schedule.update", Ignored, missingSchedule(scheduleId)),
     Effect.asVoid,
   );
 

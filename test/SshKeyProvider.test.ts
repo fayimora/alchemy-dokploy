@@ -31,7 +31,6 @@ import {
   type TestPair,
 } from "./sshKeyPair.ts";
 import {
-  exported,
   exportedWithValue,
   recordingLogger,
   recordingTracer,
@@ -1464,7 +1463,7 @@ describe("SshKey secrets", () => {
           String(error.message),
         ]),
         ...logged,
-        ...traced.spans.map(exported),
+        ...traced.spans.map(exportedWithValue),
       ]) {
         expect(text).not.toContain(SSH_CANARY);
       }

@@ -4,7 +4,7 @@ import { missingApplication } from "./application.ts";
 import { ServiceRef } from "./backup.ts";
 import { missingCompose } from "./compose.ts";
 import { missingDatabase, type Engine } from "./database.ts";
-import { IdsOf, mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
+import { Ignored, IdsOf, mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
 
 // `volumeBackups.one` nests the whole Compose row, its env, its file and
 // its webhook token in plain text (`volume/volumeBackups.one.json`); none
@@ -223,7 +223,7 @@ export const update = (volumeBackupId: string, write: VolumeBackupWrite) =>
  */
 export const remove = (volumeBackupId: string) =>
   DokployVolumeBackups.deleteVolumeBackup({ volumeBackupId }).pipe(
-    mutation("volumeBackups.delete", Schema.Unknown, missing(volumeBackupId)),
+    mutation("volumeBackups.delete", Ignored, missing(volumeBackupId)),
     Effect.asVoid,
   );
 
@@ -232,10 +232,10 @@ export const remove = (volumeBackupId: string) =>
  * on the server of the volume backup's service. The request lasts the whole
  * run and answers an empty body whether the run uploaded or failed; only the
  * run row tells which (`volume/volumeBackups.runManually.compose.json`,
- * `.missing-bucket.json`). Dokploy answers `false` when the run failed
- * when the run threw, before or after it made its run row
- * (`routers/volume-backups.ts:309-339` in Dokploy v0.31.4). Answers whether
- * the answer was `false`. Any other answer, such as a page a proxy in front
+ * `.missing-bucket.json`). Dokploy answers `false` when the run threw,
+ * before or after it made its run row
+ * (`routers/volume-backups.ts:309-339` in Dokploy v0.31.4). Returns `false`
+ * for that answer and `true` for the empty one. Any other answer, such as a page a proxy in front
  * of Dokploy sent without forwarding the request, fails as not Dokploy's. Sent once: a retry tars again. No
  * timeout of its own is set, so the client's applies: Node's `fetch` gives
  * up on an answer whose headers take more than 300 seconds (undici's

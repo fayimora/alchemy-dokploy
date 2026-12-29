@@ -30,7 +30,12 @@ import { fakeNotification, lost, NOTIFY_CANARY, type Intercept } from "./fakeNot
 import { EMPTY } from "./fakeReferences.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The Notification provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps notifications and their channel rows in memory and
@@ -1501,7 +1506,7 @@ describe("Notification secrets", () => {
             String(error.message),
           ]),
           ...logged,
-          ...traced.spans.map(exported),
+          ...traced.spans.map(exportedWithValue),
         ]) {
           expect(text).not.toContain(CANARY);
         }

@@ -48,7 +48,7 @@ import { fakePostgres } from "./fakePostgres.ts";
 import { fakeService } from "./fakeService.ts";
 import { noteTaker, providerOf } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { recordingLogger, recordingTracer, exported } from "./telemetry.ts";
+import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
 // ConnectPostgres driven by the Alchemy engine, with the Service and
 // Postgres providers against fake Dokploys. A deploy runs under a test
@@ -1077,7 +1077,7 @@ describe("ConnectPostgres with the engine", () => {
         JSON.stringify(rotation),
         JSON.stringify(api.attr),
         ...logged,
-        ...traced.spans.map(exported),
+        ...traced.spans.map(exportedWithValue),
       ].join("\n");
       for (const secret of [PASSWORD, ROTATED]) {
         expect(trail).not.toContain(secret);

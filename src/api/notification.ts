@@ -2,6 +2,7 @@ import * as DokployNotification from "@distilled.cloud/dokploy/notification";
 import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Data, Effect, Redacted, Schema } from "effect";
 import {
+  Ignored,
   mutation,
   query,
   whenBadRequest,
@@ -359,10 +360,7 @@ export const create = <T extends ChannelType>(input: {
 }) =>
   WRITES[input.channel.type]
     .create({ name: input.name, ...input.events }, input.channel)
-    .pipe(
-      mutation(procedure("create", input.channel.type), Schema.Unknown, inputRefused),
-      Effect.asVoid,
-    );
+    .pipe(mutation(procedure("create", input.channel.type), Ignored, inputRefused), Effect.asVoid);
 
 /**
  * Write the name, every switch and every channel field. A write without
@@ -399,7 +397,7 @@ export const update = <T extends ChannelType>(input: {
     .pipe(
       mutation(
         procedure("update", input.channel.type),
-        Schema.Unknown,
+        Ignored,
         missing(input.notificationId),
         whenBadRequest(
           /^None of the selected projects exist in this organization$/,

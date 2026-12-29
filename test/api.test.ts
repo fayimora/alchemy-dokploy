@@ -18,7 +18,7 @@ import {
   type ApiCall,
   type Reply,
 } from "./fakeDokploy.ts";
-import { exported, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import { exported, exportedWithValue, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
 describe("decoding", () => {
   it.effect("keeps only the fields the provider reads", () =>
@@ -496,7 +496,7 @@ describe("tracing", () => {
         ProjectApi.update({ projectId: "p", name: "n" }).pipe(Effect.withTracer(traced.tracer)),
       );
       expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
-      expect(traced.spans.some((span) => exported(span).includes(canary))).toBe(false);
+      expect(traced.spans.some((span) => exportedWithValue(span).includes(canary))).toBe(false);
       // The provider's own span records the failure, in its own words.
       const own = traced.spans.find((span) => span.name === "Dokploy.project.update");
       expect(own === undefined ? "" : exported(own)).toContain("Dokploy.RequestFailed");
@@ -560,7 +560,7 @@ describe("service inspection", () => {
       expect(spec).toMatchObject({ forceUpdate: 0 });
       expect(JSON.stringify([service, spec])).not.toContain(canary);
       expect(logged.some((line) => line.includes(canary))).toBe(false);
-      expect(traced.spans.some((span) => exported(span).includes(canary))).toBe(false);
+      expect(traced.spans.some((span) => exportedWithValue(span).includes(canary))).toBe(false);
       expect(traced.spans.some((span) => span.name === "Dokploy.docker.getConfig")).toBe(true);
     }),
   );

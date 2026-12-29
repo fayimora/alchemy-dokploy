@@ -34,7 +34,12 @@ import {
 } from "./fakeMaintenanceSettings.ts";
 import { inPlan, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The instance maintenance policy driven by the Alchemy engine, against a
 // fake Dokploy whose one settings row every organization's key shares. The
@@ -1300,7 +1305,7 @@ describe("InstanceMaintenancePolicy telemetry", () => {
           JSON.stringify(lostError),
           String(lostError.message),
           ...logged,
-          ...traced.spans.map(exported),
+          ...traced.spans.map(exportedWithValue),
         ]) {
           expect(text).not.toContain(METRICS_CANARY);
           expect(text).not.toContain(OWNER_KEY);

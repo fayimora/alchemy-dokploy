@@ -28,7 +28,7 @@ import { Providers } from "../src/Providers.ts";
 import { CANARY, fakeBackup, lost, managedBy, type Intercept } from "./fakeBackup.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
+import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
 // The Backup provider driven by the Alchemy engine, against a fake Dokploy
 // that keeps backups, the databases they dump, destinations, run rows and
@@ -2920,7 +2920,7 @@ describe("Backup secrets", () => {
           String(error.message),
         ]),
         ...logged,
-        ...traced.spans.map(exported),
+        ...traced.spans.map(exportedWithValue),
       ]) {
         expect(text).not.toContain(CANARY);
       }
