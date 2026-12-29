@@ -1,7 +1,6 @@
-import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import * as DokployMounts from "@distilled.cloud/dokploy/mounts";
 import { Data, Effect, Redacted, Schema } from "effect";
-import { missingApplication } from "./application.ts";
+import { readApplication } from "./application.ts";
 import { Ignored, mutation, query, whenNotFound } from "./operation.ts";
 
 // A file mount's `content` comes back in plain text from `mounts.one`,
@@ -49,10 +48,7 @@ const ApplicationMounts = Schema.Struct({
 
 /** The mounts of an application, read from `application.one`. */
 export const ofApplication = (applicationId: string) =>
-  DokployApplication.getApplication({ applicationId }).pipe(
-    query("application.one", ApplicationMounts, missingApplication(applicationId)),
-    Effect.map((row) => row.mounts),
-  );
+  readApplication(applicationId, ApplicationMounts).pipe(Effect.map((row) => row.mounts));
 
 /** The row `mounts.create` answers, without its content. Fixture: `extras/mounts.create.volume.json`. */
 const CreatedMount = Schema.Struct({ mountId: Schema.String });

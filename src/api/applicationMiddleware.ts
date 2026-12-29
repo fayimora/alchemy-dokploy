@@ -2,8 +2,8 @@ import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import * as DokploySettings from "@distilled.cloud/dokploy/settings";
 import { Effect, Schema } from "effect";
 import { parse } from "yaml";
-import { missingApplication } from "./application.ts";
-import { query, queryNarrowed } from "./operation.ts";
+import { missingApplication, readApplication } from "./application.ts";
+import { queryNarrowed } from "./operation.ts";
 import { RedirectRow } from "./redirect.ts";
 import { SecurityRow } from "./security.ts";
 
@@ -22,9 +22,7 @@ export type ApplicationMiddlewares = typeof ApplicationMiddlewares.Type;
 
 /** The redirect and BasicAuth rows of an application, or `ApplicationNotFound`. */
 export const middlewaresOf = (applicationId: string) =>
-  DokployApplication.getApplication({ applicationId }).pipe(
-    query("application.one", ApplicationMiddlewares, missingApplication(applicationId)),
-  );
+  readApplication(applicationId, ApplicationMiddlewares);
 
 // A Traefik file read below is the text of a YAML file, or what Dokploy
 // answers for none: `null`. On Dokploy Cloud

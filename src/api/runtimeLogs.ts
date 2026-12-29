@@ -2,8 +2,8 @@ import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import * as DokployCompose from "@distilled.cloud/dokploy/compose";
 import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { Schema, SchemaGetter } from "effect";
-import { missingApplication } from "./application.ts";
-import { missingCompose } from "./compose.ts";
+import { missingApplication, readApplication } from "./application.ts";
+import { missingCompose, readCompose } from "./compose.ts";
 import { query, whenKnown } from "./operation.ts";
 
 // The reads behind `readApplicationLogs` and `readComposeLogs`
@@ -47,15 +47,10 @@ export type ComposeLogTarget = typeof ComposeLogTarget.Type;
 
 /** The application narrowed to {@link ApplicationLogTarget}. */
 export const applicationTarget = (applicationId: string) =>
-  DokployApplication.getApplication({ applicationId }).pipe(
-    query("application.one", ApplicationLogTarget, missingApplication(applicationId)),
-  );
+  readApplication(applicationId, ApplicationLogTarget);
 
 /** The Compose service narrowed to {@link ComposeLogTarget}. */
-export const composeTarget = (composeId: string) =>
-  DokployCompose.getCompose({ composeId }).pipe(
-    query("compose.one", ComposeLogTarget, missingCompose(composeId)),
-  );
+export const composeTarget = (composeId: string) => readCompose(composeId, ComposeLogTarget);
 
 // An empty body, which the SDK reads as `{}`, is no output.
 const NoText = Schema.Record(Schema.String, Schema.Never).pipe(

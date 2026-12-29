@@ -10,7 +10,6 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import * as DokployDockerImage from "@distilled.cloud/dokploy/docker_image";
 import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
 import * as Retry from "@distilled.cloud/dokploy/Retry";
@@ -1222,12 +1221,7 @@ const stillPlanned = (
 
 /** An application's place, read right before its delete; `undefined` once its row is gone. */
 const applicationNow = (applicationId: string) =>
-  DokployApplication.getApplication({ applicationId }).pipe(
-    query(
-      "application.one",
-      Schema.Struct(IdentityFields),
-      ApplicationApi.missingApplication(applicationId),
-    ),
+  ApplicationApi.readApplication(applicationId, Schema.Struct(IdentityFields)).pipe(
     Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
   );
 

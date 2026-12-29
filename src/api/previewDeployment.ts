@@ -1,8 +1,7 @@
-import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import * as DokployDeployment from "@distilled.cloud/dokploy/deployment";
 import * as DokployPreview from "@distilled.cloud/dokploy/preview_deployment";
 import { Data, Effect, Schema } from "effect";
-import { missingApplication } from "./application.ts";
+import { missingApplication, readApplication } from "./application.ts";
 import { DeploymentRow } from "./deployment.ts";
 import { NestedEnvironment } from "./environment.ts";
 import {
@@ -64,9 +63,7 @@ export const PreviewedApplication = Schema.Struct({
 export type PreviewedApplication = typeof PreviewedApplication.Type;
 
 export const applicationOf = (applicationId: string) =>
-  DokployApplication.getApplication({ applicationId }).pipe(
-    query("application.one", PreviewedApplication, missingApplication(applicationId)),
-  );
+  readApplication(applicationId, PreviewedApplication);
 
 /**
  * A preview as `previewDeployment.all` lists it: `branch` for a Git source,

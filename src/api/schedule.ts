@@ -1,9 +1,7 @@
-import * as DokployApplication from "@distilled.cloud/dokploy/application";
-import * as DokployCompose from "@distilled.cloud/dokploy/compose";
 import * as DokploySchedule from "@distilled.cloud/dokploy/schedule";
 import { Data, Effect, Schema } from "effect";
-import { missingApplication } from "./application.ts";
-import { missingCompose } from "./compose.ts";
+import { missingApplication, readApplication } from "./application.ts";
+import { missingCompose, readCompose } from "./compose.ts";
 import { DATABASE_IDS, markedPlaceOf, missingDatabase, type DatabaseKind } from "./database.ts";
 import { Ignored, IdsOf, mutation, query, whenNotFound } from "./operation.ts";
 import { withUnlisted } from "./sdkGaps.ts";
@@ -182,13 +180,9 @@ const ComposeTarget = Schema.Struct({
  */
 export const workload = (kind: ScheduleKind, id: string) =>
   kind === "application"
-    ? DokployApplication.getApplication({ applicationId: id }).pipe(
-        query("application.one", ApplicationTarget, missingApplication(id)),
-      )
+    ? readApplication(id, ApplicationTarget)
     : kind === "compose"
-      ? DokployCompose.getCompose({ composeId: id }).pipe(
-          query("compose.one", ComposeTarget, missingCompose(id)),
-        )
+      ? readCompose(id, ComposeTarget)
       : markedPlaceOf(kind, id);
 
 /** The schedules that run in a workload's containers. */

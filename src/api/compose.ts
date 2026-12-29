@@ -114,10 +114,16 @@ export const create = (input: {
     ),
   );
 
-export const one = (composeId: string) =>
+/**
+ * Read a Compose service, decoded by `schema`. The row holds its env and
+ * its file in plain text: name neither, or decode them into `Redacted`.
+ */
+export const readCompose = <A>(composeId: string, schema: Schema.Decoder<A>) =>
   DokployCompose.getCompose({ composeId }).pipe(
-    query("compose.one", ComposeDetail, missingCompose(composeId)),
+    query("compose.one", schema, missingCompose(composeId)),
   );
+
+export const one = (composeId: string) => readCompose(composeId, ComposeDetail);
 
 /**
  * Update the listed fields; omitted fields keep their value
@@ -192,16 +198,13 @@ export const remove = (composeId: string) =>
  * destination's keys out of the rows (`findComposeById`).
  */
 export const backupsOf = (composeId: string) =>
-  DokployCompose.getCompose({ composeId }).pipe(
-    query(
-      "compose.one",
-      Schema.Struct({
-        composeId: Schema.String,
-        appName: Schema.String,
-        backups: Schema.Array(BackupEntry),
-      }),
-      missingCompose(composeId),
-    ),
+  readCompose(
+    composeId,
+    Schema.Struct({
+      composeId: Schema.String,
+      appName: Schema.String,
+      backups: Schema.Array(BackupEntry),
+    }),
   );
 
 /**
@@ -223,10 +226,7 @@ export const ComposeReferences = Schema.Struct({
 export type ComposeReferences = typeof ComposeReferences.Type;
 
 /** What a Compose service uses: keys, Git connections, servers, and its domains. */
-export const referencesOf = (composeId: string) =>
-  DokployCompose.getCompose({ composeId }).pipe(
-    query("compose.one", ComposeReferences, missingCompose(composeId)),
-  );
+export const referencesOf = (composeId: string) => readCompose(composeId, ComposeReferences);
 
 // The rows that go with a Compose service when it is deleted, by id only: a
 // volume backup row holds its destination, and a patch its file content. Its

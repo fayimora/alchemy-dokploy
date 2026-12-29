@@ -514,10 +514,17 @@ export const create = ({
     ),
   );
 
-export const one = (applicationId: string) =>
+/**
+ * Read an application, decoded by `schema`. The row holds its env and a
+ * registry password in plain text: name neither, or decode them into
+ * `Redacted`.
+ */
+export const readApplication = <A>(applicationId: string, schema: Schema.Decoder<A>) =>
   DokployApplication.getApplication({ applicationId }).pipe(
-    query("application.one", ApplicationDetail, missingApplication(applicationId)),
+    query("application.one", schema, missingApplication(applicationId)),
   );
+
+export const one = (applicationId: string) => readApplication(applicationId, ApplicationDetail);
 
 /** Where an application runs: `serverId` is `null` on the Dokploy host. */
 export const ApplicationServer = Schema.Struct({
@@ -529,9 +536,7 @@ export type ApplicationServer = typeof ApplicationServer.Type;
 
 /** An application narrowed to its app name and server. */
 export const serverOf = (applicationId: string) =>
-  DokployApplication.getApplication({ applicationId }).pipe(
-    query("application.one", ApplicationServer, missingApplication(applicationId)),
-  );
+  readApplication(applicationId, ApplicationServer);
 
 /** The text of a Traefik file, or `null`, which Dokploy answers for none. */
 export const TraefikText = Schema.NullOr(Schema.String);
@@ -551,21 +556,15 @@ export const readTraefikConfig = (applicationId: string) =>
 
 /** An application narrowed to what a generated Service checks; see {@link ServiceDetail}. */
 export const serviceDetail = (applicationId: string) =>
-  DokployApplication.getApplication({ applicationId }).pipe(
-    query("application.one", ServiceDetail, missingApplication(applicationId)),
-  );
+  readApplication(applicationId, ServiceDetail);
 
 /** An application narrowed to what the delete of a generated Service reads last; see {@link ServiceDeleteDetail}. */
 export const serviceDeleteDetail = (applicationId: string) =>
-  DokployApplication.getApplication({ applicationId }).pipe(
-    query("application.one", ServiceDeleteDetail, missingApplication(applicationId)),
-  );
+  readApplication(applicationId, ServiceDeleteDetail);
 
 /** What an application uses: keys, registries, Git connections, servers, and its domains. */
 export const referencesOf = (applicationId: string) =>
-  DokployApplication.getApplication({ applicationId }).pipe(
-    query("application.one", ApplicationReferences, missingApplication(applicationId)),
-  );
+  readApplication(applicationId, ApplicationReferences);
 
 type UpdateRequest = DokployApplication.UpdateApplicationRequest;
 

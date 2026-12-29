@@ -1,10 +1,8 @@
-import * as DokployApplication from "@distilled.cloud/dokploy/application";
-import * as DokployCompose from "@distilled.cloud/dokploy/compose";
 import * as DokployEnvironment from "@distilled.cloud/dokploy/environment";
 import * as DokployProject from "@distilled.cloud/dokploy/project";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
-import { missingApplication } from "../api/application.ts";
-import { missingCompose } from "../api/compose.ts";
+import { readApplication } from "../api/application.ts";
+import { readCompose } from "../api/compose.ts";
 import { DATABASE_IDS, ENGINES, readDatabase, type DatabaseKind } from "../api/database.ts";
 import { EnvironmentNotFound } from "../api/environment.ts";
 import { IdsOf, query, whenNotFound } from "../api/operation.ts";
@@ -114,16 +112,12 @@ const environmentEnv = (environmentId: string) =>
   );
 
 const applicationEnv = (applicationId: string) =>
-  DokployApplication.getApplication({ applicationId }).pipe(
-    query("application.one", ApplicationEnv, missingApplication(applicationId)),
+  readApplication(applicationId, ApplicationEnv).pipe(
     Effect.catchTag("Dokploy.ApplicationNotFound", none),
   );
 
 const composeEnv = (composeId: string) =>
-  DokployCompose.getCompose({ composeId }).pipe(
-    query("compose.one", EnvOnly, missingCompose(composeId)),
-    Effect.catchTag("Dokploy.ComposeNotFound", none),
-  );
+  readCompose(composeId, EnvOnly).pipe(Effect.catchTag("Dokploy.ComposeNotFound", none));
 
 const databaseEnv = (kind: DatabaseKind, databaseId: string) =>
   readDatabase(kind, databaseId, EnvOnly).pipe(Effect.catchTag("Dokploy.DatabaseNotFound", none));
