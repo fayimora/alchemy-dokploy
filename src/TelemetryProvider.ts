@@ -600,20 +600,38 @@ export const checkProps = Effect.fn(function* (props: TelemetryProviderProps) {
 });
 
 /**
+ * `recorded`, with the credentials an unconfirmed write may have stored when
+ * a version that recorded only their digests wrote it: `keySentTo` then holds
+ * more than the last confirmed write sent. It does not say for which type, so
+ * the key counts for every one.
+ */
+const withCredentialsSent = (recorded: Recorded | undefined): Recorded | undefined => {
+  if (recorded === undefined || recorded.credentialsSent !== undefined) return recorded;
+  // Before an attempt, `keySentTo` tells only of the generations it replaces.
+  if (recorded.attempt === undefined && recorded.telemetryProviderId === undefined) return recorded;
+  const confirmed = "credentials" in recorded ? recorded.credentials : [];
+  const stored = confirmed.includes("apiKey") ? 1 : 0;
+  if ((recorded.keySentTo ?? []).length <= stored) return recorded;
+  const own = "providerType" in recorded ? recorded.providerType : undefined;
+  return {
+    ...recorded,
+    credentialsSent: Object.fromEntries(
+      TelemetryApi.TELEMETRY_TYPES.map((type) => [
+        type,
+        [...new Set<Credential>([...(type === own ? confirmed : []), "apiKey"])],
+      ]),
+    ),
+  };
+};
+
+/**
  * The credentials a row of type `live` may hold: those the unconfirmed
  * writes state records may have left there, or else those the last
- * confirmed write stored. State written before `credentialsSent` existed
- * shows an unconfirmed key only as a digest in `keySentTo`.
+ * confirmed write stored.
  */
-const mayHold = (recorded: Recorded, live: string): ReadonlyArray<Credential> => {
-  const confirmed = "credentials" in recorded ? recorded.credentials : [];
-  if (recorded.credentialsSent !== undefined) {
-    return recorded.credentialsSent[live as TelemetryType] ?? confirmed;
-  }
-  return (recorded.keySentTo ?? []).length > 0 && !confirmed.includes("apiKey")
-    ? [...confirmed, "apiKey"]
-    : confirmed;
-};
+const mayHold = (recorded: Recorded, live: string): ReadonlyArray<Credential> =>
+  recorded.credentialsSent?.[live as TelemetryType] ??
+  ("credentials" in recorded ? recorded.credentials : []);
 
 /**
  * `earlier` with what a row of type `live` that holds `held` may hold once
@@ -1106,7 +1124,7 @@ export const TelemetryProviderProvider = () =>
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, olds, output }) {
       yield* checks.declaration(fqn);
       const target = yield* Target;
-      const recorded = output as Recorded | undefined;
+      const recorded = withCredentialsSent(output as Recorded | undefined);
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
       yield* admit(stamp);
@@ -1144,11 +1162,15 @@ export const TelemetryProviderProvider = () =>
         // An earlier create that sent this token may still insert its row.
         const earlier = recorded?.credentialsSent;
         const { providerType } = desired;
-        const held = recorded?.attempt === undefined ? [] : mayHold(recorded, providerType);
         const going: TelemetryProviderAttempt = {
           ...attempt,
           keySentTo: sending(sent, desired),
-          credentialsSent: sendingCredentials(earlier, providerType, held, desired),
+          credentialsSent: sendingCredentials(
+            earlier,
+            providerType,
+            earlier?.[providerType] ?? [],
+            desired,
+          ),
         };
         yield* target.assertWritable;
         if (!(yield* checkpoint(going))) {
@@ -1173,7 +1195,7 @@ export const TelemetryProviderProvider = () =>
             : {
                 ...attempt,
                 keySentTo: sent ?? [],
-                credentialsSent: earlier ?? (held.length > 0 ? { [providerType]: held } : {}),
+                credentialsSent: earlier ?? {},
               };
         if (refused !== undefined) yield* checkpoint(unconfirmed);
         const made = Result.isSuccess(answer) ? answer.success : yield* findAttempt(unconfirmed);

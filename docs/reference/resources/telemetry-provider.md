@@ -75,6 +75,7 @@ Drift repair cannot record a write in state first. In drift repair, credentials 
 Dokploy keeps a stored credential that a write leaves out.
 
 - While the type stays the same, you cannot drop a credential from the props once it was sent. That fails with `TelemetryProviderInvalidProps`.
+- If Dokploy's answer to a write was lost, a credential that the write sent counts as stored until a later write is confirmed. A declaration that leaves it out fails with the same error. To go on, declare the credential again.
 - A type change clears every credential.
 
 While some props wait on another resource, the declaration checks the endpoint and the secrets that are already known, a `Config`'s value included. It dies with `TelemetryProviderInvalidProps` before the plan can print them.

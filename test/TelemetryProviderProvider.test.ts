@@ -789,6 +789,30 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
     ["", false],
     [" that older state shows only as sent", true],
   ] as const) {
+    test.provider(
+      `refuses to leave out a key${when} when its type change could land in a retry`,
+      (stack) =>
+        Effect.gen(function* () {
+          fake.reset();
+          const { apiKey: _key, ...plain } = elastic;
+          yield* stack.deploy(declare(plain));
+          let land = () => {};
+          once("telemetryProvider.update", (_body, _url, real) => {
+            land = () => void real();
+            return lost;
+          });
+          yield* Effect.flip(stack.deploy(declare()));
+          if (forget) yield* forgetNames(stack);
+          once("telemetryProvider.update", (_body, _url, real) => {
+            land();
+            return real();
+          });
+          expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
+          expect(fake.telemetry.get("telemetry-1")!.apiKey).toBeNull();
+          delete fake.intercepts["telemetryProvider.update"];
+        }),
+    );
+
     test.provider(`refuses to leave out a key${when} when its create lands in a retry`, (stack) =>
       Effect.gen(function* () {
         fake.reset();
@@ -814,26 +838,35 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
   }
 
   test.provider(
-    "refuses to leave out a key when its lost type change could land in a retry",
+    "remembers a key of older state through a refused create of another type",
     (stack) =>
       Effect.gen(function* () {
         fake.reset();
-        const { apiKey: _key, ...plain } = elastic;
-        yield* stack.deploy(declare(plain));
-        let land = () => {};
-        once("telemetryProvider.update", (_body, _url, real) => {
-          land = () => void real();
+        let insert = () => {};
+        once("telemetryProvider.create", (_body, _url, real) => {
+          insert = () => void real();
           return lost;
         });
         yield* Effect.flip(stack.deploy(declare()));
-        once("telemetryProvider.update", (_body, _url, real) => {
-          land();
-          return real();
-        });
+        yield* forgetNames(stack);
+        const { apiKey: _key, ...plain } = elastic;
+        once("telemetryProvider.create", () => failure("telemetryProvider.create", 400, "refused"));
+        yield* Effect.flip(stack.deploy(declare(plain)));
+        insert();
         expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
-        expect(fake.telemetry.get("telemetry-1")!.apiKey).toBeNull();
-        delete fake.intercepts["telemetryProvider.update"];
+        // Declared again, the key is confirmed and the row is finished.
+        expect((yield* stack.deploy(declare())).credentialsSent).toBeUndefined();
       }),
+  );
+
+  test.provider("changes the type of a confirmed row of older state without its key", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare(elastic));
+      yield* forgetNames(stack);
+      const logs = yield* stack.deploy(declare(keyless));
+      expect(logs).toMatchObject({ providerType: "loki", credentials: ["endpoint"] });
+    }),
   );
 
   test.provider("replaces a generation that had a key by one without, after a 400", (stack) =>
