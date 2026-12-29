@@ -144,7 +144,7 @@ export const routedHosts = <E, R>(
       if (serverId !== null && excluded.has(serverId)) continue;
       const found = yield* Effect.result(previewRows(row.applicationId, serverId));
       if (found._tag === "Success") {
-        previews.push(...found.success.hosts);
+        for (const host of found.success.hosts) previews.push(host);
         if (found.success.unlinked) unlinked.push(serverId);
         continue;
       }
