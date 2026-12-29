@@ -1135,21 +1135,14 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 });
 
 /**
- * Whether another certificate can be counted on to keep serving a host
- * the Traefik of `servers` routes (`null` for the Dokploy host's): it is
- * on one of them, its leaf parses and is valid now, and no Alchemy run
+ * Whether another certificate can be counted on to keep serving a host its
+ * Traefik routes: its leaf parses and is valid now, and no Alchemy run
  * may delete it, as it may one whose name holds a marker or a create
  * token. A token row may also be one whose files Dokploy never wrote.
  * `stays`, the certificate a stray is deleted next to, counts whatever
  * its name.
  */
-const fallback = (
-  row: ServedRow,
-  now: number,
-  stays: string | undefined,
-  servers: ReadonlySet<string | null>,
-) =>
-  servers.has(row.serverId) &&
+const fallback = (row: ServedRow, now: number, stays: string | undefined) =>
   row.leaf !== undefined &&
   Date.parse(row.leaf.validFrom) <= now &&
   Date.parse(row.leaf.notAfter) > now &&
@@ -1190,11 +1183,10 @@ const whereOf = (recorded: Recorded): Where => ({
  * ({@link chainOnDisk}); and a fallback counts only while its chain file
  * there holds its row's chain.
  *
- * With `writing`, the SHA-256 of a chain about to be written over a
- * certificate on a remote server, whatever its row holds, the hosts
- * judged are those of the chain the file holds now, which the write
- * replaces, and nothing is checked when the file already holds that
- * chain or is shown missing.
+ * With `replacing`, the chain file of a certificate on a remote server
+ * that a write is about to replace, whatever its row holds, the hosts
+ * judged are those of the chain the file holds now, and none when it is
+ * shown missing.
  *
  * Fails with {@link CertificateCoverageUnknown} when the user belongs to
  * several organizations, whose domains this key cannot read, when the
@@ -1210,12 +1202,14 @@ const checkCoverage = Effect.fn(function* (
   options: {
     /** A certificate that counts as cover whatever its name; see {@link fallback}. */
     readonly stays?: string;
-    readonly writing?: string;
-    /** The certificate's chain file, read on the recorded node right before; read here otherwise. */
-    readonly disk?: ChainOnDisk;
+    /**
+     * The certificate's chain file, read on the recorded node right before a
+     * write that replaces it. The file is read here otherwise.
+     */
+    readonly replacing?: ChainOnDisk;
   } = {},
 ) {
-  const { stays, writing } = options;
+  const { stays, replacing } = options;
   if ((yield* organizationCount()) > 1) {
     return yield* new CertificateCoverageUnknown({
       certificateId,
@@ -1225,11 +1219,10 @@ const checkCoverage = Effect.fn(function* (
   }
   const rows = yield* served();
   const ownRow = rows.find((row) => row.certificateId === certificateId);
-  if (ownRow === undefined || (writing === undefined && ownRow.leaf === undefined)) {
+  if (ownRow === undefined || (replacing === undefined && ownRow.leaf === undefined)) {
     return yield* new CertificateCoverageUnknown({ certificateId, action, reason: "leaf" });
   }
   const { serverId } = where;
-  if (writing !== undefined && serverId === null) return;
   // The certificate's placement, read once, and only when something needs it.
   let placed: ServerPlacement | undefined;
   const place = (server: string) =>
@@ -1259,15 +1252,13 @@ const checkCoverage = Effect.fn(function* (
     // The row's leaf is what Traefik serves only while the chain file
     // holds the row's chain; one shown gone serves nothing, and one that
     // cannot be read may serve anything.
-    const disk = options.disk ?? (yield* chainOnDisk(placement, ownRow.certificatePath));
+    const disk = replacing ?? (yield* chainOnDisk(placement, ownRow.certificatePath));
     if (disk._tag === "missing") return;
     const unknown = new CertificateCoverageUnknown({ certificateId, action, reason: "files" });
     if (disk._tag === "unknown") return yield* unknown;
-    if (writing === undefined) {
+    if (replacing === undefined) {
       if (!sameDigest(ownRow.chainDigest, disk.digest)) return yield* unknown;
     } else {
-      // The write leaves a file that already holds its chain as it is.
-      if (sameDigest(disk.digest, writing)) return;
       if (disk.names === undefined) return yield* unknown;
       names = disk.names;
     }
@@ -1292,12 +1283,11 @@ const checkCoverage = Effect.fn(function* (
     return yield* new CertificateCoverageUnknown({ certificateId, action, reason: "preview" });
   }
   const now = yield* Clock.currentTimeMillis;
-  const all = new Set<string | null>([...servers, ...rows.map((row) => row.serverId)]);
   // Fallbacks on a registration known to share the Traefik come first, so
   // a node read of another registration is needed only when they cover
   // nothing.
   const eligible = rows
-    .filter((row) => row.certificateId !== certificateId && fallback(row, now, stays, all))
+    .filter((row) => row.certificateId !== certificateId && fallback(row, now, stays))
     .sort(
       (one, other) => Number(!servers.has(one.serverId)) - Number(!servers.has(other.serverId)),
     );
@@ -1492,8 +1482,7 @@ const converge = Effect.fn(function* (input: {
       if (disk._tag !== "held" || !sameDigest(disk.digest, desired.chainSha256)) {
         replaces = true;
         yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate", {
-          writing: desired.chainSha256,
-          disk,
+          replacing: disk,
         });
       }
     } else if (rotating) {
