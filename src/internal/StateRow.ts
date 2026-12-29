@@ -93,12 +93,14 @@ export const recordCreateIntent = Effect.fn(function* (
   instanceId: string,
   intent: object,
 ) {
-  // The row written is the row checked: a second read could be another generation's.
-  const row = yield* inFlightRow(fqn, resourceType, instanceId);
-  if (row === undefined) return false;
   const state = yield* yield* State;
   const stack = yield* Stack;
   const stage = yield* Stage;
+  // The row written is the row checked, never a second read that could be
+  // another generation's. The state store has no conditional write, so the
+  // read comes last.
+  const row = yield* inFlightRow(fqn, resourceType, instanceId);
+  if (row === undefined) return false;
   yield* state.set({
     stack: stack.name,
     stage,

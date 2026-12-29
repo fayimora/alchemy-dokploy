@@ -11,29 +11,42 @@ const row = (instanceId: string) => ({
   status: "creating",
 });
 
-it.effect("records an intent only in the row it checked, never in a later generation's", () =>
+/** A store of one row that another generation takes over once it was read `reads` times. */
+const store = (reads: number) => {
+  const held = { row: row("one") as object, reads: 0 };
+  const state = {
+    get: () =>
+      Effect.sync(() => {
+        if (held.reads === reads) held.row = row("two");
+        held.reads += 1;
+        return held.row;
+      }),
+    set: ({ value }: { readonly value: object }) =>
+      Effect.sync(() => {
+        held.row = value;
+      }),
+  };
+  const record = recordCreateIntent("Site", "Dokploy.Domain", "one", { token: "t" }).pipe(
+    Effect.provideService(State, Effect.succeed(state) as never),
+    Effect.provideService(Stack, { name: "stack" } as never),
+    Effect.provideService(Stage, "test"),
+  );
+  return { held, record };
+};
+
+it.effect("records an intent in the row of its generation, read once", () =>
   Effect.gen(function* () {
-    // Another process replaces the row as soon as it has been read once.
-    let current = row("one");
-    const written: Array<any> = [];
-    const state = {
-      get: () =>
-        Effect.sync(() => {
-          const answer = current;
-          current = row("two");
-          return answer;
-        }),
-      set: ({ value }: { readonly value: unknown }) => Effect.sync(() => void written.push(value)),
-    };
-    const record = recordCreateIntent("Site", "Dokploy.Domain", "one", { token: "t" }).pipe(
-      Effect.provideService(State, Effect.succeed(state) as never),
-      Effect.provideService(Stack, { name: "stack" } as never),
-      Effect.provideService(Stage, "test"),
-    );
+    // Were the row read again, that read would find another generation's.
+    const { held, record } = store(1);
     expect(yield* record).toBe(true);
-    expect(written).toEqual([{ ...row("one"), createIntent: { token: "t" } }]);
-    // The row is generation two's now, so nothing is written for one.
+    expect(held).toEqual({ row: { ...row("one"), createIntent: { token: "t" } }, reads: 1 });
+  }),
+);
+
+it.effect("leaves the row of another generation as it is", () =>
+  Effect.gen(function* () {
+    const { held, record } = store(0);
     expect(yield* record).toBe(false);
-    expect(written).toHaveLength(1);
+    expect(held.row).toEqual(row("two"));
   }),
 );
