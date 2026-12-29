@@ -12,7 +12,7 @@ import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Fiber, Layer, Logger, References } from "effect";
+import { Cause, ConfigProvider, Effect, Layer, Logger, References } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import { TestClock } from "effect/testing";
 import { Compose, ComposeProvider } from "../src/Compose.ts";
@@ -27,6 +27,7 @@ import {
   type VolumeBackupAttributes,
   type VolumeBackupProps,
 } from "../src/VolumeBackup.ts";
+import { advance } from "./backupClock.ts";
 import { refusal } from "./fakeDokploy.ts";
 import {
   appNameOf,
@@ -2169,20 +2170,6 @@ describe("runVolumeBackup", () => {
   const act = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provide(layer()));
   const runs = () => fake.count("volumeBackups.runManually");
 
-  /**
-   * `effect` on a test clock that moves three seconds at a time, so the
-   * reads of a run row and the action's deadline pass at once.
-   */
-  const advance = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      const fiber = yield* Effect.forkChild(Effect.exit(effect));
-      for (let step = 0; fiber.pollUnsafe() === undefined && step < 280; step++) {
-        yield* TestClock.adjust("3 seconds");
-        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
-      }
-      expect(fiber.pollUnsafe()).toBeDefined();
-      return yield* Effect.flatten(Fiber.join(fiber));
-    }).pipe(Effect.provide(TestClock.layer()));
   const listings = () => fake.count("deployment.allByType");
 
   /**
@@ -2918,17 +2905,6 @@ describe("VolumeBackup prefix", () => {
     expect([declared.prefix, numbered.prefix, attributes.prefix]).toEqual([PREFIX, 1, PREFIX]);
   });
   const act = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provide(layer()));
-  /** `effect` on a test clock that moves three seconds at a time. */
-  const advance = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      const fiber = yield* Effect.forkChild(Effect.exit(effect));
-      for (let step = 0; fiber.pollUnsafe() === undefined && step < 280; step++) {
-        yield* TestClock.adjust("3 seconds");
-        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
-      }
-      expect(fiber.pollUnsafe()).toBeDefined();
-      return yield* Effect.flatten(Fiber.join(fiber));
-    }).pipe(Effect.provide(TestClock.layer()));
   /** A schedule with no run near the test clock's start in any time zone. */
   const QUIET = "0 3 15 6 *";
 

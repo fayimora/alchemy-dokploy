@@ -9,8 +9,7 @@ import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
-import { TestClock } from "effect/testing";
+import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
 import {
   Backup,
   BackupProvider,
@@ -25,6 +24,7 @@ import { Target } from "../src/internal/Target.ts";
 import { compactMarker } from "../src/internal/WorkloadMarker.ts";
 import { Postgres, PostgresProvider } from "../src/Postgres.ts";
 import { Providers } from "../src/Providers.ts";
+import { advance } from "./backupClock.ts";
 import { CANARY, fakeBackup, lost, managedBy, type Intercept } from "./fakeBackup.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
@@ -2333,20 +2333,6 @@ describe("Backup actions", () => {
       }),
   );
 
-  /**
-   * `effect` on a test clock that moves three seconds at a time, so the
-   * reads of a run row and the action's deadline pass at once.
-   */
-  const advance = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      const fiber = yield* Effect.forkChild(Effect.exit(effect));
-      for (let step = 0; fiber.pollUnsafe() === undefined && step < 280; step++) {
-        yield* TestClock.adjust("3 seconds");
-        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
-      }
-      expect(fiber.pollUnsafe()).toBeDefined();
-      return yield* Effect.flatten(Fiber.join(fiber));
-    }).pipe(Effect.provide(TestClock.layer()));
   const sentTo = (procedure: string) =>
     fake.sent.filter((call) => call.procedure === procedure).length;
   const listings = () => sentTo("deployment.allByType");
