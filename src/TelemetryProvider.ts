@@ -606,9 +606,10 @@ export const checkProps = Effect.fn(function* (props: TelemetryProviderProps) {
  * shows an unconfirmed key only as a digest in `keySentTo`.
  */
 const mayHold = (recorded: Recorded, live: string): ReadonlyArray<Credential> => {
-  const sent = recorded.credentialsSent?.[live as TelemetryType];
-  if (sent !== undefined) return sent;
   const confirmed = "credentials" in recorded ? recorded.credentials : [];
+  if (recorded.credentialsSent !== undefined) {
+    return recorded.credentialsSent[live as TelemetryType] ?? confirmed;
+  }
   return (recorded.keySentTo ?? []).length > 0 && !confirmed.includes("apiKey")
     ? [...confirmed, "apiKey"]
     : confirmed;
@@ -858,7 +859,10 @@ const converge = Effect.fn(function* (input: {
   // Dokploy keeps a stored credential a write leaves out, and has no way
   // to clear one short of a type change.
   const held = mayHold(current, live.providerType);
-  const kept = sameType ? held.filter((field) => !credentials.includes(field)) : [];
+  // A lost write of the declared type may still land before this one, which
+  // then changes no type and clears nothing.
+  const mayMeet = sameType ? held : (current.credentialsSent?.[desired.providerType] ?? []);
+  const kept = mayMeet.filter((field) => !credentials.includes(field));
   if (kept.length > 0) {
     return yield* invalid(
       kept[0]!,
@@ -1140,15 +1144,11 @@ export const TelemetryProviderProvider = () =>
         // An earlier create that sent this token may still insert its row.
         const earlier = recorded?.credentialsSent;
         const { providerType } = desired;
+        const held = recorded?.attempt === undefined ? [] : mayHold(recorded, providerType);
         const going: TelemetryProviderAttempt = {
           ...attempt,
           keySentTo: sending(sent, desired),
-          credentialsSent: sendingCredentials(
-            earlier,
-            providerType,
-            earlier?.[providerType] ?? [],
-            desired,
-          ),
+          credentialsSent: sendingCredentials(earlier, providerType, held, desired),
         };
         yield* target.assertWritable;
         if (!(yield* checkpoint(going))) {
@@ -1173,7 +1173,7 @@ export const TelemetryProviderProvider = () =>
             : {
                 ...attempt,
                 keySentTo: sent ?? [],
-                ...(earlier === undefined ? {} : { credentialsSent: earlier }),
+                credentialsSent: earlier ?? (held.length > 0 ? { [providerType]: held } : {}),
               };
         if (refused !== undefined) yield* checkpoint(unconfirmed);
         const made = Result.isSuccess(answer) ? answer.success : yield* findAttempt(unconfirmed);

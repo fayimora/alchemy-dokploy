@@ -715,6 +715,27 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
   const elsewhere = { ...keyless, endpoint: "http://127.0.0.1:2/loki" };
   const refusal = { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "apiKey" };
 
+  /** Deploy `props`, whose update Dokploy applies while its answer is lost. */
+  const interrupted = (stack: ScratchStack, props: TelemetryProviderProps) => {
+    once("telemetryProvider.update", appliedThenLost);
+    return Effect.flip(stack.deploy(declare(props)));
+  };
+
+  const elastic: TelemetryProviderProps = {
+    ...loki({ providerType: "elasticsearch" }),
+    extraConfig: {},
+  };
+
+  /** Leave the state as a version that did not record credential names would. */
+  const forgetNames = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      const state = yield* yield* State.State;
+      const at = { stack: stack.name, stage: stack.stage, fqn: "Logs" };
+      const row = (yield* state.get(at)) as any;
+      const { credentialsSent: _sent, ...attr } = row.attr;
+      yield* state.set({ ...at, value: { ...row, attr } });
+    });
+
   test.provider("refuses to leave out a key whose lost update may have landed", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -764,25 +785,65 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
     }),
   );
 
-  test.provider("refuses to leave out a key when an earlier create lands during a retry", (stack) =>
+  for (const [when, forget] of [
+    ["", false],
+    [" that older state shows only as sent", true],
+  ] as const) {
+    test.provider(`refuses to leave out a key${when} when its create lands in a retry`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        let insert = () => {};
+        once("telemetryProvider.create", (_body, _url, real) => {
+          insert = () => void real();
+          return lost;
+        });
+        yield* Effect.flip(stack.deploy(declare()));
+        expect(fake.telemetry.size).toBe(0);
+        if (forget) yield* forgetNames(stack);
+        once("telemetryProvider.create", () => {
+          insert();
+          return lost;
+        });
+        expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
+        expect(fake.telemetry.get("telemetry-1")).toMatchObject({
+          endpoint: loki().endpoint,
+          enabled: false,
+        });
+      }),
+    );
+  }
+
+  test.provider(
+    "refuses to leave out a key when its lost type change could land in a retry",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const { apiKey: _key, ...plain } = elastic;
+        yield* stack.deploy(declare(plain));
+        let land = () => {};
+        once("telemetryProvider.update", (_body, _url, real) => {
+          land = () => void real();
+          return lost;
+        });
+        yield* Effect.flip(stack.deploy(declare()));
+        once("telemetryProvider.update", (_body, _url, real) => {
+          land();
+          return real();
+        });
+        expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
+        expect(fake.telemetry.get("telemetry-1")!.apiKey).toBeNull();
+        delete fake.intercepts["telemetryProvider.update"];
+      }),
+  );
+
+  test.provider("replaces a generation that had a key by one without, after a 400", (stack) =>
     Effect.gen(function* () {
       fake.reset();
-      let insert = () => {};
-      once("telemetryProvider.create", (_body, _url, real) => {
-        insert = () => void real();
-        return lost;
-      });
-      yield* Effect.flip(stack.deploy(declare()));
-      expect(fake.telemetry.size).toBe(0);
-      once("telemetryProvider.create", () => {
-        insert();
-        return lost;
-      });
-      expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
-      expect(fake.telemetry.get("telemetry-1")).toMatchObject({
-        endpoint: loki().endpoint,
-        enabled: false,
-      });
+      yield* stack.deploy(declare());
+      fake.telemetry.clear();
+      once("telemetryProvider.create", () => failure("telemetryProvider.create", 400, "refused"));
+      yield* Effect.flip(stack.deploy(declare(keyless)));
+      expect((yield* stack.deploy(declare(keyless))).credentials).toEqual(["endpoint"]);
     }),
   );
 
@@ -810,17 +871,6 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
       expect(logs).toMatchObject({ providerType: "datadog", credentials: ["apiKey"] });
     }),
   );
-
-  /** Deploy `props`, whose update Dokploy applies while its answer is lost. */
-  const interrupted = (stack: ScratchStack, props: TelemetryProviderProps) => {
-    once("telemetryProvider.update", appliedThenLost);
-    return Effect.flip(stack.deploy(declare(props)));
-  };
-
-  const elastic: TelemetryProviderProps = {
-    ...loki({ providerType: "elasticsearch" }),
-    extraConfig: {},
-  };
 
   test.provider("remembers a key added after a type change, both answers lost", (stack) =>
     Effect.gen(function* () {
@@ -852,7 +902,6 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
       yield* interrupted(stack, loki());
       yield* interrupted(stack, datadog());
       // The keyed Loki write could still land, so it counts until then.
-      yield* interrupted(stack, keyless);
       expect(yield* Effect.flip(stack.deploy(declare(keyless)))).toMatchObject(refusal);
       expect((yield* stack.deploy(declare(datadog()))).credentialsSent).toBeUndefined();
       const logs = yield* stack.deploy(declare(keyless));
@@ -911,11 +960,7 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
       fake.reset();
       yield* stack.deploy(declare(keyless));
       yield* interrupted(stack, loki());
-      const state = yield* yield* State.State;
-      const at = { stack: stack.name, stage: stack.stage, fqn: "Logs" };
-      const row = (yield* state.get(at)) as any;
-      const { credentialsSent: _sent, ...attr } = row.attr;
-      yield* state.set({ ...at, value: { ...row, attr } });
+      yield* forgetNames(stack);
       expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
       expect(fake.telemetry.get("telemetry-1")!.endpoint).toBe(loki().endpoint);
     }),
