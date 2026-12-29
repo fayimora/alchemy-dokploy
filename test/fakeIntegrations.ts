@@ -29,7 +29,14 @@ const DNS_SECRETS = [
   "applicationSecret",
   "consumerKey",
 ];
-const VAULT_SECRETS = ["token", "clientSecret", "secretAccessKey", "serviceToken", "secretKey"];
+const VAULT_SECRETS = [
+  "token",
+  "clientSecret",
+  "secretAccessKey",
+  "serviceToken",
+  "secretKey",
+  "serviceAccountToken",
+];
 const VAULT_DEFAULTS: Record<string, Record<string, string>> = {
   hashicorp: { mount: "secret" },
   infisical: { siteUrl: "https://app.infisical.com", secretPath: "/" },

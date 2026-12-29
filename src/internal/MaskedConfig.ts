@@ -96,6 +96,7 @@ export const VAULT_CONFIGS: ConfigTable = {
       path: defaulted("/"),
       apiUrl: defaulted("https://api.phase.dev"),
     },
+    onepassword: { serviceAccountToken: secret, environmentId: setting },
   },
 };
 

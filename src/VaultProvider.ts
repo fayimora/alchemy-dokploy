@@ -108,6 +108,11 @@ export type VaultConfig =
       readonly path?: string;
       /** Default `https://api.phase.dev`. */
       readonly apiUrl?: string;
+    }
+  | {
+      readonly providerType: "onepassword";
+      readonly serviceAccountToken: Secret;
+      readonly environmentId: string;
     };
 
 /** A project whose deploys may use the provider, and which of its environments: none means all. */
@@ -557,9 +562,9 @@ export const checkProps = Effect.fn(function* (props: VaultProviderProps) {
 
 /**
  * A Dokploy vault provider: a HashiCorp Vault, Infisical, AWS Secrets
- * Manager, AWS Parameter Store, Doppler, Azure Key Vault, Scaleway or
- * Phase connection that deploys of the assigned projects and environments
- * read secrets from. Env text refers to it by name, as
+ * Manager, AWS Parameter Store, Doppler, Azure Key Vault, Scaleway, Phase
+ * or 1Password connection that deploys of the assigned projects and
+ * environments read secrets from. Env text refers to it by name, as
  * `${{vault.<name>.<ref>}}`, and Dokploy resolves the reference at each
  * deploy.
  *

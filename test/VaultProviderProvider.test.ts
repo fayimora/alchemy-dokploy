@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
@@ -352,6 +353,102 @@ describe("VaultProvider lifecycle", () => {
       org.applications.clear();
       yield* stack.deploy(declare({ name: "alchemy-test-renamed" }));
       expect([...fake.vaults.keys()]).toEqual(["vault-2"]);
+    }),
+  );
+});
+
+describe("VaultProvider for 1Password", () => {
+  const onePassword = (change: Record<string, unknown> = {}) => ({
+    providerType: "onepassword" as const,
+    serviceAccountToken: secret("ops"),
+    environmentId: "alchemy-test-environment",
+    ...change,
+  });
+
+  test.provider("sends the token and shows it in no attribute, plan, error or log", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { logger, logged } = recordingLogger();
+      const debug = Layer.mergeAll(
+        Logger.layer([logger]),
+        Layer.succeed(References.MinimumLogLevel, "Debug"),
+      );
+      const plan = yield* stack.plan(declare({ config: onePassword() }));
+      const vault = yield* stack
+        .deploy(declare({ config: onePassword() }))
+        .pipe(Effect.provide(debug));
+      expect(fake.vaults.get("vault-1")!.config).toEqual({
+        providerType: "onepassword",
+        serviceAccountToken: `ops-${CANARY}`,
+        environmentId: "alchemy-test-environment",
+      });
+      expect(vault.config).toEqual({
+        providerType: "onepassword",
+        environmentId: "alchemy-test-environment",
+      });
+      const attr = (yield* recorded(stack))!.attr;
+      // Unchanged props write nothing, and a new token is written.
+      yield* stack.deploy(declare({ config: onePassword() }));
+      expect(writes()).toHaveLength(2);
+      yield* stack.deploy(declare({ config: onePassword({ serviceAccountToken: secret("new") }) }));
+      expect(fake.vaults.get("vault-1")!.config.serviceAccountToken).toBe(`new-${CANARY}`);
+      once("vaultProvider.update", (_body, _url, real) => {
+        const reply = real();
+        fake.vaults.get("vault-1")!.config.environmentId = "theirs";
+        return reply;
+      });
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ config: onePassword({ environmentId: "alchemy-test-next" }) })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VaultProviderWriteNotApplied",
+        fields: ["config"],
+      });
+      for (const text of [
+        JSON.stringify(State.encodeState(vault)),
+        JSON.stringify(State.encodeState(attr)),
+        inspect(plan, { depth: null }),
+        JSON.stringify(error),
+        String(error.message),
+        ...logged,
+      ]) {
+        expect(text).not.toContain(CANARY);
+      }
+      yield* stack.destroy();
+      expect(fake.vaults.size).toBe(0);
+    }),
+  );
+
+  test.provider("refuses a token that is not Redacted, and either field left out", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      for (const [config, field] of [
+        [onePassword({ serviceAccountToken: CANARY }), "config.serviceAccountToken"],
+        [onePassword({ serviceAccountToken: undefined }), "config.serviceAccountToken"],
+        [onePassword({ environmentId: undefined }), "config.environmentId"],
+      ] as const) {
+        const error = yield* Effect.flip(checkProps(props({ config: config as never })));
+        expect(error).toMatchObject({ _tag: "Dokploy.VaultProviderInvalidProps", field });
+        expect(JSON.stringify(error) + String(error.message)).not.toContain(CANARY);
+      }
+      expect(writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("lists past a 1Password provider made in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      addForeign("theirs", "their-1password");
+      Object.assign(fake.vaults.get("theirs")!, {
+        providerType: "onepassword",
+        config: onePassword({ serviceAccountToken: CANARY }),
+      });
+      // The rename out of the create's token reads every provider's name.
+      const vault = yield* stack.deploy(declare());
+      expect(vault).toMatchObject({ name: "alchemy-test-vault" });
+      expect(fake.count("vaultProvider.all")).toBeGreaterThan(0);
+      yield* stack.destroy();
+      expect([...fake.vaults.keys()]).toEqual(["theirs"]);
     }),
   );
 });

@@ -24,7 +24,7 @@ const vault = yield* Dokploy.VaultProvider("Vault", {
 
 ## Types
 
-`config.providerType` is one of eight types, each with its own fields. A field with `?` is optional.
+`config.providerType` is one of nine types, each with its own fields. A field with `?` is optional.
 
 When you leave a field out, it takes Dokploy's default. The read after a write compares with the default applied.
 
@@ -38,6 +38,9 @@ When you leave a field out, it takes Dokploy's default. The read after a write c
 | `azure` | `clientSecret` | `vaultUri`, `tenantId`, `clientId` |
 | `scaleway` | `secretKey` | `region?` (default `fr-par`), `projectId`, `apiUrl?` (default `https://api.scaleway.com`) |
 | `phase` | `token` | `appId`, `env`, `path?` (default `/`), `apiUrl?` (default `https://api.phase.dev`) |
+| `onepassword` | `serviceAccountToken` | `environmentId` |
+
+For 1Password, `environmentId` is the id of a 1Password environment, not of a Dokploy environment. The `<ref>` in env text is the name of a variable in it. The type has no URL. The live tests do not read a secret from 1Password.
 
 ## Name
 

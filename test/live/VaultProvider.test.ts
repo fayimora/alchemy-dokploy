@@ -185,6 +185,39 @@ test.provider(
 );
 
 test.provider(
+  "creates a 1Password vault provider that shows no token, then deletes it",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* guardResolvedCredentials;
+      const name = `${TEST_PREFIX}vault-1password-${suffix()}`;
+      const token = "ops_alchemy-test-1password-token";
+      // Assigned to nothing, so no deploy asks 1Password for a variable.
+      const declared = VaultProvider("Vault", {
+        name,
+        config: {
+          providerType: "onepassword",
+          serviceAccountToken: Redacted.make(token),
+          environmentId: "alchemy-test-environment",
+        },
+      });
+      const vault = yield* stack.deploy(declared);
+      const { vaultProviderId } = vault;
+      expect(yield* live(vaultProviderId)).toEqual({
+        vaultProviderId,
+        name,
+        config: { providerType: "onepassword", environmentId: "alchemy-test-environment" },
+        assignments: [],
+      });
+      expect(JSON.stringify(vault)).not.toContain(token);
+      // The masked token reads back as no change.
+      expect(yield* stack.deploy(declared)).toEqual(vault);
+      yield* stack.destroy();
+      expect(yield* live(vaultProviderId)).toBeUndefined();
+    }),
+  { timeout: 120_000 },
+);
+
+test.provider(
   "refuses a taken name and another organization's project before writing either",
   (stack) => {
     const made: { vaultIds: Array<string> } = { vaultIds: [] };
