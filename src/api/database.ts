@@ -7,7 +7,7 @@ import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import * as DokployRedis from "@distilled.cloud/dokploy/redis";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { Present, SwarmColumn, SwarmMode } from "./application.ts";
-import { EnvironmentNotFound, listed } from "./environment.ts";
+import { EnvironmentNotFound, listed, NestedEnvironment } from "./environment.ts";
 import type { ApiError } from "./errors.ts";
 import {
   Ignored,
@@ -148,7 +148,7 @@ export interface DatabaseRow {
 }
 
 /** A mount row of a database. A file mount's content and a bind mount's host path are dropped. */
-const Mount = Schema.Struct({
+export const Mount = Schema.Struct({
   mountId: Schema.String,
   type: Schema.String,
   volumeName: Schema.NullOr(Schema.String),
@@ -203,12 +203,30 @@ export interface DatabaseDetail extends DatabaseRow {
   readonly mounts: ReadonlyArray<typeof Mount.Type>;
 }
 
-const rowFields = {
+/** The columns that identify a row of any database kind. */
+export const rowFields = {
   databaseId: Schema.String,
   name: Schema.String,
   appName: Schema.String,
   description: Schema.NullOr(Schema.String),
   environmentId: Schema.String,
+};
+
+/** The columns of any database kind that say where and how its service runs. */
+export const swarmFields = {
+  replicas: Schema.Number,
+  labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+  modeSwarm: SwarmMode,
+  hasEndpointSpec: Present,
+  hasNetworkSwarm: Present,
+  networkIds: Schema.NullOr(Schema.Array(Schema.String)),
+  detachDokployNetwork: Schema.Boolean,
+  serverId: Schema.NullOr(Schema.String),
+  applicationStatus: Schema.String,
+  updateConfigSwarm: SwarmColumn,
+  rollbackConfigSwarm: SwarmColumn,
+  placementSwarm: SwarmColumn,
+  stopGracePeriodSwarm: Schema.NullOr(Schema.Number),
 };
 
 const Row = (engine: Engine) =>
@@ -224,29 +242,14 @@ const Secret = Schema.RedactedFromValue(Schema.String);
 const Detail = <const F extends Schema.Struct.Fields>(engine: Engine, extra: F) =>
   Schema.Struct({
     ...rowFields,
-    environment: Schema.Struct({
-      projectId: Schema.String,
-      project: Schema.Struct({ organizationId: Schema.String }),
-    }),
+    environment: NestedEnvironment,
     dockerImage: Schema.String,
     databasePassword: Secret,
     env: Schema.NullOr(Secret),
     externalPort: Schema.NullOr(Schema.Number),
     command: Schema.NullOr(Schema.String),
     args: Schema.NullOr(Schema.RedactedFromValue(Schema.Array(Schema.String))),
-    replicas: Schema.Number,
-    labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
-    modeSwarm: SwarmMode,
-    hasEndpointSpec: Present,
-    hasNetworkSwarm: Present,
-    networkIds: Schema.NullOr(Schema.Array(Schema.String)),
-    detachDokployNetwork: Schema.Boolean,
-    serverId: Schema.NullOr(Schema.String),
-    applicationStatus: Schema.String,
-    updateConfigSwarm: SwarmColumn,
-    rollbackConfigSwarm: SwarmColumn,
-    placementSwarm: SwarmColumn,
-    stopGracePeriodSwarm: Schema.NullOr(Schema.Number),
+    ...swarmFields,
     shmSize: Schema.NullOr(Schema.String),
     mounts: Schema.Array(Mount),
     ...extra,

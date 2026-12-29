@@ -68,6 +68,12 @@ export const EnvironmentDetail = Schema.Struct({
 });
 export type EnvironmentDetail = typeof EnvironmentDetail.Type;
 
+/** An environment as a workload nests it, with only its project's and organization's ids. */
+export const NestedEnvironment = Schema.Struct({
+  projectId: Schema.String,
+  project: Schema.Struct({ organizationId: Schema.String }),
+});
+
 /** The service lists of an environment, one per kind. */
 export const WORKLOAD_LISTS = [
   "applications",

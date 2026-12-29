@@ -4,7 +4,7 @@ import * as DokployVolumeBackups from "@distilled.cloud/dokploy/volume_backups";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { DomainRef } from "./application.ts";
 import { BackupEntry } from "./database.ts";
-import { EnvironmentNotFound } from "./environment.ts";
+import { EnvironmentNotFound, NestedEnvironment } from "./environment.ts";
 import { Ignored, IdsOf, mutation, query, whenNotFound } from "./operation.ts";
 
 /** No Compose service with this id exists in the caller's organization. */
@@ -54,10 +54,7 @@ export const ComposeDetail = Schema.Struct({
   appName: Schema.String,
   description: Schema.NullOr(Schema.String),
   environmentId: Schema.String,
-  environment: Schema.Struct({
-    projectId: Schema.String,
-    project: Schema.Struct({ organizationId: Schema.String }),
-  }),
+  environment: NestedEnvironment,
   serverId: Schema.NullOr(Schema.String),
   sourceType: Schema.String,
   composeType: Schema.String,

@@ -4,6 +4,7 @@ import * as DokployPreview from "@distilled.cloud/dokploy/preview_deployment";
 import { Data, Effect, Schema } from "effect";
 import { missingApplication } from "./application.ts";
 import { DeploymentRow } from "./deployment.ts";
+import { NestedEnvironment } from "./environment.ts";
 import {
   mutation,
   onlyDokployDenials,
@@ -53,10 +54,7 @@ export const PreviewedApplication = Schema.Struct({
   applicationId: Schema.String,
   appName: Schema.String,
   environmentId: Schema.String,
-  environment: Schema.Struct({
-    projectId: Schema.String,
-    project: Schema.Struct({ organizationId: Schema.String }),
-  }),
+  environment: NestedEnvironment,
   serverId: Schema.NullOr(Schema.String),
   labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
   sourceType: Schema.String,

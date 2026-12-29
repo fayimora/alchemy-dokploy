@@ -1,9 +1,8 @@
 import * as DokployLibsql from "@distilled.cloud/dokploy/libsql";
 import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Effect, Redacted, Schema } from "effect";
-import { Present, SwarmColumn, SwarmMode } from "./application.ts";
 import * as DatabaseApi from "./database.ts";
-import { EnvironmentNotFound } from "./environment.ts";
+import { EnvironmentNotFound, NestedEnvironment } from "./environment.ts";
 import type { ApiError } from "./errors.ts";
 import { mutation, whenNotFound } from "./operation.ts";
 
@@ -71,13 +70,6 @@ export const libsqlEnv = (
   return Redacted.make(`SQLD_NODE="primary"\nSQLD_HTTP_AUTH="basic:${auth}"`);
 };
 
-const Mount = Schema.Struct({
-  mountId: Schema.String,
-  type: Schema.String,
-  volumeName: Schema.NullOr(Schema.String),
-  mountPath: Schema.String,
-});
-
 /**
  * A LibSQL database as `libsql.one` answers it, with only the fields the
  * provider reads. Fixture: `libsql.one.libsql-before-deploy.json`. The
@@ -85,15 +77,8 @@ const Mount = Schema.Struct({
  * environment env are dropped.
  */
 const Detail = Schema.Struct({
-  databaseId: Schema.String,
-  name: Schema.String,
-  appName: Schema.String,
-  description: Schema.NullOr(Schema.String),
-  environmentId: Schema.String,
-  environment: Schema.Struct({
-    projectId: Schema.String,
-    project: Schema.Struct({ organizationId: Schema.String }),
-  }),
+  ...DatabaseApi.rowFields,
+  environment: NestedEnvironment,
   dockerImage: Schema.String,
   databaseUser: Schema.String,
   databasePassword: Schema.RedactedFromValue(Schema.String),
@@ -105,20 +90,8 @@ const Detail = Schema.Struct({
   externalPort: Schema.NullOr(Schema.Number),
   externalGRPCPort: Schema.NullOr(Schema.Number),
   externalAdminPort: Schema.NullOr(Schema.Number),
-  replicas: Schema.Number,
-  labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
-  modeSwarm: SwarmMode,
-  hasEndpointSpec: Present,
-  hasNetworkSwarm: Present,
-  networkIds: Schema.NullOr(Schema.Array(Schema.String)),
-  detachDokployNetwork: Schema.Boolean,
-  serverId: Schema.NullOr(Schema.String),
-  applicationStatus: Schema.String,
-  updateConfigSwarm: SwarmColumn,
-  rollbackConfigSwarm: SwarmColumn,
-  placementSwarm: SwarmColumn,
-  stopGracePeriodSwarm: Schema.NullOr(Schema.Number),
-  mounts: Schema.Array(Mount),
+  ...DatabaseApi.swarmFields,
+  mounts: Schema.Array(DatabaseApi.Mount),
 }).pipe(
   Schema.encodeKeys({
     databaseId: "libsqlId",

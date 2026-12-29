@@ -1,6 +1,6 @@
 import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
-import { EnvironmentNotFound } from "./environment.ts";
+import { EnvironmentNotFound, NestedEnvironment } from "./environment.ts";
 import { RequestFailed } from "./errors.ts";
 import { Ignored, mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
 import { PortRow } from "./port.ts";
@@ -152,10 +152,7 @@ export const SwarmColumn = Schema.NullOr(Schema.Record(Schema.String, Schema.Unk
  */
 export const ApplicationDetail = Schema.Struct({
   ...ApplicationRow.fields,
-  environment: Schema.Struct({
-    projectId: Schema.String,
-    project: Schema.Struct({ organizationId: Schema.String }),
-  }),
+  environment: NestedEnvironment,
   applicationStatus: Schema.String,
   sourceType: Schema.String,
   dockerImage: Schema.NullOr(Schema.String),
@@ -260,10 +257,7 @@ export type ApplicationDetail = typeof ApplicationDetail.Type;
  */
 export const ServiceDetail = Schema.Struct({
   ...ApplicationRow.fields,
-  environment: Schema.Struct({
-    projectId: Schema.String,
-    project: Schema.Struct({ organizationId: Schema.String }),
-  }),
+  environment: NestedEnvironment,
   serverId: Schema.NullOr(Schema.String),
   buildServerId: Schema.NullOr(Schema.String),
   applicationStatus: Schema.String,
@@ -382,10 +376,7 @@ export type ApplicationReferences = typeof ApplicationReferences.Type;
  */
 export const ServiceDeleteDetail = Schema.Struct({
   ...ApplicationRow.fields,
-  environment: Schema.Struct({
-    projectId: Schema.String,
-    project: Schema.Struct({ organizationId: Schema.String }),
-  }),
+  environment: NestedEnvironment,
   serverId: Schema.NullOr(Schema.String),
   labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
   domains: Schema.Array(DomainRef),
