@@ -33,7 +33,7 @@ export const REVISION_LABEL = "run.alchemy.revision";
 const OWN_PREFIX = "run.alchemy.";
 
 /** Where Dokploy keeps every Compose project's files: `<root>/<appName>/code/`. */
-const PROJECTS_ROOT = "/etc/dokploy/compose";
+export const PROJECTS_ROOT = "/etc/dokploy/compose";
 
 export type ComposeFileRefusal =
   | "syntax"
@@ -201,15 +201,20 @@ const withoutOwnLabels = (labels: unknown): unknown => {
 const isWithin = (path: string, root: string) =>
   path === root || path.startsWith(root === "/" ? "/" : `${root}/`);
 
+/**
+ * Whether a bind of `source` reaches into `root`: it lies inside it, or
+ * is the root or a directory above it.
+ */
+export const overlaps = (source: string, root: string) => {
+  const path = posix.normalize(source).replace(/(.)\/+$/, "$1");
+  return isWithin(path, root) || isWithin(root, path);
+};
+
 /** Why a bind source is refused, if it is. */
 const bindRefusal = (source: string): ComposeFileRefusal | undefined => {
   if (source.includes("$")) return "bind-interpolated";
   if (!source.startsWith("/")) return "bind-relative";
-  const path = posix.normalize(source).replace(/(.)\/+$/, "$1");
-  // A bind of the root or a directory above it reaches into it too.
-  return isWithin(path, PROJECTS_ROOT) || isWithin(PROJECTS_ROOT, path)
-    ? "bind-project"
-    : undefined;
+  return overlaps(source, PROJECTS_ROOT) ? "bind-project" : undefined;
 };
 
 /**

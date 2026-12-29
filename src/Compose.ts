@@ -1,4 +1,3 @@
-import { posix } from "node:path";
 import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
@@ -26,8 +25,10 @@ import {
 } from "./internal/ComposeDeploy.ts";
 import {
   nextRevisions,
+  overlaps,
   parseComposeFile,
   parseRenderedFile,
+  PROJECTS_ROOT,
   renderComposeFile,
   type ComposeModel,
 } from "./internal/ComposeFile.ts";
@@ -70,9 +71,6 @@ const TYPE = "Dokploy.Compose";
 
 /** Where Dokploy writes the file, and so the `.env` next to it; the default of a new Compose. */
 const COMPOSE_PATH = "./docker-compose.yml";
-
-/** Where Dokploy keeps every Compose project's files: `<root>/<appName>/`. */
-const PROJECTS_ROOT = "/etc/dokploy/compose";
 
 /** A route Traefik serves to one service of the file. Its key in `domains` names it. */
 export interface ComposeDomainProps {
@@ -1779,18 +1777,6 @@ const recordedPlacement = Effect.fn(function* (output: ComposeAttributes) {
     ? yield* serverPlacement(output.serverId, undefined)
     : (DockerApi.onServer(output.serverId, output.nodeId) as ServerPlacement);
 });
-
-const isWithin = (path: string, root: string) =>
-  path === root || path.startsWith(root === "/" ? "/" : `${root}/`);
-
-/**
- * Whether a bind of `source` reaches into `root`: it lies inside it, or
- * is the root or a directory above it.
- */
-const overlaps = (source: string, root: string) => {
-  const path = posix.normalize(source).replace(/(.)\/+$/, "$1");
-  return isWithin(path, root) || isWithin(root, path);
-};
 
 /**
  * Fail unless emptying or deleting the project directory loses nothing
