@@ -232,6 +232,7 @@ export const composeRow = (
   composePath: "./docker-compose.yml",
   command: "",
   autoDeploy: true,
+  triggerTags: null,
   randomize: false,
   isolatedDeployment: false,
   serviceNetworks: [],
@@ -463,7 +464,7 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
     ok((map.get(url.searchParams.get("id") ?? "") ?? []).map((id) => ({ [key]: id })));
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
-    "settings.getDokployVersion": () => ok("v0.32.0"),
+    "settings.getDokployVersion": () => ok("v0.32.1"),
     "registry.all": () => ok([]),
     "compose.create": (body) => {
       const composeId = `cmp${++state.ids}`;

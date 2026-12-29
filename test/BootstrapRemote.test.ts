@@ -267,7 +267,7 @@ describe("bootstrapRemote", () => {
     answers = {
       "user.get": { organizationId: "org-1" },
       "organization.one": { name: MARKER },
-      "settings.getDokployVersion": "v0.32.0",
+      "settings.getDokployVersion": "v0.32.1",
       "settings.getIp": "192.0.2.1",
       "server.one": (url: URL) =>
         url.searchParams.get("serverId") === "server-1"
@@ -287,7 +287,7 @@ describe("bootstrapRemote", () => {
         origin,
         organizationId: "org-1",
         marker: MARKER,
-        dokployVersion: "v0.32.0",
+        dokployVersion: "v0.32.1",
       }),
     );
     const remoteRecordPath = join(base, "remote.json");

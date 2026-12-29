@@ -42,7 +42,7 @@ export class TargetMismatch extends Data.TaggedError("Dokploy.TargetMismatch")<{
 }
 
 /** The one Dokploy release this provider version supports. */
-export const SUPPORTED_DOKPLOY_VERSION = "v0.32.0";
+export const SUPPORTED_DOKPLOY_VERSION = "v0.32.1";
 
 const ALLOW_UNTESTED_VERSION_ENV = "DOKPLOY_ALLOW_UNTESTED_VERSION";
 
@@ -55,8 +55,8 @@ const releaseParts = (version: string) => {
 
 /**
  * How `version` compares with the supported release, by its numbers. A
- * pre-release comes before its release, so `v0.32.0-rc.1` is older than
- * `v0.32.0`. `unrecognized` is a tag with no such order, as `canary` or
+ * pre-release comes before its release, so `v0.32.1-rc.1` is older than
+ * `v0.32.1`. `unrecognized` is a tag with no such order, as `canary` or
  * `latest`.
  */
 const compareToSupported = (version: string): "older" | "supported" | "newer" | "unrecognized" => {

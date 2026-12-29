@@ -70,6 +70,7 @@ const blank = (change: Record<string, unknown> = {}) => ({
   args: null,
   autoDeploy: true,
   triggerType: "push",
+  triggerTags: null,
   isPreviewDeploymentsActive: false,
   rollbackActive: false,
   replicas: 1,

@@ -88,7 +88,9 @@ The placement checks follow Dokploy v0.31.4's source and the remote probes. The 
 
 ### Moving a database or its server
 
-A refusal stops only the provider's requests. Dokploy's job keeps the database row that it used when it scheduled the job. Each run uses the server in that row at the address in the current server registration. When Dokploy restarts, it schedules every enabled job again from the current rows.
+A refusal stops only the provider's requests. Dokploy's job reads the backup and its database again at each run. The dump runs on the server that the database row names then, at the address in the current server registration.
+
+Dokploy schedules every enabled job again when it restarts. A deploy of the database, from the provider or the dashboard, also starts each enabled job that is not running yet.
 
 If the job stays enabled during a transfer or a change to the server's address, Dokploy can run the dump on the new machine. It can also send the destination's keys to that machine. Neither requires a deploy.
 

@@ -25,7 +25,7 @@ The provider checks `cron` before any request, by the rules that Dokploy uses to
 - `H`, for which Dokploy draws a value, is refused. Dokploy draws it again whenever it schedules the job, such as after a restart of the panel. Write the value.
 - The provider sends the expression without spaces around it, as Dokploy stores it.
 
-A refused `cron` fails with `ScheduleInvalidProps`, and the message says what to change. Provider versions through v0.1.1 accepted short forms and repeated values. See [Upgrade to Dokploy v0.32.0](../../README.md#upgrade-to-dokploy-v0320).
+A refused `cron` fails with `ScheduleInvalidProps`, and the message says what to change. Provider versions through v0.1.1 accepted short forms and repeated values. See [Upgrade to Dokploy v0.32.1](../../README.md#upgrade-to-dokploy-v0321).
 
 If an expression restricts both the day of month and the day of week, Dokploy runs it on a day that matches either. A step such as `*/1` restricts a field too. Use `*` for a field that you do not restrict.
 

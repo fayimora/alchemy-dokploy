@@ -8,7 +8,7 @@ import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps schedules, and the applications and
-// Compose services they run in, in memory, and answers as Dokploy v0.32.0
+// Compose services they run in, in memory, and answers as Dokploy v0.32.1
 // does (`probes/fixtures/compose/schedules/`, `routers/schedule.ts`,
 // `services/schedule.ts`). Like Dokploy's process, it keeps a job for each
 // enabled row: a create registers one only for an enabled row, an update
@@ -320,7 +320,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     ]),
   );
   const all: Record<string, Route> = {
-    "settings.getDokployVersion": { status: 200, body: "v0.32.0" },
+    "settings.getDokployVersion": { status: 200, body: "v0.32.1" },
     ...wired,
     ...routes,
   };

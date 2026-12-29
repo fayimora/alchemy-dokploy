@@ -6,7 +6,7 @@ import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps SSH keys, and the services and servers that
-// use them, in memory, and answers as Dokploy v0.32.0 does
+// use them, in memory, and answers as Dokploy v0.32.1 does
 // (`probes/fixtures/deps-a/ssh-key/`, `routers/ssh-key.ts`). `sshKey.update`
 // and `sshKey.remove` answer the row with its private key, and
 // `sshKey.generate` a new pair; every private key is {@link SSH_CANARY}.
@@ -85,7 +85,7 @@ export const fakeSshKey = (routes: Record<string, Route> = {}) => {
       services.release("sshKeyId", body.sshKeyId);
       return ok(row);
     },
-    "settings.getDokployVersion": () => ok("v0.32.0"),
+    "settings.getDokployVersion": () => ok("v0.32.1"),
     "sshKey.generate": (body) =>
       ok({
         privateKey: `-----BEGIN OPENSSH PRIVATE KEY-----\n${SSH_CANARY}\n-----END OPENSSH PRIVATE KEY-----\n`,

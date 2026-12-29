@@ -9,7 +9,7 @@ import { ok } from "./recordingDokploy.ts";
 export { lost, type Intercept };
 
 // A Dokploy instance with its one settings row in memory, answering as
-// Dokploy v0.32.0 does (`probes/fixtures/settings/`). Every organization's
+// Dokploy v0.32.1 does (`probes/fixtures/settings/`). Every organization's
 // key reads and writes the same row, and every write moves `updatedAt`.
 // The row carries {@link METRICS_CANARY} as its metrics token, so a test
 // can search for it. Each request is recorded with the key that sent it.
@@ -121,7 +121,7 @@ export const fakeMaintenanceSettings = () => {
         isInstanceOwner: member.role === "owner",
       }),
     "settings.isCloud": () => ok(state.cloud),
-    "settings.getDokployVersion": () => ok("v0.32.0"),
+    "settings.getDokployVersion": () => ok("v0.32.1"),
     "settings.getWebServerSettings": () => ok(state.cloud ? null : wireRow()),
     "settings.getLogCleanupStatus": () =>
       ok({ enabled: row.logCleanupCron !== null, cronExpression: row.logCleanupCron }),

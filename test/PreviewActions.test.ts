@@ -10,7 +10,7 @@ import { refusal, type Reply } from "./fakeDokploy.ts";
 import { ok, recordingDokploy, stamp } from "./recordingDokploy.ts";
 import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
 
-// The preview action against a fake Dokploy v0.32.0 that keeps previews in
+// The preview action against a fake Dokploy v0.32.1 that keeps previews in
 // memory as `services/preview-deployment.ts` does: a create finds the
 // preview of the branch or tag that no pull request made, or makes one, then
 // queues its deploy. The job leaves the queue and its row ends as the test
@@ -62,7 +62,7 @@ const world = () => {
   const previews: Array<Preview> = [];
   const queue: Array<{ previewDeploymentId: string; polls: number }> = [];
   const state = {
-    version: "v0.32.0",
+    version: "v0.32.1",
     ends: "done" as "done" | "error" | "cancelled" | "running",
     nodes: ["node-1"],
     ids: 0,
@@ -352,7 +352,7 @@ describe("deployPreview", () => {
           _tag: "Dokploy.UnsupportedDokployVersion",
           version: "v0.31.13",
         });
-        fake.state.version = "v0.32.0";
+        fake.state.version = "v0.32.1";
         const elsewhere = web({ target: { ...stamp, origin: "https://other.test" } });
         expect(yield* Effect.flip(fake.run({ branch: "main" }, elsewhere))).toMatchObject({
           _tag: "Dokploy.TargetMismatch",

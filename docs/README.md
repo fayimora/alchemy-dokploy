@@ -2,11 +2,11 @@
 
 ## Dokploy version
 
-This version of the provider supports Dokploy v0.32.0 only. The [table in the README](../README.md#status) lists the Dokploy release for each provider version. On another release, every write fails with [`UnsupportedDokployVersion`](reference/errors.md#credential-and-target-errors).
+This version of the provider supports Dokploy v0.32.1 only. The [table in the README](../README.md#status) lists the Dokploy release for each provider version. On another release, every write fails with [`UnsupportedDokployVersion`](reference/errors.md#credential-and-target-errors).
 
 The live test suite passed on v0.32.0. It does not cover remote servers: the tests and probes on a real remote server ran on v0.31.4. So did the API probes that these pages cite.
 
-## Upgrade to Dokploy v0.32.0
+## Upgrade to Dokploy v0.32.1
 
 These steps are for a stack that you deployed with provider v0.1.1 on Dokploy v0.31.4. Each provider version refuses to write to the other's release, so upgrade the panel and the provider together. Keep your state: the new provider uses it as it is, and an unchanged stack plans no change.
 
@@ -22,8 +22,8 @@ Do these with provider v0.1.1:
 
 ### Upgrade
 
-1. Upgrade the panel to v0.32.0.
-2. Upgrade the provider to the version for v0.32.0.
+1. Upgrade the panel to v0.32.1.
+2. Upgrade the provider to the version for v0.32.1.
 3. Run `pnpm exec alchemy plan`, read the plan, and deploy.
 
 ### After the upgrade

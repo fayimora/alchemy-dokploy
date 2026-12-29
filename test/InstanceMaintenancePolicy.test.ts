@@ -557,10 +557,10 @@ describe("InstanceMaintenancePolicy writer address", () => {
     Effect.gen(function* () {
       fake.reset();
       const stack = yield* claimed;
-      fake.intercepts["settings.getDokployVersion"] = () => ok("v0.32.1");
+      fake.intercepts["settings.getDokployVersion"] = () => ok("v0.32.2");
       expect(
         yield* Effect.flip(stack.deploy(declare({ enableDockerCleanup: false }))),
-      ).toMatchObject({ _tag: "Dokploy.UnsupportedDokployVersion", version: "v0.32.1" });
+      ).toMatchObject({ _tag: "Dokploy.UnsupportedDokployVersion", version: "v0.32.2" });
       expect(writes()).toEqual([]);
     }),
   );

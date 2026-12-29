@@ -288,7 +288,7 @@ Cleanup removes a database only while it remains in a test project and carries n
 
 Cleanup removes the database and its data volume in this order:
 
-1. It removes the listed backups and volume backups before removing the database. Cleanup refuses the database removal if it cannot list the backups or finds an unlisted backup. Dokploy would delete those backups with the database.
+1. It removes the listed backups, volume backups, and schedules before removing the database. Cleanup refuses the database removal if it cannot list them or finds an unlisted one. Dokploy would delete it with the database.
 2. After removing the database, cleanup waits for the service to go. It removes the data volume only on the recorded node and only if the ledger shows that the database's own service used it. Otherwise cleanup keeps the volume and file for a manual check.
 3. Before sending the volume remove, cleanup waits up to a minute for a witnessed container list to show no containers of the service. Docker refuses to remove an in-use volume.
 4. Cleanup consumes the recorded permission before sending the volume remove. Neither cleanup nor the client retries the remove. If the response was lost, the name may already belong to another volume.
@@ -365,6 +365,10 @@ Before its first write, the test writes a recovery file, `~/.local/state/alchemy
 
 The next run of the maintenance test restores the values that the file lists, and deletes the file. It does so only when the process that wrote the file has stopped, and every value in the file is one that the setters accept. Otherwise the test refuses, and names the file and the field. In that case, restore the values by hand in the dashboard and delete the file.
 
+### The database schedule test
+
+`test/live/DatabaseSchedule.test.ts` runs a schedule in a Postgres that it publishes on 30081. It then checks that destroy refuses the database while an undeclared schedule is in it.
+
 ### The backup test
 
 `test/live/Backup.test.ts` deploys a MinIO with the provider's own `Compose`, and publishes its S3 port on 30080. It reads the bucket through `test/live/s3.ts`. It creates and removes its destination through the API.
@@ -400,9 +404,9 @@ See [`coverage/README.md`](coverage/README.md).
 
 `alchemy` is a beta. Check these packages together with `pnpm peers check` and run the build after each upgrade. With beta.88 the check reports one mismatch: `@alchemy.run/hetzner`, which only the test servers in `infra/` use, pins SDK packages that ask for `effect` 4.1. The Dokploy SDK requires `effect` `~4.2.0`. Keep the provider’s peer range within the SDK’s supported range.
 
-`@distilled.cloud/core` must have the version that `@distilled.cloud/dokploy` pins. Only `src/api/sdkGaps.ts` imports it. That file sends the inputs and the operation that Dokploy v0.32.0 has and the SDK does not list yet. When you upgrade the SDK, check whether it lists them, and remove what it does.
+`@distilled.cloud/core` must have the version that `@distilled.cloud/dokploy` pins. Only `src/api/sdkGaps.ts` imports it. That file sends the inputs and the operation that Dokploy v0.32.1 has and the SDK does not list yet. When you upgrade the SDK, check whether it lists them, and remove what it does.
 
-The provider reads cron expressions with the version of `cron-parser` that the supported Dokploy release uses. It is 5.11.0 for v0.32.0. Before you change it, check that it still caps the length of an expression and the number of values in a field. The provider has no cap of its own.
+The provider reads cron expressions with the version of `cron-parser` that the supported Dokploy release uses. It is 5.11.0 for v0.32.1. Before you change it, check that it still caps the length of an expression and the number of values in a field. The provider has no cap of its own.
 
 Import each SDK router from its own subpath, for example `import * as DokployApplication from "@distilled.cloud/dokploy/application"`.
 

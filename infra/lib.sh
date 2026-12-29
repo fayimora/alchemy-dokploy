@@ -49,7 +49,7 @@ fi
 # The Dokploy version to install, the one release the provider supports, and
 # the SHA-256 of the installer script that was read before it was first run. If dokploy.com serves a different script,
 # the install stops until someone reads the new one and updates this value.
-DOKPLOY_VERSION="v0.32.0"
+DOKPLOY_VERSION="v0.32.1"
 INSTALLER_URL="https://dokploy.com/install.sh"
 INSTALLER_SHA256="03f7cfb2e445f474b22add2df3564cb2f177d4f01fcec1a3a9575b679c803a3a"
 

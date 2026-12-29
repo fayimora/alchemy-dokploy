@@ -27,7 +27,7 @@ import {
   telemetryDebug,
 } from "./telemetry.ts";
 
-// The three instance-wide lookups against a fake Dokploy v0.32.0 whose
+// The three instance-wide lookups against a fake Dokploy v0.32.1 whose
 // answers carry a distinct marker in every secret-bearing field: the
 // settings row's private SSH key, Let's Encrypt email and agent token, the env of Traefik's container, and the current and
 // previous env of a service, where the monitoring agent keeps its token. None may reach an attribute, an error, a log line or a
@@ -224,7 +224,7 @@ const READS = new Set([
 const BASE: Record<string, Route> = {
   "user.get": ok({ organizationId: "org-1", role: "owner" }),
   "settings.isCloud": ok(false),
-  "settings.getDokployVersion": ok("v0.32.0"),
+  "settings.getDokployVersion": ok("v0.32.1"),
   "admin.getAgentSettings": ok(AGENT),
   "settings.getWebServerSettings": ok(row()),
   "settings.haveActivateRequests": ok(false),

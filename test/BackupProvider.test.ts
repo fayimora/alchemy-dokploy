@@ -136,11 +136,11 @@ describe("Backup on another Dokploy release", () => {
     Effect.gen(function* () {
       reset();
       const backup = yield* stack.deploy(declare({ enabled: false }));
-      fake.backupState.version = "v0.32.1";
+      fake.backupState.version = "v0.32.2";
       yield* Effect.gen(function* () {
         expect(yield* Effect.flip(runBackup(backup))).toMatchObject({
           _tag: "Dokploy.UnsupportedDokployVersion",
-          version: "v0.32.1",
+          version: "v0.32.2",
         });
         expect(fake.count("backup.manualBackupPostgres")).toBe(0);
         expect(yield* listBackupFiles(backup)).toEqual([]);
@@ -148,7 +148,7 @@ describe("Backup on another Dokploy release", () => {
         Effect.provide(Layer.fresh(layer())),
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
       );
-      fake.backupState.version = "v0.32.0";
+      fake.backupState.version = "v0.32.1";
       yield* stack.destroy();
     }),
   );

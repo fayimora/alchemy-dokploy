@@ -9,7 +9,7 @@ import {
 import * as Retry from "@distilled.cloud/dokploy/Retry";
 import * as T from "@distilled.cloud/dokploy/Traits";
 
-// What Dokploy v0.32.0 takes and `@distilled.cloud/dokploy` 1.0.0-rc.25 does
+// What Dokploy v0.32.1 takes and `@distilled.cloud/dokploy` 1.0.0-rc.25 does
 // not list. Everything here still goes through the SDK's own request path,
 // so its credentials, transport guards, error mapping and redaction hold.
 // Remove an entry, and this file with the last one, once the SDK lists it:
