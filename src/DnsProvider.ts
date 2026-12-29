@@ -5,7 +5,6 @@ import { Resource } from "alchemy/Resource";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as DnsProviderApi from "./api/dnsProvider.ts";
 import type { DnsProviderRow } from "./api/dnsProvider.ts";
-import * as UserApi from "./api/user.ts";
 import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
@@ -20,6 +19,7 @@ import {
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import type { Owner } from "./internal/ProjectMarker.ts";
 import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { requireSelfHostedAdmin } from "./internal/SelfHostedAdmin.ts";
 import {
   checkpointAttributes,
   failGone,
@@ -425,13 +425,8 @@ const attributesOf = (
 });
 
 /** Fail unless the target is self-hosted and the API key is an owner's or an admin's. */
-const admit = Effect.fn(function* (stamp: TargetStamp) {
-  if (stamp.instanceId === undefined) return yield* new DnsProviderUnsupported({ reason: "cloud" });
-  const { role } = yield* UserApi.get();
-  if (role !== "owner" && role !== "admin") {
-    return yield* new DnsProviderUnsupported({ reason: "role" });
-  }
-});
+const admit = (stamp: TargetStamp) =>
+  requireSelfHostedAdmin(stamp, (reason) => new DnsProviderUnsupported({ reason }));
 
 /**
  * Bring the DNS provider to the props: read it, check the witness, write

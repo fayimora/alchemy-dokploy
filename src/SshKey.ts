@@ -13,7 +13,6 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as SshKeyApi from "./api/sshKey.ts";
-import * as UserApi from "./api/user.ts";
 import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { ObjectGone } from "./internal/Gone.ts";
@@ -22,6 +21,7 @@ import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { readInventory, sshKeyUsers } from "./internal/References.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { attemptText } from "./internal/RowOwnership.ts";
+import { requireSelfHostedAdmin } from "./internal/SelfHostedAdmin.ts";
 import {
   checkpointAttributes,
   refuseTypeChange,
@@ -839,15 +839,8 @@ const unapplied = (
  * Fail unless the target is self-hosted and the API key is an owner's or
  * an admin's, which the delete's reference inventory needs.
  */
-const admit = Effect.fn(function* (stamp: TargetStamp) {
-  if (stamp.instanceId === undefined) {
-    return yield* new SshKeyUnsupported({ reason: "cloud", id: undefined });
-  }
-  const { role } = yield* UserApi.get();
-  if (role !== "owner" && role !== "admin") {
-    return yield* new SshKeyUnsupported({ reason: "role", id: undefined });
-  }
-});
+const admit = (stamp: TargetStamp) =>
+  requireSelfHostedAdmin(stamp, (reason) => new SshKeyUnsupported({ reason, id: undefined }));
 
 /**
  * Bring the key to the props: read it, check the witness and the public

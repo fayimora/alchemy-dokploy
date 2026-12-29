@@ -11,7 +11,6 @@ import {
   type TelemetryRow,
   type TelemetryType,
 } from "./api/telemetryProvider.ts";
-import * as UserApi from "./api/user.ts";
 import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
@@ -20,6 +19,7 @@ import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { attemptText } from "./internal/RowOwnership.ts";
+import { requireSelfHostedAdmin } from "./internal/SelfHostedAdmin.ts";
 import {
   checkpointAttributes,
   failGone,
@@ -712,15 +712,8 @@ const boundTargets = (telemetryProviderId: string) =>
   );
 
 /** Fail unless the target is self-hosted and the API key is an owner's or an admin's. */
-const admit = Effect.fn(function* (stamp: TargetStamp) {
-  if (stamp.instanceId === undefined) {
-    return yield* new TelemetryProviderUnsupported({ reason: "cloud" });
-  }
-  const { role } = yield* UserApi.get();
-  if (role !== "owner" && role !== "admin") {
-    return yield* new TelemetryProviderUnsupported({ reason: "role" });
-  }
-});
+const admit = (stamp: TargetStamp) =>
+  requireSelfHostedAdmin(stamp, (reason) => new TelemetryProviderUnsupported({ reason }));
 
 /** Where a write of `desired` sends the credentials: the endpoint's origin, Datadog's site, or the type's service. */
 const destinationOf = (desired: Desired) => {

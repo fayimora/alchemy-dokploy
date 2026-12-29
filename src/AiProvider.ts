@@ -5,7 +5,6 @@ import { Resource } from "alchemy/Resource";
 import type { ResourceState } from "alchemy/State";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as AiApi from "./api/ai.ts";
-import * as UserApi from "./api/user.ts";
 import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
@@ -13,6 +12,7 @@ import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { attemptText } from "./internal/RowOwnership.ts";
+import { requireSelfHostedAdmin } from "./internal/SelfHostedAdmin.ts";
 import {
   checkpointAttributes,
   failGone,
@@ -486,13 +486,7 @@ const strays = Effect.fn(function* (recorded: Recorded, own: string) {
  * holds the URL, as Dokploy compares them.
  */
 const admit = Effect.fn(function* (stamp: TargetStamp, desired: DesiredAi) {
-  if (stamp.instanceId === undefined) {
-    return yield* new AiProviderUnsupported({ reason: "cloud" });
-  }
-  const { role } = yield* UserApi.get();
-  if (role !== "owner" && role !== "admin") {
-    return yield* new AiProviderUnsupported({ reason: "role" });
-  }
+  yield* requireSelfHostedAdmin(stamp, (reason) => new AiProviderUnsupported({ reason }));
   const allowed = yield* AiApi.getCustomProviders();
   const url = normalizeUrl(desired.apiUrl);
   if (allowed.length > 0 && !allowed.some((entry) => normalizeUrl(entry.apiUrl) === url)) {

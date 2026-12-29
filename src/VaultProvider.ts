@@ -5,7 +5,6 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as ProjectApi from "./api/project.ts";
-import * as UserApi from "./api/user.ts";
 import * as VaultApi from "./api/vaultProvider.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { ObjectGone } from "./internal/Gone.ts";
@@ -18,6 +17,7 @@ import {
   type PlainConfig,
 } from "./internal/MaskedConfig.ts";
 import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { requireSelfHostedAdmin } from "./internal/SelfHostedAdmin.ts";
 import {
   checkpointAttributes,
   failGone,
@@ -825,15 +825,8 @@ const removeStrays = Effect.fn(function* (recorded: Recorded, own: string | unde
 });
 
 /** Refuse Dokploy Cloud and a member's API key before any write. */
-const admit = Effect.fn(function* (stamp: TargetStamp) {
-  if (stamp.instanceId === undefined) {
-    return yield* new VaultProviderUnsupported({ reason: "cloud" });
-  }
-  const { role } = yield* UserApi.get();
-  if (role !== "owner" && role !== "admin") {
-    return yield* new VaultProviderUnsupported({ reason: "role" });
-  }
-});
+const admit = (stamp: TargetStamp) =>
+  requireSelfHostedAdmin(stamp, (reason) => new VaultProviderUnsupported({ reason }));
 
 const refusedProject = () => new VaultApi.VaultAssignmentRefused({ refused: "project" });
 
