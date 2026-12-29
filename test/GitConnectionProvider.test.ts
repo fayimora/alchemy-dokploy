@@ -40,7 +40,14 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeGitProvider, GIT_CANARY, lost } from "./fakeGitProvider.ts";
-import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  driftWith,
+  inPlan,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -122,13 +129,6 @@ const markerOf = (stack: ScratchStack, gitProviderId: string, fqn = "Git") =>
   );
 
 const once = onceOn(fake.intercepts);
-
-/** The error the first failed delete of a destroy failed with. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const attemptOf = (token: string) => `alchemy-create-attempt/v1/${token}`;
 

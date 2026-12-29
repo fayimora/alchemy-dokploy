@@ -20,7 +20,15 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import { fakeIntegrations, lost } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { diffArgs, driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  diffArgs,
+  driftWith,
+  inPlan,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -90,13 +98,6 @@ const writes = () =>
     .filter((procedure) => /^ai\.(create|update|delete|saveCustomProviders)$/.test(procedure));
 
 const once = onceOn(fake.intercepts);
-
-/** The error the delete of `Assistant` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
 const attemptOf = (token: string) => `alchemy-create-attempt/v1/${token}`;

@@ -28,7 +28,15 @@ import { Providers } from "../src/Providers.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeNotification, lost, NOTIFY_CANARY } from "./fakeNotification.ts";
 import { EMPTY } from "./fakeReferences.ts";
-import { diffArgs, driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  diffArgs,
+  driftWith,
+  inPlan,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -149,13 +157,6 @@ const markerOf = (stack: ScratchStack, notificationId = "n1") =>
   );
 
 const once = onceOn(fake.intercepts);
-
-/** The error the delete of `Alerts` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const capitalized = (type: ChannelType) => `${type[0]!.toUpperCase()}${type.slice(1)}`;
 

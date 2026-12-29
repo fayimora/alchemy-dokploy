@@ -27,7 +27,14 @@ import { Providers } from "../src/Providers.ts";
 import { advance } from "./backupClock.ts";
 import { CANARY, fakeBackup, lost, managedBy, type Intercept } from "./fakeBackup.ts";
 import { refusal } from "./fakeDokploy.ts";
-import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  driftWith,
+  inPlan,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
@@ -88,13 +95,6 @@ const markerOf = (stack: ScratchStack, backupId = "bk1") =>
   compactMarker({ stack: stack.name, stage: stack.stage, logicalId: "Nightly" }, backupId);
 
 const once = onceOn(fake.intercepts);
-
-/** The error the delete of `Nightly` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 /**
  * The create was applied and its answer lost, and the database stays

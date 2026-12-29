@@ -14,17 +14,7 @@ import { ref } from "alchemy/Ref";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import {
-  Cause,
-  Clock,
-  Config,
-  ConfigProvider,
-  Context,
-  Effect,
-  Fiber,
-  Layer,
-  Redacted,
-} from "effect";
+import { Clock, Config, ConfigProvider, Context, Effect, Fiber, Layer, Redacted } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
@@ -48,7 +38,14 @@ import { lost } from "./fakeDatabase.ts";
 import { serviceBody } from "./fakeDocker.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { blankRow, fakeService, NODE, SERVER } from "./fakeService.ts";
-import { inPlan, provide, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  firstDestroyFailure,
+  inPlan,
+  provide,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { onceOn } from "./recordingDokploy.ts";
 
 // The Service provider driven by the Alchemy engine, against a fake
@@ -132,11 +129,7 @@ const actionOf = <A, E, R>(stack: ScratchStack, effect: Effect.Effect<A, E, R>) 
   Effect.map(timed(stack.plan(effect)), (plan: any) => plan.resources.Api?.action as string);
 
 /** The error the delete of `Api` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(timed(stack.destroy())),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
+const destroyFailure = (stack: ScratchStack) => firstDestroyFailure(timed(stack.destroy()));
 
 type Row = { readonly status: string; readonly attr: any; readonly props: any };
 

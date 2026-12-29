@@ -9,7 +9,7 @@ import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Context, Effect, Fiber, Layer, Redacted } from "effect";
+import { ConfigProvider, Context, Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
@@ -29,7 +29,14 @@ import {
 } from "./databaseProvider.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { pgRow } from "./fakePostgres.ts";
-import { inPlan, noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
+import {
+  firstDestroyFailure,
+  inPlan,
+  noteTaker,
+  provide,
+  providerOf,
+  stamp,
+} from "./providerHarness.ts";
 
 // Postgres on a remote server, against a fake Dokploy that answers each
 // Docker read from the Docker of the server it names, answers every CLI
@@ -76,11 +83,7 @@ const writesSince = (count: number) => fake.writes().slice(count);
 const markerOf = (row: any): string | undefined => row.labelsSwarm?.["run.alchemy.owner"];
 
 /** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(timed(stack.destroy())),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
+const destroyFailure = (stack: ScratchStack) => firstDestroyFailure(timed(stack.destroy()));
 
 /** Write the state row of `Db` with `change` applied. */
 const rewriteRow = (stack: ScratchStack, change: (row: any) => any) =>

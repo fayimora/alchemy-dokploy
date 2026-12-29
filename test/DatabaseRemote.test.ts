@@ -5,7 +5,7 @@ import { adopt } from "alchemy/AdoptPolicy";
 import * as Output from "alchemy/Output";
 import { ResourceContext } from "alchemy/ResourceContext";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Fiber, type Layer, Redacted } from "effect";
+import { ConfigProvider, Effect, Fiber, type Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Engine } from "../src/api/database.ts";
@@ -20,7 +20,7 @@ import { Redis, REDIS, RedisProvider } from "../src/Redis.ts";
 import { appliedThenLost, databaseTest, lostBefore, timed } from "./databaseProvider.ts";
 import { databaseRow } from "./fakeDatabase.ts";
 import { fixtureReply, refusal } from "./fakeDokploy.ts";
-import { noteTaker, provide, stamp } from "./providerHarness.ts";
+import { firstDestroyFailure, noteTaker, provide, stamp } from "./providerHarness.ts";
 
 // Each engine on a remote server, against a fake Dokploy that answers each
 // Docker read from the Docker of the server it names, answers every CLI
@@ -103,11 +103,7 @@ const remoteHarness = (spec: RemoteEngine) => {
   const writesSince = (count: number) => fake.writes().slice(count);
 
   /** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
-  const destroyFailure = (stack: ScratchStack) =>
-    Effect.map(
-      Effect.flip(timed(stack.destroy())),
-      (error: any) => Cause.squash(error.failures[0].cause) as any,
-    );
+  const destroyFailure = (stack: ScratchStack) => firstDestroyFailure(timed(stack.destroy()));
 
   /** Write the state row of `Db` with `change` applied. */
   const rewriteRow = (stack: ScratchStack, change: (row: any) => any) =>

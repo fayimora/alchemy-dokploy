@@ -17,7 +17,14 @@ import {
 } from "../src/Postgres.ts";
 import { Providers } from "../src/Providers.ts";
 import { fakePostgres, lost, pgRow, type PgRow } from "./fakePostgres.ts";
-import { noteTaker, provide, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  noteTaker,
+  provide,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, lostBefore, onceOn } from "./recordingDokploy.ts";
 
 // The Postgres provider driven by the Alchemy engine, against a fake
@@ -88,13 +95,6 @@ const seed = (change: Partial<PgRow> = {}, deployed = true) => {
 
 const adopting = (change: Partial<PostgresProps> = {}) =>
   declare({ postgresId: "pgx", env: { TZ: ENV_CANARY }, ...change }).pipe(adopt(true));
-
-/** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const serviceOf = (row: { readonly appName: string }) => fake.services.get(row.appName)!.inspect;
 

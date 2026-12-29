@@ -1,6 +1,5 @@
-import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
-import { Cause, Effect, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import { ID_FIELDS, type Engine } from "../src/api/database.ts";
 import { DatabaseHasDependents } from "../src/internal/DatabaseChecks.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
@@ -12,7 +11,7 @@ import { Redis, RedisProvider } from "../src/Redis.ts";
 import { databaseTest } from "./databaseProvider.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakePostgres, pgRow } from "./fakePostgres.ts";
-import { noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
+import { destroyFailure, noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
 
 // A database's delete refuses while backups, volume backups or schedules
 // still reference it, since Dokploy deletes them with it. Each engine's
@@ -85,13 +84,6 @@ const backup = (backupId: string, databaseId: string) => ({
   postgresId: databaseId,
   destination: { destinationId: "dest-1", accessKey: "AKIA-canary", secretAccessKey: "canary" },
 });
-
-/** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 describe.each(ENGINES)("$engine destroy", ({ engine, suite, declare }) => {
   const { fake, test } = suite;

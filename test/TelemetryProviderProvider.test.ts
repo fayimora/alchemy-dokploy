@@ -31,7 +31,14 @@ import {
 } from "../src/TelemetryProvider.ts";
 import { fakeIntegrations, INTEGRATION_CANARY, lost } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  driftWith,
+  inPlan,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exported,
@@ -99,12 +106,6 @@ const writes = () =>
     .filter((procedure) => /^telemetryProvider\.(create|update|remove)$/.test(procedure));
 
 const once = onceOn(fake.intercepts);
-
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
 

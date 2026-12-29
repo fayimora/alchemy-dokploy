@@ -9,7 +9,7 @@ import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Layer, Logger, References } from "effect";
+import { ConfigProvider, Effect, Layer, Logger, References } from "effect";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
@@ -23,7 +23,7 @@ import {
 } from "../src/Schedule.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { DATABASES, fakeSchedule, lost, scheduleRow, serverHost } from "./fakeSchedule.ts";
-import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { destroyFailure, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
@@ -107,13 +107,6 @@ const atCall = (procedure: string, nth: number, change: () => void) => {
     return real();
   };
 };
-
-/** The error the delete of `Job` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
 

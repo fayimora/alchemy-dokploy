@@ -2,7 +2,7 @@ import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Provider from "alchemy/Provider";
-import { Cause, Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 import { Target } from "../src/internal/Target.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { LibSQL, LibSQLProvider, type LibSQLProps } from "../src/LibSQL.ts";
@@ -10,7 +10,7 @@ import { Providers } from "../src/Providers.ts";
 import { appliedThenLost } from "./databaseProvider.ts";
 import { ENVIRONMENT_ID, fakeDatabase, PROJECT_ID, type Intercept } from "./fakeDatabase.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { driftWith, recordedAt } from "./providerHarness.ts";
+import { destroyFailure, driftWith, recordedAt } from "./providerHarness.ts";
 import { ok, onceOn } from "./recordingDokploy.ts";
 
 // `Dokploy.LibSQL` driven by the Alchemy engine. LibSQL's rows live here,
@@ -213,13 +213,6 @@ const props = (change: Partial<LibSQLProps> = {}): LibSQLProps => ({
 });
 
 const declare = (change: Partial<LibSQLProps> = {}) => LibSQL("Db", props(change));
-
-/** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: Test.ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const recorded = (stack: Test.ScratchStack) =>
   recordedAt<{ readonly status: string; readonly attr: Record<string, unknown> }>(stack, "Db");

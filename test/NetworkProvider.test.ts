@@ -22,7 +22,7 @@ import { Providers } from "../src/Providers.ts";
 import { timed } from "./databaseProvider.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { lost, type Intercept } from "./fakePostgres.ts";
-import { recordedAt } from "./providerHarness.ts";
+import { destroyFailure, recordedAt } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn, recordingDokploy } from "./recordingDokploy.ts";
 
 // The Network provider driven by the Alchemy engine, against a fake
@@ -398,13 +398,6 @@ const once = onceOn(fake.intercepts);
 type StateRow = { readonly status: string; readonly attr: any };
 
 const recorded = (stack: ScratchStack) => recordedAt<StateRow>(stack, "Shared");
-
-/** The error the delete of `Shared` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 /** The deploy's own error, out of the engine's wrapping when it has one. */
 const deployFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>

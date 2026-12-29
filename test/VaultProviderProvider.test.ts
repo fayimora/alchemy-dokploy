@@ -21,7 +21,15 @@ import {
 import { refusal } from "./fakeDokploy.ts";
 import { fakeIntegrations, lost } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { diffArgs, driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  diffArgs,
+  driftWith,
+  inPlan,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn, type Route } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -167,13 +175,6 @@ type Row = { readonly status: string; readonly attr: any; readonly props: unknow
 const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Vault");
 
 const once = onceOn(fake.intercepts);
-
-/** The error the delete of `Vault` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const TOKEN = /^alchemy-attempt-[0-9a-f-]{36}$/;
 

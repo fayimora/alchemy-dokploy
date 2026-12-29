@@ -44,7 +44,14 @@ import {
   recordVolumeBackupAttempt,
   recordVolumeBackupCreate,
 } from "./live/ledger.ts";
-import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  driftWith,
+  inPlan,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -117,13 +124,6 @@ const createdThenUnseen: Intercept = (_body, _url, real) => {
 const readable = () => {
   delete fake.intercepts["volumeBackups.list"];
 };
-
-/** The error the delete of `Uploads` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 /** The procedures sent, from the first of `from` on, that touch volume backups. */
 const volumeCalls = () =>

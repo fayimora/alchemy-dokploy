@@ -42,7 +42,14 @@ import {
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { domainRow } from "./fakeReferences.ts";
 import { selfSigned, type SelfSigned } from "./live/tls.ts";
-import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  driftWith,
+  inPlan,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -199,13 +206,6 @@ const readBack = (answer: () => Reply) => {
     return answer();
   };
 };
-
-/** The error the delete of a resource failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
 

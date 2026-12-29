@@ -15,7 +15,14 @@ import { ApiKey, ApiKeyProvider, type ApiKeyAttributes, type ApiKeyProps } from 
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
 import { failure, fakeOrg, KEY_CANARY, lost, SCOPE, type Intercept } from "./fakeOrg.ts";
-import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  driftWith,
+  inPlan,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -100,13 +107,6 @@ type Row = { readonly status: string; readonly attr: any; readonly props: unknow
 const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Key");
 
 const once = onceOn(fake.intercepts);
-
-/** The error the first failed delete of a destroy failed with. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 /** The deploy's own error, out of the engine's wrapping when it has one. */
 const deployFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>

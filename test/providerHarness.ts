@@ -13,7 +13,7 @@ import type { ResourceLike } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { ConfigProvider, Effect, Layer } from "effect";
+import { Cause, ConfigProvider, Effect, Layer } from "effect";
 import { AiProvider, AiProviderProvider } from "../src/AiProvider.ts";
 import { ApiKey, ApiKeyProvider } from "../src/ApiKey.ts";
 import { Application, ApplicationProvider } from "../src/Application.ts";
@@ -160,6 +160,15 @@ export const recordedAt = <Row>(stack: ScratchStack, fqn: string) =>
       | Row
       | undefined;
   });
+
+/** The error the first failed delete of `destroy` failed with, out of the engine's `DestroyError`. */
+export const firstDestroyFailure = <A, E, R>(destroy: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.flip(destroy), (error: any) => Cause.squash(error.failures[0].cause) as any);
+
+/** The error the first failed delete of `stack` failed with. */
+// ScratchStack.destroy exposes `any` errors in @alchemy.run/test.
+// oxlint-disable-next-line effecttsgo/any-unknown-in-error-context
+export const destroyFailure = (stack: ScratchStack) => firstDestroyFailure(stack.destroy());
 
 /** State rows of the test stack and stage, by fqn. */
 export type Rows = Record<string, unknown>;

@@ -4,7 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Provider from "alchemy/Provider";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
+import { ConfigProvider, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
 import { TestClock } from "effect/testing";
 import {
   Compose,
@@ -17,6 +17,7 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import { composeRow, fakeCompose, lost } from "./fakeCompose.ts";
 import {
+  destroyFailure,
   diffArgs,
   noteTaker,
   notFound,
@@ -97,13 +98,6 @@ const onCall = (procedure: string, n: number, change: () => void) => {
     return real();
   };
 };
-
-/** The error the delete of `Web` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const containerOf = (service: string) =>
   [...fake.containers.values()].find((container) => container.service === service)!;

@@ -20,7 +20,15 @@ import {
 } from "../src/SshKey.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeSshKey, lost, PUBLIC_KEY, SSH_CANARY } from "./fakeSshKey.ts";
-import { diffArgs, driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import {
+  destroyFailure,
+  diffArgs,
+  driftWith,
+  inPlan,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   ed25519Pair,
@@ -79,13 +87,6 @@ const markerOf = (stack: ScratchStack, sshKeyId = "key1") =>
   );
 
 const once = onceOn(fake.intercepts);
-
-/** The error the delete of `Deploy` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
 
 const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
 
