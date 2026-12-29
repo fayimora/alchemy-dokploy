@@ -7,7 +7,12 @@ import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import * as DokployRedis from "@distilled.cloud/dokploy/redis";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { Present, SwarmColumn, SwarmMode } from "./application.ts";
-import { EnvironmentNotFound, listed, NestedEnvironment } from "./environment.ts";
+import {
+  EnvironmentNotFound,
+  listed,
+  missingEnvironment,
+  NestedEnvironment,
+} from "./environment.ts";
 import type { ApiError } from "./errors.ts";
 import {
   Ignored,
@@ -489,16 +494,9 @@ export const create = <E extends Engine>(
   engine: E,
   input: CreateInput & Credentials[E],
 ): Effect.Effect<DatabaseRow, EnvironmentNotFound | ApiError, DokployOpContext> =>
-  (PROCEDURES[engine] as Procedures<E>).create(input).pipe(
-    mutation(
-      `${engine}.create`,
-      Row(engine),
-      whenNotFound(
-        /^Environment not found$/,
-        () => new EnvironmentNotFound({ environmentId: input.environmentId }),
-      ),
-    ),
-  );
+  (PROCEDURES[engine] as Procedures<E>)
+    .create(input)
+    .pipe(mutation(`${engine}.create`, Row(engine), missingEnvironment(input.environmentId)));
 
 /** Update the given columns. Answers `true` (`postgres.update.labels.json`). */
 export const update = (engine: Engine, databaseId: string, fields: UpdateFields) =>

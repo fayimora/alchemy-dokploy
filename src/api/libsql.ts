@@ -2,9 +2,9 @@ import * as DokployLibsql from "@distilled.cloud/dokploy/libsql";
 import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Effect, Redacted, Schema } from "effect";
 import * as DatabaseApi from "./database.ts";
-import { EnvironmentNotFound, NestedEnvironment } from "./environment.ts";
+import { EnvironmentNotFound, missingEnvironment, NestedEnvironment } from "./environment.ts";
 import type { ApiError } from "./errors.ts";
-import { mutation, whenNotFound } from "./operation.ts";
+import { mutation } from "./operation.ts";
 
 // Dokploy's LibSQL procedures, as probed against v0.31.4
 // (`probes/fixtures/databases/libsql.*.json`). They differ from the other
@@ -143,14 +143,7 @@ export const create = (
     // `null` is the Dokploy host; an empty string fails the insert.
     serverId: null,
   }).pipe(
-    mutation(
-      "libsql.create",
-      Schema.Literal(true),
-      whenNotFound(
-        /^Environment not found$/,
-        () => new EnvironmentNotFound({ environmentId: input.environmentId }),
-      ),
-    ),
+    mutation("libsql.create", Schema.Literal(true), missingEnvironment(input.environmentId)),
     Effect.asVoid,
   );
 

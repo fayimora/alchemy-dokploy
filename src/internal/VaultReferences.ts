@@ -4,8 +4,8 @@ import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { readApplication } from "../api/application.ts";
 import { readCompose } from "../api/compose.ts";
 import { DATABASE_IDS, ENGINES, readDatabase, type DatabaseKind } from "../api/database.ts";
-import { EnvironmentNotFound } from "../api/environment.ts";
-import { IdsOf, query, whenNotFound } from "../api/operation.ts";
+import { missingEnvironment } from "../api/environment.ts";
+import { IdsOf, query } from "../api/operation.ts";
 import * as UserApi from "../api/user.ts";
 
 // Where an organization's env text names a vault provider. Dokploy finds a
@@ -103,11 +103,7 @@ const none = () => Effect.succeed(undefined);
 
 const environmentEnv = (environmentId: string) =>
   DokployEnvironment.getEnvironment({ environmentId }).pipe(
-    query(
-      "environment.one",
-      EnvOnly,
-      whenNotFound(/^Environment not found$/, () => new EnvironmentNotFound({ environmentId })),
-    ),
+    query("environment.one", EnvOnly, missingEnvironment(environmentId)),
     Effect.catchTag("Dokploy.EnvironmentNotFound", none),
   );
 

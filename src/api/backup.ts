@@ -70,7 +70,7 @@ export class BackupRunFailed extends Data.TaggedError("Dokploy.BackupRunFailed")
 // backup before they write with the same text in a 400
 // (`backup.one.not-found.json`, `backup.update.not-found.json`), which
 // cannot prove absence: read the backup first.
-const missing = (backupId: string) =>
+export const missingBackup = (backupId: string) =>
   whenNotFound(/^Backup not found$/, () => new BackupNotFound({ backupId }));
 
 const wrappedMissing = whenKnown(
@@ -171,7 +171,9 @@ export const create = (engine: BackupEngine, databaseId: string, write: BackupWr
 
 /** Read a backup. */
 export const one = (backupId: string) =>
-  DokployBackup.getBackup({ backupId }).pipe(query("backup.one", BackupRow, missing(backupId)));
+  DokployBackup.getBackup({ backupId }).pipe(
+    query("backup.one", BackupRow, missingBackup(backupId)),
+  );
 
 /**
  * Write the whole backup: Dokploy requires every field of
@@ -335,5 +337,5 @@ export type BackupFile = typeof BackupFile.Type;
 export const filesOf = (backupId: string) =>
   DokployBackup.listBackupFilesByBackupId({ backupId }).pipe(
     Retry.none,
-    query("backup.listBackupFilesByBackupId", Schema.Array(BackupFile), missing(backupId)),
+    query("backup.listBackupFilesByBackupId", Schema.Array(BackupFile), missingBackup(backupId)),
   );

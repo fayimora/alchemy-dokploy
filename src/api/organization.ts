@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto";
 import * as DokployOrganization from "@distilled.cloud/dokploy/organization";
 import { Data, Effect, Redacted, Schema } from "effect";
-import { mutation, onlyDokployDenials, query, whenNotFound, type ErrorRule } from "./operation.ts";
+import {
+  mutation,
+  onlyDokployDenials,
+  query,
+  whenConflict,
+  whenNotFound,
+  type ErrorRule,
+} from "./operation.ts";
 import type { Scope } from "./user.ts";
 
 // Organizations, their invitations and their members' roles. A key acts in
@@ -214,11 +221,6 @@ export class AlreadyMember extends Data.TaggedError("Dokploy.AlreadyMember")<{
   }
 }
 
-const conflict =
-  <E>(message: RegExp, make: () => E): ErrorRule<E> =>
-  (failure) =>
-    failure._tag === "Conflict" && message.test(failure.message) ? make() : undefined;
-
 /**
  * Invite an email into the caller's organization. Self-hosted Dokploy sends
  * no mail: the row, whose id is the token, is the only result. It expires
@@ -232,11 +234,11 @@ export const inviteMember = (input: {
     mutation(
       "organization.inviteMember",
       InvitationWire,
-      conflict(
+      whenConflict(
         /^An invitation has already been sent to this email$/,
         () => new InvitationAlreadyPending({ email: input.email }),
       ),
-      conflict(
+      whenConflict(
         /^User is already a member of this organization$/,
         () => new AlreadyMember({ email: input.email }),
       ),

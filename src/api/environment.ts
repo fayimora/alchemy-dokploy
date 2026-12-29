@@ -141,7 +141,7 @@ export type EnvironmentSummary = typeof EnvironmentSummary.Type;
 // `environment.one` and `environment.remove` answer a missing id with a 404
 // and the message "Environment not found" (`environment.one.not-found.json`;
 // `environment.remove` checked live against v0.31.4).
-const missing = (environmentId: string) =>
+export const missingEnvironment = (environmentId: string) =>
   whenNotFound(/^Environment not found$/, () => new EnvironmentNotFound({ environmentId }));
 
 /** `environment.create.production.json` */
@@ -163,7 +163,7 @@ export const create = (input: {
 
 export const one = (environmentId: string) =>
   DokployEnvironment.getEnvironment({ environmentId }).pipe(
-    query("environment.one", EnvironmentDetail, missing(environmentId)),
+    query("environment.one", EnvironmentDetail, missingEnvironment(environmentId)),
   );
 
 /**
@@ -173,7 +173,7 @@ export const one = (environmentId: string) =>
  */
 export const tree = (environmentId: string) =>
   DokployEnvironment.getEnvironment({ environmentId }).pipe(
-    query("environment.one", EnvironmentTree, missing(environmentId)),
+    query("environment.one", EnvironmentTree, missingEnvironment(environmentId)),
   );
 
 /** An application as an environment lists it: its ids and nothing else. */
@@ -289,7 +289,7 @@ export const remove = (environmentId: string) =>
     mutation(
       "environment.remove",
       EnvironmentRow,
-      missing(environmentId),
+      missingEnvironment(environmentId),
       // `packages/server/src/services/environment.ts`, `deleteEnvironment`.
       whenBadRequest(
         /^Cannot delete environment: it has active services/,

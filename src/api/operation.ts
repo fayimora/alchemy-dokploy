@@ -213,19 +213,13 @@ const sdkCall = <A, E, R>(operation: string, self: Effect.Effect<A, E, R>) =>
     ),
   );
 
-/**
- * Run the call and map its errors and response, inside one span named for
- * the operation, which ends with the provider's error, never the SDK's.
- */
-const finish =
-  <A, E>(operation: string, schema: Schema.Decoder<A>, rules: ReadonlyArray<ErrorRule<E>>) =>
-  <F extends SdkFailure, R>(
-    self: Effect.Effect<unknown, F, R>,
-  ): Effect.Effect<A, E | ApiError, R | HttpClient.HttpClient> =>
-    finishNarrowed(operation, schema, Effect.succeed<A>, rules)(self);
-
 const isCredentialsUnavailable = Schema.is(CredentialsUnavailable);
 
+/**
+ * Run the call, map its errors and response, and narrow the response with
+ * `narrow`, inside one span named for the operation, which ends with the
+ * provider's error, never the SDK's.
+ */
 const finishNarrowed =
   <A, B, E, E2>(
     operation: string,
@@ -263,7 +257,7 @@ export const query = <A, Rules extends ReadonlyArray<ErrorRule<any>>>(
   operation: string,
   schema: Schema.Decoder<A>,
   ...rules: Rules
-) => finish<A, RuleError<Rules>>(operation, schema, rules);
+) => finishNarrowed<A, A, RuleError<Rules>, never>(operation, schema, Effect.succeed<A>, rules);
 
 /**
  * Finish a write: like {@link query}, and the SDK never retries it. Dokploy

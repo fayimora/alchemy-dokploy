@@ -1,6 +1,6 @@
 import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
-import { EnvironmentNotFound, NestedEnvironment } from "./environment.ts";
+import { EnvironmentNotFound, missingEnvironment, NestedEnvironment } from "./environment.ts";
 import { RequestFailed } from "./errors.ts";
 import { Ignored, mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
 import { PortRow } from "./port.ts";
@@ -506,10 +506,7 @@ export const create = ({
     mutation(
       "application.create",
       ApplicationRow,
-      whenNotFound(
-        /^Environment not found$/,
-        () => new EnvironmentNotFound({ environmentId: input.environmentId }),
-      ),
+      missingEnvironment(input.environmentId),
       ...CREATE_REFUSALS.map(([tag, message, description]) => whenKnown(tag, message, description)),
     ),
   );

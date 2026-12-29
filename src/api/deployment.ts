@@ -2,10 +2,10 @@ import * as DokployDeployment from "@distilled.cloud/dokploy/deployment";
 import * as Retry from "@distilled.cloud/dokploy/Retry";
 import { Effect, Schema, SchemaGetter } from "effect";
 import { missingApplication } from "./application.ts";
-import { BackupNotFound } from "./backup.ts";
+import { missingBackup } from "./backup.ts";
 import { missingCompose } from "./compose.ts";
-import { query, queryNarrowed, whenNotFound } from "./operation.ts";
-import { VolumeBackupNotFound } from "./volumeBackup.ts";
+import { query, queryNarrowed } from "./operation.ts";
+import { missingVolumeBackup } from "./volumeBackup.ts";
 
 /** An ISO time from Dokploy or Docker, decoded to milliseconds since the epoch. */
 export const Timestamp = Schema.String.check(
@@ -112,12 +112,7 @@ export const allByType = (type: "backup" | "volumeBackup", id: string, once = fa
     query(
       "deployment.allByType",
       Schema.Array(DeploymentRow),
-      type === "backup"
-        ? whenNotFound(/^Backup not found$/, () => new BackupNotFound({ backupId: id }))
-        : whenNotFound(
-            /^Volume backup not found$/,
-            () => new VolumeBackupNotFound({ volumeBackupId: id }),
-          ),
+      type === "backup" ? missingBackup(id) : missingVolumeBackup(id),
     ),
   );
 

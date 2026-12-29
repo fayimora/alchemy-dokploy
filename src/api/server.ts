@@ -170,15 +170,11 @@ export const buildsConcurrency = (serverId: string) =>
 
 const readServer = <A>(serverId: string, schema: Schema.Decoder<A>) =>
   DokployServer.getServer({ serverId }).pipe(
-    query(
-      "server.one",
-      schema,
-      whenNotFound(/^Server not found$/, () => new ServerNotFound({ serverId })),
-      (failure) =>
-        failure._tag === "Unauthorized" &&
-        /^You are not authorized to access this server$/.test(failure.message)
-          ? new ServerAccessDenied({ serverId })
-          : undefined,
+    query("server.one", schema, serverMissing(serverId), (failure) =>
+      failure._tag === "Unauthorized" &&
+      /^You are not authorized to access this server$/.test(failure.message)
+        ? new ServerAccessDenied({ serverId })
+        : undefined,
     ),
   );
 
@@ -227,11 +223,7 @@ export const create = (input: Registration) =>
  */
 export const update = (input: Registration & { readonly serverId: string }) =>
   DokployServer.updateServer({ ...input, ...NO_DESCRIPTION }).pipe(
-    mutation(
-      "server.update",
-      ServerRow,
-      whenNotFound(/^Server not found$/, () => new ServerNotFound({ serverId: input.serverId })),
-    ),
+    mutation("server.update", ServerRow, serverMissing(input.serverId)),
   );
 
 /**
@@ -251,7 +243,7 @@ export const remove = (serverId: string) =>
     mutation(
       "server.remove",
       Ignored,
-      whenNotFound(/^Server not found$/, () => new ServerNotFound({ serverId })),
+      serverMissing(serverId),
       whenBadRequest(
         /^Server has active services, please delete them first$/,
         () => new ServerHasServices({ serverId }),

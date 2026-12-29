@@ -4,7 +4,7 @@ import * as DokployVolumeBackups from "@distilled.cloud/dokploy/volume_backups";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { DomainRef } from "./application.ts";
 import { BackupEntry } from "./database.ts";
-import { EnvironmentNotFound, NestedEnvironment } from "./environment.ts";
+import { missingEnvironment, NestedEnvironment } from "./environment.ts";
 import { Ignored, IdsOf, mutation, query, whenNotFound } from "./operation.ts";
 
 /** No Compose service with this id exists in the caller's organization. */
@@ -104,14 +104,7 @@ export const create = (input: {
   readonly serverId?: string;
 }) =>
   DokployCompose.createCompose({ ...input, sourceType: "raw", composeType: "docker-compose" }).pipe(
-    mutation(
-      "compose.create",
-      CreatedCompose,
-      whenNotFound(
-        /^Environment not found$/,
-        () => new EnvironmentNotFound({ environmentId: input.environmentId }),
-      ),
-    ),
+    mutation("compose.create", CreatedCompose, missingEnvironment(input.environmentId)),
   );
 
 /**

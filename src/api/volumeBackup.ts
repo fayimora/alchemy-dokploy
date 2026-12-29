@@ -58,7 +58,7 @@ export class VolumeBackupTargetRefused extends Data.TaggedError(
 
 // Every route that takes a volume backup id looks the row up first and
 // answers a missing one with a 404 (`volume/volumeBackups.one.after-delete.json`).
-const missing = (volumeBackupId: string) =>
+export const missingVolumeBackup = (volumeBackupId: string) =>
   whenNotFound(/^Volume backup not found$/, () => new VolumeBackupNotFound({ volumeBackupId }));
 
 const refusedInput = whenBadRequest(
@@ -165,7 +165,7 @@ export const create = (composeId: string, write: VolumeBackupWrite) =>
  */
 export const one = (volumeBackupId: string) =>
   DokployVolumeBackups.getVolumeBackup({ volumeBackupId }).pipe(
-    query("volumeBackups.one", VolumeBackupRow, missing(volumeBackupId)),
+    query("volumeBackups.one", VolumeBackupRow, missingVolumeBackup(volumeBackupId)),
   );
 
 /**
@@ -187,7 +187,7 @@ export type PlacedVolumeBackupRow = typeof PlacedVolumeBackupRow.Type;
  */
 export const placed = (volumeBackupId: string) =>
   DokployVolumeBackups.getVolumeBackup({ volumeBackupId }).pipe(
-    query("volumeBackups.one", PlacedVolumeBackupRow, missing(volumeBackupId)),
+    query("volumeBackups.one", PlacedVolumeBackupRow, missingVolumeBackup(volumeBackupId)),
   );
 
 /**
@@ -201,7 +201,7 @@ export const update = (volumeBackupId: string, write: VolumeBackupWrite) =>
     mutation(
       "volumeBackups.update",
       VolumeBackupRow,
-      missing(volumeBackupId),
+      missingVolumeBackup(volumeBackupId),
       refusedInput,
       refusedTarget,
     ),
@@ -215,7 +215,7 @@ export const update = (volumeBackupId: string, write: VolumeBackupWrite) =>
  */
 export const remove = (volumeBackupId: string) =>
   DokployVolumeBackups.deleteVolumeBackup({ volumeBackupId }).pipe(
-    mutation("volumeBackups.delete", Ignored, missing(volumeBackupId)),
+    mutation("volumeBackups.delete", Ignored, missingVolumeBackup(volumeBackupId)),
     Effect.asVoid,
   );
 
@@ -241,7 +241,7 @@ const RunAnswer = Schema.Union([Schema.Record(Schema.String, Schema.Never), Sche
 
 export const runManually = (volumeBackupId: string) =>
   DokployVolumeBackups.runVolumeBackupManually({ volumeBackupId }).pipe(
-    mutation("volumeBackups.runManually", RunAnswer, missing(volumeBackupId)),
+    mutation("volumeBackups.runManually", RunAnswer, missingVolumeBackup(volumeBackupId)),
     Effect.map((answer) => answer !== false),
   );
 
