@@ -45,8 +45,8 @@ export interface SdkDebugCanaryResult {
 const isNeverLayer = (value: unknown): value is Layer.Layer<never> => Layer.isLayer(value);
 
 /**
- * `@distilled.cloud/core` is not a direct dependency of this repo, so load
- * the copy the SDK itself resolves: it sits next to the SDK's package.
+ * Load the copy of `@distilled.cloud/core` the SDK itself resolves, which
+ * sits next to the SDK's package, not this repo's own dependency on it.
  */
 const loadTelemetryDebug = async (): Promise<{ layer: Layer.Layer<never>; version: string }> => {
   const sdkEntry = import.meta.resolve("@distilled.cloud/dokploy");

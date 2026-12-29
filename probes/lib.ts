@@ -87,7 +87,9 @@ export const readResults = (): Results => {
   let text: string;
   try {
     text = readFileSync(RESULTS_PATH, "utf8");
-  } catch {
+  } catch (error) {
+    // Only an absent file is empty: the next write would drop every part of any other.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return {
       main: "",
       deploy: "",
