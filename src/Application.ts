@@ -69,6 +69,7 @@ import {
   PortConflict,
   portKey,
   portsComponent,
+  rowKey,
   toTuple,
   type DesiredPort,
   type ManagedPort,
@@ -2930,30 +2931,23 @@ const converge = Effect.fn(function* (input: Converge) {
   // a port this resource does not manage holds its key now, and so must an
   // unsettled key the props do not list. Props that omit ports leave every
   // live row alone, recorded ones included.
-  const left =
+  const kept = new Set(
     desired.ports === undefined
-      ? live.ports
-          .filter((row) => current.ports.some((own) => own.portId === row.portId))
-          .map((row) => portKey({ published: row.publishedPort, protocol: row.protocol }))
-      : [];
-  const kept = new Set([...(desired.ports ?? []).map(portKey), ...portPlan.siblings, ...left]);
+      ? live.ports.map(rowKey)
+      : [...desired.ports.map(portKey), ...portPlan.siblings],
+  );
   const dropped = desired.ports === undefined ? [] : current.ports.map(portKey);
   const removedPorts = [...new Set([...dropped, ...unsettled])].filter((key) => !kept.has(key));
   // Likewise a path a managed mount left, unless a mount this resource
   // does not manage is on it now.
-  const recordedMountIds = new Set(recordedMounts.map((mount) => mount.mountId));
   const keptPaths = new Set(
     declaredMounts === undefined
       ? (liveMounts ?? []).map((row) => row.mountPath)
-      : [
-          ...declaredMounts.map((mount) => mount.mountPath),
-          ...(liveMounts ?? [])
-            .filter((row) => !recordedMountIds.has(row.mountId))
-            .map((row) => row.mountPath),
-        ],
+      : [...declaredMounts.map((mount) => mount.mountPath), ...(mountPlan?.siblings ?? [])],
   );
   const leftPaths =
     declaredMounts === undefined ? [] : recordedMounts.map((mount) => mount.mountPath);
+  const recordedMountIds = new Set(recordedMounts.map((mount) => mount.mountId));
   // An unfinished change of this resource made the only mounts, after a
   // rollout that deployed none: the service may still run Dokploy's
   // placement for no mounts until the pending deploy pins it.
@@ -4159,20 +4153,15 @@ export const ApplicationProvider = () =>
           Redacted.value(previousEnv.text) !== Redacted.value(env.text));
       const portsChanged =
         desired.ports !== undefined &&
-        !sameJson(
-          portsComponent(desired.ports),
-          portsComponent(output.ports.map(({ portId: _, ...port }) => port)),
-        );
+        !sameJson(portsComponent(desired.ports), portsComponent(output.ports));
       // The attributes never hold a file's content, so a change shows
       // against the last props here, and against the file on the server below.
+      const declaredMounts = desired.mounts && resolveMounts(output.appName, desired.mounts);
       const mountsChanged =
-        desired.mounts !== undefined &&
-        (!sameJson(
-          mountsComponent(resolveMounts(output.appName, desired.mounts)),
-          mountsComponent(output.mounts ?? []),
-        ) ||
+        declaredMounts !== undefined &&
+        (!sameJson(mountsComponent(declaredMounts), mountsComponent(output.mounts ?? [])) ||
           (output.mountsUnsettled ?? []).length > 0 ||
-          desired.mounts.some(
+          declaredMounts.some(
             (mount) =>
               mount.type === "file" &&
               previousContent(olds, mount.key) !== Redacted.value(mount.content),
@@ -4230,7 +4219,6 @@ export const ApplicationProvider = () =>
       // State holds no file content, so an unchanged plan reads the rows
       // and files: one changed in the dashboard or on the server is put
       // back, and a row the reconcile would refuse fails it there.
-      const declaredMounts = desired.mounts && resolveMounts(output.appName, desired.mounts);
       return (yield* mountsDrifted(output, declaredMounts))
         ? { action: "update" as const }
         : undefined;

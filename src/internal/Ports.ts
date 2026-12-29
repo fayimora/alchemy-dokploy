@@ -36,7 +36,8 @@ export class PortConflict extends Data.TaggedError("Dokploy.PortConflict")<{
 export const portKey = (port: { readonly published: number; readonly protocol: string }) =>
   `${port.published}/${port.protocol}`;
 
-const rowKey = (row: PortRow) => portKey({ published: row.publishedPort, protocol: row.protocol });
+export const rowKey = (row: PortRow) =>
+  portKey({ published: row.publishedPort, protocol: row.protocol });
 
 export const toTuple = (port: DesiredPort): PortTuple => ({
   publishedPort: port.published,
