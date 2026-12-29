@@ -6,13 +6,12 @@ import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
-import { Clock, Data, Duration, Effect, Redacted, Result } from "effect";
+import { Clock, Data, Effect, Redacted, Result } from "effect";
 import * as ComposeApi from "./api/compose.ts";
 import { DATABASE_IDS } from "./api/database.ts";
 import * as DeploymentApi from "./api/deployment.ts";
 import * as DestinationApi from "./api/destination.ts";
 import * as DockerApi from "./api/docker.ts";
-import { RequestFailed } from "./api/errors.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
 import { checkDestination, checkFolder } from "./internal/BackupChecks.ts";
@@ -25,6 +24,7 @@ import {
   withPrefixes,
   type PrefixRecord,
 } from "./internal/BackupPrefixes.ts";
+import { followRun, scheduledDuring, withinDeadline } from "./internal/BackupRun.ts";
 import {
   isOwnContainer,
   ONEOFF_LABEL,
@@ -32,13 +32,7 @@ import {
   type ComposeIdentity,
 } from "./internal/ComposeDeploy.ts";
 import { parseRenderedFile, type ComposeModel } from "./internal/ComposeFile.ts";
-import {
-  backupRun,
-  CRON_REFUSALS,
-  nextRun,
-  runsBetweenInAnyZone,
-  sameCron,
-} from "./internal/Cron.ts";
+import { backupRun, CRON_REFUSALS, nextRun, sameCron } from "./internal/Cron.ts";
 import { currentOwner } from "./internal/CurrentOwner.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
@@ -1579,36 +1573,6 @@ export interface VolumeBackupRun {
 }
 
 /**
- * How long a manual run may take, all of it: the checks, the request, and
- * after a request that failed, the reads of its run row. Once it is over,
- * a run that was sent is reported unconfirmed.
- */
-const RUN_WITHIN = Duration.minutes(10);
-
-/** How often the run rows are read while a run's row is not final. */
-const RUN_POLL = Duration.seconds(3);
-
-/**
- * How long before the run rows are first read a tick of the job counts as
- * able to leave a new row. A run inserts its row only after it removed the
- * logs of old runs and made its own log file, on a remote server two SSH
- * commands, each allowed 99999 ms to connect
- * (`createDeploymentVolumeBackup` in `services/deployment.ts:537-591`,
- * `utils/process/execAsync.ts`, v0.31.4). A row inserted later still is
- * not told apart.
- */
-const ROW_DELAY = Duration.minutes(5);
-
-/**
- * How far this machine's clock and the Dokploy server's are assumed to be
- * apart at most. A tick is the panel's time, and the window it is looked
- * for in is this machine's, so the window is widened by this much at both
- * ends. Clocks further apart can let a scheduled run's row count as the
- * manual run's.
- */
-const CLOCK_SKEW = Duration.minutes(2);
-
-/**
  * Fail unless the live row is the one `volumeBackup` describes: its marker,
  * target, folder and destination, never stopping the service and keeping
  * every file, and, when `enabled` is given, enabled as it was then. The
@@ -1682,41 +1646,6 @@ const authorizeRun = Effect.fn(function* (
 });
 
 /**
- * After a run request that failed, the new run row that shows the run,
- * once it is no longer `running`; `undefined` when no row can be tied to
- * it. `fresh` reads the rows the first read did not show, every
- * {@link RUN_POLL} until the action's deadline ends it; a read that fails
- * is read again. The first row seen alone is the only one this follows,
- * and it is never traded for another. It is no one's once another new row
- * shows beside it, once it is gone, or when it shows while a tick of the
- * job could have made it (`scheduled`, given when it was seen), since a
- * scheduled run leaves a row just like it.
- */
-const followRun = Effect.fn(function* <E, R>(
-  fresh: Effect.Effect<ReadonlyArray<DeploymentApi.DeploymentRow>, E, R>,
-  scheduled: (seenAt: number) => boolean,
-) {
-  let pinned: string | undefined;
-  for (;;) {
-    const rows = yield* fresh.pipe(Effect.orElseSucceed(() => undefined));
-    if (rows !== undefined) {
-      if (pinned === undefined && rows.length > 0) {
-        // Read once the answer arrived, after anything sent again below
-        // the SDK: the end of the window a tick is looked for in.
-        if (rows.length > 1 || scheduled(yield* Clock.currentTimeMillis)) return undefined;
-        pinned = rows[0]!.deploymentId;
-      }
-      if (pinned !== undefined) {
-        const row = rows.find((item) => item.deploymentId === pinned);
-        if (row === undefined || rows.length > 1) return undefined;
-        if (row.status !== "running") return row;
-      }
-    }
-    yield* Effect.sleep(RUN_POLL);
-  }
-});
-
-/**
  * Tar the volume and upload it now, once, as the volume backup's job does,
  * enabled or not. Deploy never runs it.
  *
@@ -1755,10 +1684,10 @@ const followRun = Effect.fn(function* <E, R>(
  * Dokploy gives no run id, so after an answer of `false` or a failed
  * request a new run row counts as the run's only while no scheduled run
  * could have left it: the job disabled, or its schedule with no run in any
- * time zone from {@link ROW_DELAY} before the first read of the run rows
+ * time zone from five minutes before the first read of the run rows
  * until the answer to the read that showed the row arrived, both as the
  * row read right before the send shows them. The window is
- * {@link CLOCK_SKEW} wider at each end, on the assumption that this
+ * two minutes wider at each end, on the assumption that this
  * machine's clock and the Dokploy server's are no further apart. A manual
  * run of an enabled job is so confirmed whenever Dokploy answers anything
  * but `false`. The whole action,
@@ -1771,7 +1700,7 @@ const followRun = Effect.fn(function* <E, R>(
  * removed from the dashboard while another manual run or a scheduled run
  * leaves one; and after an answer of `false` or a request that never
  * reached Dokploy, a scheduled run that inserts its row later than
- * {@link ROW_DELAY} after its tick, or someone running the job from the
+ * five minutes after its tick, or someone running the job from the
  * dashboard. The schedule checked is the one the row holds at the send,
  * and Dokploy cancels later ticks of an old schedule but not one already
  * running (`utils/volume-backups/utils.ts:69-79`), so a tick that started
@@ -1791,23 +1720,10 @@ export const runVolumeBackup = Effect.fn("Dokploy.runVolumeBackup")(function* (
   volumeBackup: VolumeBackupAttributes,
 ) {
   const { volumeBackupId } = volumeBackup;
-  let sent = false;
-  return yield* runOnce(volumeBackup, () => {
-    sent = true;
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: RUN_WITHIN,
-      orElse: () =>
-        Effect.fail<VolumeBackupRunUnconfirmed | RequestFailed>(
-          sent
-            ? new VolumeBackupRunUnconfirmed({ volumeBackupId })
-            : new RequestFailed({
-                operation: "runVolumeBackup",
-                reason: "Timeout",
-                description: "its checks did not finish within ten minutes, so no run was sent",
-              }),
-        ),
-    }),
+  return yield* withinDeadline(
+    "runVolumeBackup",
+    () => new VolumeBackupRunUnconfirmed({ volumeBackupId }),
+    (sending) => runOnce(volumeBackup, sending),
   );
 });
 
@@ -1842,19 +1758,12 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
   const enabled = first.enabled ?? false;
   yield* target.assertWritable;
   const authorized = yield* authorizeRun(volumeBackup, admitted, enabled);
-  // Whether a tick of the job could have left a row seen at `seenAt`, from
-  // the row as the run was sent: its schedule may have changed since the
-  // first read, the Dokploy process's time zone is not shown, a scheduled
-  // run inserts its row some time after its tick, and the two clocks may
-  // be apart.
-  const skew = Duration.toMillis(CLOCK_SKEW);
-  const scheduled = (seenAt: number) =>
-    (authorized.enabled ?? false) &&
-    runsBetweenInAnyZone(
-      authorized.cronExpression,
-      from - Duration.toMillis(ROW_DELAY) - skew,
-      seenAt + skew,
-    );
+  // Only the schedule of the row as the run was sent: it may have changed
+  // since the first read.
+  const scheduled = scheduledDuring(
+    from,
+    authorized.enabled === true ? [authorized.cronExpression] : [],
+  );
   const unconfirmed = new VolumeBackupRunUnconfirmed({ volumeBackupId });
   sending();
   const sent = yield* Effect.result(VolumeBackupApi.runManually(volumeBackupId));

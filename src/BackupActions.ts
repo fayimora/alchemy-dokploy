@@ -1,9 +1,9 @@
-import { Clock, Data, Duration, Effect, Result } from "effect";
+import { Clock, Data, Effect, Result } from "effect";
 import * as BackupApi from "./api/backup.ts";
 import { BackupRunFailed } from "./api/backup.ts";
 import * as DeploymentApi from "./api/deployment.ts";
 import * as DestinationApi from "./api/destination.ts";
-import { RequestFailed, type ApiError } from "./api/errors.ts";
+import type { ApiError } from "./api/errors.ts";
 import {
   BackupFolderAtRisk,
   BackupOwnershipChanged,
@@ -15,7 +15,7 @@ import {
 } from "./Backup.ts";
 import { checkDestination, checkFolder } from "./internal/BackupChecks.ts";
 import { storageOf } from "./internal/BackupFolder.ts";
-import { runsBetweenInAnyZone } from "./internal/Cron.ts";
+import { followRun, scheduledDuring, withinDeadline } from "./internal/BackupRun.ts";
 import { Target } from "./internal/Target.ts";
 import { isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
 
@@ -155,70 +155,8 @@ const authorize = Effect.fn(function* (backup: BackupAttributes) {
   return live;
 });
 
-/**
- * How long a manual run may take, all of it: the checks, the request, and
- * after a request that failed, the reads of its run row. Once it is over,
- * a run that was sent is reported unconfirmed.
- */
-const RUN_WITHIN = Duration.minutes(10);
-
 /** The reasons of Dokploy's denials, which come before any route runs. */
 const DENIALS = new Set(["Unauthorized", "Forbidden"]);
-
-/** How often the run rows are read while a run's row is not final. */
-const RUN_POLL = Duration.seconds(3);
-
-/**
- * How long before the run rows are first read a tick of the job counts as
- * able to leave a new row. A run inserts its row only after it pruned the
- * old rows and made its log file, on a remote server one SSH command
- * (`createDeploymentBackup` in `services/deployment.ts:368-426`, Dokploy
- * v0.31.4), and this machine's clock and Dokploy's may differ. A row
- * inserted later still is not told apart. The window runs on to when the
- * row is seen, and {@link runsBetweenInAnyZone} widens it to every offset from UTC.
- */
-const ROW_DELAY = Duration.minutes(5);
-
-/**
- * How far this machine's clock and Dokploy's are taken to differ, either
- * way. A tick window is widened by it at both ends, so a panel running
- * ahead or behind cannot place a scheduled run's row outside it. A larger
- * difference is not told apart.
- */
-const CLOCK_SKEW = Duration.minutes(2);
-
-/**
- * After a run request that failed, the new run row that shows the run,
- * once it is no longer `running`; `undefined` when no row can be tied to
- * it. `fresh` reads the rows the first read did not show, every
- * {@link RUN_POLL} until the action's deadline ends it; a read that fails
- * is read again. The first row seen alone is the only one this follows,
- * and it is never traded for another. It is no one's once another new row
- * shows beside it, once it is gone, or when it shows while a tick of the
- * job could have made it (`scheduled`, given when it was seen), since a
- * scheduled run leaves a row just like it.
- */
-const followRun = Effect.fn(function* <E, R>(
-  fresh: Effect.Effect<ReadonlyArray<DeploymentApi.DeploymentRow>, E, R>,
-  scheduled: (seenAt: number) => boolean,
-) {
-  let pinned: string | undefined;
-  for (;;) {
-    const rows = yield* fresh.pipe(Effect.orElseSucceed(() => undefined));
-    if (rows !== undefined) {
-      if (pinned === undefined && rows.length > 0) {
-        if (rows.length > 1 || scheduled(yield* Clock.currentTimeMillis)) return undefined;
-        pinned = rows[0]!.deploymentId;
-      }
-      if (pinned !== undefined) {
-        const row = rows.find((item) => item.deploymentId === pinned);
-        if (row === undefined || rows.length > 1) return undefined;
-        if (row.status !== "running") return row;
-      }
-    }
-    yield* Effect.sleep(RUN_POLL);
-  }
-});
 
 /**
  * Dump the backup's database and upload it now, once. Every run, manual or
@@ -239,7 +177,7 @@ const followRun = Effect.fn(function* <E, R>(
  * schedule, as the read right before the send shows it and as an earlier
  * read showed it, has no run from five minutes before the rows were first
  * read to when the row was seen, under any offset from UTC, since the
- * panel's time zone is not shown ({@link runsBetweenInAnyZone}). A job
+ * panel's time zone is not shown ({@link scheduledDuring}). A job
  * that runs daily or more often has one in any window of a quarter hour or
  * more. So a manual run of an enabled job
  * is confirmed when Dokploy answers `true`; a 400 or a lost request while
@@ -289,23 +227,10 @@ const followRun = Effect.fn(function* <E, R>(
  */
 export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: BackupAttributes) {
   const { backupId } = backup;
-  let sent = false;
-  return yield* runOnce(backup, () => {
-    sent = true;
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: RUN_WITHIN,
-      orElse: () =>
-        Effect.fail<BackupRunUnconfirmed | RequestFailed>(
-          sent
-            ? new BackupRunUnconfirmed({ backupId })
-            : new RequestFailed({
-                operation: "runBackup",
-                reason: "Timeout",
-                description: "its checks did not finish within ten minutes, so no run was sent",
-              }),
-        ),
-    }),
+  return yield* withinDeadline(
+    "runBackup",
+    () => new BackupRunUnconfirmed({ backupId }),
+    (sending) => runOnce(backup, sending),
   );
 });
 
@@ -324,14 +249,7 @@ const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => vo
   // before the send shows, and one an earlier read showed, which the job
   // may have kept until then.
   const ticks = [last, first].filter((row) => row.enabled === true).map((row) => row.schedule);
-  // Whether a row seen at `seenAt` may be a scheduled run's: a tick of the
-  // job falls, in some time zone, between five minutes before the rows
-  // were first read and then, each end widened by the clock difference.
-  const skew = Duration.toMillis(CLOCK_SKEW);
-  const scheduled = (seenAt: number) =>
-    ticks.some((schedule) =>
-      runsBetweenInAnyZone(schedule, from - Duration.toMillis(ROW_DELAY) - skew, seenAt + skew),
-    );
+  const scheduled = scheduledDuring(from, ticks);
   const unconfirmed = new BackupRunUnconfirmed({ backupId });
   sending();
   const sent = yield* Effect.result(BackupApi.manualRun(engine, backupId));
