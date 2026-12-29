@@ -10,13 +10,8 @@ import * as SettingsApi from "./api/settings.ts";
 import { CRON_REFUSALS, nextRun } from "./internal/Cron.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { currentScope } from "./internal/OrgScope.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import {
-  duringReplacement,
-  refuseTypeChange,
-  stateRow,
-  typeChangedMessage,
-} from "./internal/StateRow.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { duringReplacement, stateRow, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, TargetMismatch, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -614,21 +609,18 @@ const converge = Effect.fn(function* (instanceId: string, desired: Desired) {
   return final;
 });
 
-const renamed = (fqn: string) =>
-  refuseRename(
-    fqn,
-    (formerFqns) => new InstanceMaintenancePolicyRenameUnsupported({ fqn, formerFqns }),
-  );
-
-const typeChanged = (fqn: string) =>
-  refuseTypeChange(fqn, TYPE, InstanceMaintenancePolicyTypeChanged);
-
 const refuseReplacement = (fqn: string, previous: unknown) =>
   Effect.flatMap(duringReplacement(fqn, TYPE, previous), (replacing) =>
     replacing
       ? Effect.fail(new InstanceMaintenancePolicyUnsupported({ reason: "replacement" }))
       : Effect.void,
   );
+
+const checks = identityChecks(
+  TYPE,
+  InstanceMaintenancePolicyRenameUnsupported,
+  InstanceMaintenancePolicyTypeChanged,
+);
 
 export const InstanceMaintenancePolicyProvider = () =>
   Provider.succeed(InstanceMaintenancePolicy, {
@@ -637,8 +629,7 @@ export const InstanceMaintenancePolicyProvider = () =>
     stables: ["settingsId"],
 
     diff: Effect.fn(function* ({ fqn, olds, news, output }) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       // Props not resolved yet are checked at apply.
       const desired = isResolved(news) ? yield* checkProps(news) : undefined;
       const recorded = yield* recordedOf(fqn, output);
@@ -656,8 +647,7 @@ export const InstanceMaintenancePolicyProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       yield* refuseReplacement(fqn, previous);
       const recorded = yield* recordedOf(fqn, output);
       const stamp = yield* (yield* Target).bind(recorded?.target);
@@ -694,8 +684,7 @@ export const InstanceMaintenancePolicyProvider = () =>
     list: () => Effect.succeed([]),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       yield* refuseReplacement(fqn, undefined);
       const recorded = yield* recordedOf(fqn, output);
       const stamp = yield* (yield* Target).bind(recorded?.target);
@@ -726,7 +715,7 @@ export const InstanceMaintenancePolicyProvider = () =>
 
     // Nothing is written: the settings stay as the last deploy left them.
     delete: Effect.fn(function* ({ fqn, output, session }) {
-      yield* typeChanged(fqn);
+      yield* checks.type(fqn);
       const recorded = yield* recordedOf(fqn, output);
       yield* (yield* Target).bind(recorded?.target);
       yield* session.note(

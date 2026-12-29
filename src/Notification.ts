@@ -23,14 +23,9 @@ import {
 } from "./internal/NotificationChannels.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { attemptText } from "./internal/RowOwnership.ts";
-import {
-  checkpointAttributes,
-  refuseTypeChange,
-  stateRow,
-  typeChangedMessage,
-} from "./internal/StateRow.ts";
+import { checkpointAttributes, stateRow, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import { witnessed } from "./internal/Witness.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
@@ -715,6 +710,8 @@ const drifted = Effect.fn(function* (output: NotificationAttributes, desired: De
   return !sameChannel(live, output) || unapplied(live, output.markerValue, desired).length > 0;
 });
 
+const checks = identityChecks(TYPE, NotificationRenameUnsupported, NotificationTypeChanged);
+
 export const NotificationProvider = () =>
   Provider.succeed(Notification, {
     // Physical ids only: the engine finds a lookup of a managed resource by
@@ -722,11 +719,7 @@ export const NotificationProvider = () =>
     stables: ["notificationId", "channelId"],
 
     diff: Effect.fn(function* ({ fqn, olds, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new NotificationRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, NotificationTypeChanged);
+      yield* checks.declaration(fqn);
       // Checked before any replacement returns, so the plan never prints a
       // credential in a field it shows. Props not resolved yet are checked
       // at apply.
@@ -778,11 +771,7 @@ export const NotificationProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new NotificationRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, NotificationTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -836,11 +825,7 @@ export const NotificationProvider = () =>
     }),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new NotificationRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, NotificationTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
@@ -910,7 +895,7 @@ export const NotificationProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }) {
-      yield* refuseTypeChange(fqn, TYPE, NotificationTypeChanged);
+      yield* checks.type(fqn);
       const target = yield* Target;
       const recorded = output as Recorded;
       yield* target.bind(recorded.target);

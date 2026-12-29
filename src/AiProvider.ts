@@ -11,12 +11,11 @@ import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { attemptText } from "./internal/RowOwnership.ts";
 import {
   checkpointAttributes,
   failGone,
-  refuseTypeChange,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -635,8 +634,7 @@ const observe = Effect.fn(function* (fqn: string, recorded: AiProviderAttributes
   } satisfies AiProviderAttributes;
 });
 
-const renamed = (fqn: string) =>
-  refuseRename(fqn, (formerFqns) => new AiProviderRenameUnsupported({ fqn, formerFqns }));
+const checks = identityChecks(TYPE, AiProviderRenameUnsupported, AiProviderTypeChanged);
 
 export const AiProviderProvider = () =>
   Provider.succeed(AiProvider, {
@@ -645,8 +643,7 @@ export const AiProviderProvider = () =>
     stables: ["aiId"],
 
     diff: Effect.fn(function* ({ fqn, news, output }) {
-      yield* renamed(fqn);
-      yield* refuseTypeChange(fqn, TYPE, AiProviderTypeChanged);
+      yield* checks.declaration(fqn);
       // Checked before the plan prints them. Props not resolved yet are
       // checked as far as they are known, and in full at apply.
       yield* checkKnown(news);
@@ -672,8 +669,7 @@ export const AiProviderProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* renamed(fqn);
-      yield* refuseTypeChange(fqn, TYPE, AiProviderTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -725,8 +721,7 @@ export const AiProviderProvider = () =>
     }),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, output: stored }) {
-      yield* renamed(fqn);
-      yield* refuseTypeChange(fqn, TYPE, AiProviderTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const output = stored as Recorded | undefined;
       const stamp = yield* target.bind(output?.target);
@@ -804,7 +799,7 @@ export const AiProviderProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }) {
-      yield* refuseTypeChange(fqn, TYPE, AiProviderTypeChanged);
+      yield* checks.type(fqn);
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
       const aiId = recorded.aiId ?? (yield* findAttempt(recorded))?.aiId;

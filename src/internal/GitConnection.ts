@@ -14,14 +14,9 @@ import { guardDeclaration } from "./DeclarationGuard.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker } from "./ProjectMarker.ts";
 import { gitConnectionUsers, readInventory } from "./References.ts";
-import { refuseRename, renameUnsupportedMessage } from "./Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./Rename.ts";
 import { attemptText } from "./RowOwnership.ts";
-import {
-  checkpointAttributes,
-  refuseTypeChange,
-  stateRow,
-  typeChangedMessage,
-} from "./StateRow.ts";
+import { checkpointAttributes, stateRow, typeChangedMessage } from "./StateRow.ts";
 import { Target, type TargetStamp } from "./Target.ts";
 import { witnessed } from "./Witness.ts";
 import { workloadMarker } from "./WorkloadMarker.ts";
@@ -480,9 +475,7 @@ export const connectionProvider = <
   type Recorded = Attributes | ConnectionAttempt;
   const invalid: Invalid = (field, reason) =>
     new GitConnectionInvalidProps({ provider, field, reason });
-  const renamed = (fqn: string) =>
-    refuseRename(fqn, (formerFqns) => new GitConnectionRenameUnsupported({ fqn, formerFqns }));
-  const typeChanged = (fqn: string) => refuseTypeChange(fqn, TYPE, GitConnectionTypeChanged);
+  const checks = identityChecks(TYPE, GitConnectionRenameUnsupported, GitConnectionTypeChanged);
   const typedIdOf = (recorded: Recorded) =>
     (recorded as Record<string, unknown>)[kind.idKey] as string | undefined;
 
@@ -705,8 +698,7 @@ export const connectionProvider = <
     stables: ["gitProviderId", kind.idKey] as Array<Extract<keyof R["Attributes"], string>>,
 
     diff: Effect.fn(function* ({ fqn, olds, news, output }: HookInput) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       const desired = yield* checkKnown(news);
       if (output === undefined) return undefined;
       const recorded = output as unknown as Recorded;
@@ -731,8 +723,7 @@ export const connectionProvider = <
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }: HookInput) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind((previous as unknown as Recorded).target);
       const recorded = output as unknown as Recorded | undefined;
@@ -813,8 +804,7 @@ export const connectionProvider = <
     }),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }: HookInput) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const recorded = output as unknown as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
@@ -883,7 +873,7 @@ export const connectionProvider = <
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }: HookInput) {
-      yield* typeChanged(fqn);
+      yield* checks.type(fqn);
       const target = yield* Target;
       const recorded = output as unknown as Recorded;
       yield* target.bind(recorded.target);

@@ -27,9 +27,9 @@ import { organizationCount, routedHosts, type ServedHost } from "./internal/Cert
 import { currentOwner } from "./internal/CurrentOwner.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
-import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
+import { checkpointAttributes, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import { witnessed } from "./internal/Witness.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
@@ -1544,6 +1544,8 @@ const converge = Effect.fn(function* (input: {
   } satisfies CertificateAttributes;
 });
 
+const checks = identityChecks(TYPE, CertificateRenameUnsupported, CertificateTypeChanged);
+
 export const CertificateProvider = () =>
   Provider.succeed(Certificate, {
     // Physical ids only: the engine finds a lookup of a managed resource by
@@ -1551,11 +1553,7 @@ export const CertificateProvider = () =>
     stables: ["certificateId", "certificatePath"],
 
     diff: Effect.fn(function* ({ fqn, news, olds, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new CertificateRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, CertificateTypeChanged);
+      yield* checks.declaration(fqn);
       if (output === undefined) return undefined;
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
@@ -1604,11 +1602,7 @@ export const CertificateProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new CertificateRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, CertificateTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -1679,11 +1673,7 @@ export const CertificateProvider = () =>
     }),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, olds, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new CertificateRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, CertificateTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
@@ -1801,7 +1791,7 @@ export const CertificateProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }) {
-      yield* refuseTypeChange(fqn, TYPE, CertificateTypeChanged);
+      yield* checks.type(fqn);
       const target = yield* Target;
       const recorded = output as Recorded;
       yield* target.bind(recorded.target);

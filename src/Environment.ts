@@ -10,14 +10,8 @@ import * as ProjectApi from "./api/project.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import {
-  duringReplacement,
-  refuseTypeChange,
-  stateRow,
-  stateRows,
-  typeChangedMessage,
-} from "./internal/StateRow.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { duringReplacement, stateRow, stateRows, typeChangedMessage } from "./internal/StateRow.ts";
 import { compareTargets, Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -415,6 +409,12 @@ const managedElsewhere = Effect.fn(function* (
   return undefined;
 });
 
+const checks = identityChecks(
+  "Dokploy.Environment",
+  EnvironmentRenameUnsupported,
+  EnvironmentTypeChanged,
+);
+
 export const EnvironmentProvider = () =>
   Provider.succeed(Environment, {
     // Physical ids only: the engine finds a lookup of a managed resource by
@@ -422,11 +422,7 @@ export const EnvironmentProvider = () =>
     stables: ["environmentId", "projectId"],
 
     diff: Effect.fn(function* ({ fqn, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new EnvironmentRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, "Dokploy.Environment", EnvironmentTypeChanged);
+      yield* checks.declaration(fqn);
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       const environmentId = (news as { readonly environmentId?: unknown }).environmentId;
@@ -472,11 +468,7 @@ export const EnvironmentProvider = () =>
     }),
 
     read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new EnvironmentRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, "Dokploy.Environment", EnvironmentTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -571,11 +563,7 @@ export const EnvironmentProvider = () =>
     nuke: { dependsOn: ["Dokploy.Project"] },
 
     reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new EnvironmentRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, "Dokploy.Environment", EnvironmentTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       // The ids cannot change in place. Checked against the resolved props
@@ -672,7 +660,7 @@ export const EnvironmentProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ fqn, output, session }) {
-      yield* refuseTypeChange(fqn, "Dokploy.Environment", EnvironmentTypeChanged);
+      yield* checks.type(fqn);
       const target = yield* Target;
       yield* target.bind(output.target);
       const kept = keptOnDestroy(output);

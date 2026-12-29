@@ -19,11 +19,10 @@ import {
 } from "./internal/MaskedConfig.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import type { Owner } from "./internal/ProjectMarker.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
   failGone,
-  refuseTypeChange,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -474,16 +473,14 @@ const converge = Effect.fn(function* (input: {
   } satisfies DnsProviderAttributes;
 });
 
+const checks = identityChecks(TYPE, DnsProviderRenameUnsupported, DnsProviderTypeChanged);
+
 export const DnsProviderProvider = () =>
   Provider.succeed(DnsProvider, {
     stables: ["dnsProviderId"],
 
     diff: Effect.fn(function* ({ fqn, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new DnsProviderRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, DnsProviderTypeChanged);
+      yield* checks.declaration(fqn);
       // Checked before any plan returns, so it never prints a secret given
       // in clear. Props not resolved yet are checked at apply.
       const config = isResolved(news) ? yield* checkProps(news as DnsProviderProps) : undefined;
@@ -505,11 +502,7 @@ export const DnsProviderProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new DnsProviderRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, DnsProviderTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const recorded = output as Recorded | undefined;
@@ -561,11 +554,7 @@ export const DnsProviderProvider = () =>
     }),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new DnsProviderRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, DnsProviderTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
@@ -616,7 +605,7 @@ export const DnsProviderProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }) {
-      yield* refuseTypeChange(fqn, TYPE, DnsProviderTypeChanged);
+      yield* checks.type(fqn);
       const target = yield* Target;
       const recorded = output as Recorded;
       yield* admit(yield* target.bind(recorded.target));

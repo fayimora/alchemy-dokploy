@@ -17,11 +17,10 @@ import {
   type DeclaredConfig,
   type PlainConfig,
 } from "./internal/MaskedConfig.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
   failGone,
-  refuseTypeChange,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -908,16 +907,14 @@ const converge = Effect.fn(function* (input: {
   return toAttributes(written, current.target, current.attempt);
 });
 
+const checks = identityChecks(TYPE, VaultProviderRenameUnsupported, VaultProviderTypeChanged);
+
 export const VaultProviderProvider = () =>
   Provider.succeed(VaultProvider, {
     stables: ["vaultProviderId"],
 
     diff: Effect.fn(function* ({ fqn, olds, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new VaultProviderRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, VaultProviderTypeChanged);
+      yield* checks.declaration(fqn);
       // Checked before any replacement returns, so the plan never prints a
       // credential in a field it shows. Props not resolved yet are checked
       // at apply.
@@ -950,11 +947,7 @@ export const VaultProviderProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new VaultProviderRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, VaultProviderTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -1005,11 +998,7 @@ export const VaultProviderProvider = () =>
     list: () => Effect.succeed([]),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, olds, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new VaultProviderRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, VaultProviderTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
@@ -1076,7 +1065,7 @@ export const VaultProviderProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ fqn, olds, output }) {
-      yield* refuseTypeChange(fqn, TYPE, VaultProviderTypeChanged);
+      yield* checks.type(fqn);
       const target = yield* Target;
       const recorded = output as Recorded;
       yield* target.bind(recorded.target);

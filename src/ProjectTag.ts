@@ -8,11 +8,10 @@ import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { isMarkerName } from "./internal/ProjectMarker.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   destroyUnfinishedAdvice,
   duringReplacement,
-  refuseTypeChange,
   resumedDestroy,
   stateRow,
   typeChangedMessage,
@@ -224,6 +223,12 @@ const refuseMarker = (link: ProjectApi.ProjectTagLink) =>
     ? Effect.fail(new MarkerTagRefused({ tagId: link.tagId }))
     : Effect.void;
 
+const checks = identityChecks(
+  "Dokploy.ProjectTag",
+  ProjectTagRenameUnsupported,
+  ProjectTagTypeChanged,
+);
+
 export const ProjectTagProvider = () =>
   Provider.succeed(ProjectTag, {
     // Physical ids only: the engine finds a lookup of a managed resource by
@@ -231,11 +236,7 @@ export const ProjectTagProvider = () =>
     stables: ["projectId", "tagId"],
 
     diff: Effect.fn(function* ({ fqn, news, olds, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new ProjectTagRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, "Dokploy.ProjectTag", ProjectTagTypeChanged);
+      yield* checks.declaration(fqn);
       // A link has no identity of its own, so a new pair is a new link. It
       // is made before the old one goes, so a failure leaves the old link
       // attached.
@@ -266,11 +267,7 @@ export const ProjectTagProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new ProjectTagRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, "Dokploy.ProjectTag", ProjectTagTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const stamp = yield* target.bind(output?.target);
@@ -318,11 +315,7 @@ export const ProjectTagProvider = () =>
     nuke: { dependsOn: ["Dokploy.Project", "Dokploy.Tag"] },
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new ProjectTagRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, "Dokploy.ProjectTag", ProjectTagTypeChanged);
+      yield* checks.declaration(fqn);
       // The engine hands over the recorded link even for another pair when
       // it resumes a destroy that did not finish.
       if (output !== undefined && !samePair(output, news)) {
@@ -370,7 +363,7 @@ export const ProjectTagProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ fqn, output, session }) {
-      yield* refuseTypeChange(fqn, "Dokploy.ProjectTag", ProjectTagTypeChanged);
+      yield* checks.type(fqn);
       const target = yield* Target;
       yield* target.bind(output.target);
       const kept = keptOnDestroy(output);

@@ -16,7 +16,7 @@ import type { DokployReadError } from "./internal/Deploy.ts";
 import { serializeEnv, swarmEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { serverPlacement } from "./internal/ServerPlacement.ts";
 import {
   admit,
@@ -63,7 +63,6 @@ import {
   beginReconcile,
   checkpointAttempt,
   failGone,
-  refuseTypeChange,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -564,24 +563,21 @@ export const ServicePlanBuildLive = Layer.effect(
   })),
 );
 
+const checks = identityChecks(SERVICE_TYPE, ServiceRenameUnsupported, ServiceTypeChanged);
+
 export const ServiceProvider = () =>
   Provider.effect(
     ServiceResource,
     Effect.gen(function* () {
       const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
       const build = (main: string) => bundleServiceProgram(main).pipe(Effect.provide(files));
-      const refuseMoved = (fqn: string) =>
-        Effect.andThen(
-          refuseRename(fqn, (formerFqns) => new ServiceRenameUnsupported({ fqn, formerFqns })),
-          refuseTypeChange(fqn, SERVICE_TYPE, ServiceTypeChanged),
-        );
 
       return {
         // Physical ids only: the rest changes on every rollout.
         stables: ["applicationId", "appName"],
 
         diff: Effect.fn(function* ({ fqn, olds, news, output, oldBindings, newBindings }) {
-          yield* refuseMoved(fqn);
+          yield* checks.declaration(fqn);
           yield* refuseBindingCycles(fqn);
           // A database the plan now places on another server than the
           // Service fails before any URL is made.
@@ -682,7 +678,7 @@ export const ServiceProvider = () =>
          * moved on since: never a live value in their place.
          */
         read: Effect.fn(function* ({ fqn, output, previous }) {
-          yield* refuseMoved(fqn);
+          yield* checks.declaration(fqn);
           const target = yield* Target;
           // A replacement is admitted on the target of the generation it
           // replaces, once that generation's service is shown gone from its
@@ -746,7 +742,7 @@ export const ServiceProvider = () =>
             given.olds,
             given.output,
           );
-          yield* refuseMoved(fqn);
+          yield* checks.declaration(fqn);
           const record = begun.output as unknown as ServiceRecord | undefined;
           const target = yield* Target;
           const stamp = yield* target.bind(record?.target);
@@ -973,7 +969,7 @@ export const ServiceProvider = () =>
         }),
 
         delete: Effect.fn(function* ({ fqn, output, session, force }) {
-          yield* refuseTypeChange(fqn, SERVICE_TYPE, ServiceTypeChanged);
+          yield* checks.type(fqn);
           const record = output as unknown as ServiceRecord;
           yield* (yield* Target).bind(record.target);
           let owner = yield* currentOwner(fqn);

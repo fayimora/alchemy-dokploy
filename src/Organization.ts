@@ -8,13 +8,8 @@ import * as OrganizationApi from "./api/organization.ts";
 import type { Scope } from "./api/user.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { currentScope, refuseScopeOrganization } from "./internal/OrgScope.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import {
-  checkpointAttributes,
-  refuseTypeChange,
-  stateRow,
-  typeChangedMessage,
-} from "./internal/StateRow.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { checkpointAttributes, stateRow, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -513,10 +508,7 @@ const converge = Effect.fn(function* (current: Identified, desired: DesiredOrgan
   return toAttributes(written, current.target, current.createdBy);
 });
 
-const renamed = (fqn: string) =>
-  refuseRename(fqn, (formerFqns) => new OrganizationRenameUnsupported({ fqn, formerFqns }));
-
-const typeChanged = (fqn: string) => refuseTypeChange(fqn, TYPE, OrganizationTypeChanged);
+const checks = identityChecks(TYPE, OrganizationRenameUnsupported, OrganizationTypeChanged);
 
 export const OrganizationProvider = () =>
   Provider.succeed(Organization, {
@@ -525,8 +517,7 @@ export const OrganizationProvider = () =>
     stables: ["organizationId", "slug"],
 
     diff: Effect.fn(function* ({ fqn, news, output }) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       // Checked before any plan is shown, so a logo with user info never
       // reaches it. Props not resolved yet are checked at apply.
       const desired = isResolved(news) ? yield* checkProps(news as OrganizationProps) : undefined;
@@ -542,8 +533,7 @@ export const OrganizationProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -587,8 +577,7 @@ export const OrganizationProvider = () =>
     list: () => Effect.succeed([]),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
@@ -666,7 +655,7 @@ export const OrganizationProvider = () =>
     // Dokploy's delete skips its own clean-up of what the organization
     // holds, and nothing here can see inside it: destroy only forgets it.
     delete: Effect.fn(function* ({ fqn, output }) {
-      yield* typeChanged(fqn);
+      yield* checks.type(fqn);
       yield* (yield* Target).bind((output as Recorded).target);
     }),
   });

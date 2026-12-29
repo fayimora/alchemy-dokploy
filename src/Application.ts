@@ -75,7 +75,7 @@ import {
 } from "./internal/Ports.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { hostOf, hostRelative } from "./internal/RemoteDestination.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
 import {
   ApplicationInvalidProps,
@@ -110,7 +110,6 @@ import {
   duringReplacement,
   recordCreateIntent,
   failGone,
-  refuseTypeChange,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -4086,6 +4085,8 @@ const recordedServiceGone = Effect.fn(function* (
   yield* awaitServiceGone(output, placement);
 });
 
+const checks = identityChecks(TYPE, ApplicationRenameUnsupported, ApplicationTypeChanged);
+
 export const ApplicationProvider = () =>
   Provider.succeed(Application, {
     // Physical ids only: the engine finds a lookup of a managed resource by
@@ -4093,11 +4094,7 @@ export const ApplicationProvider = () =>
     stables: ["applicationId", "appName"],
 
     diff: Effect.fn(function* ({ fqn, olds, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new ApplicationRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, ApplicationTypeChanged);
+      yield* checks.declaration(fqn);
       yield* checkSecrets(news);
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
@@ -4240,11 +4237,7 @@ export const ApplicationProvider = () =>
     }),
 
     read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new ApplicationRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, ApplicationTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -4406,11 +4399,7 @@ export const ApplicationProvider = () =>
         given.olds,
         given.output,
       );
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new ApplicationRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, ApplicationTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       const desired = yield* checkProps(news);
@@ -4594,7 +4583,7 @@ export const ApplicationProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ id, fqn, instanceId, output, session, force }) {
-      yield* refuseTypeChange(fqn, TYPE, ApplicationTypeChanged);
+      yield* checks.type(fqn);
       const target = yield* Target;
       yield* target.bind(output.target);
       yield* releaseClaim(TYPE, fqn, output.target, output.applicationId);

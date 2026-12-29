@@ -18,12 +18,11 @@ import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { MASK } from "./internal/MaskedConfig.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { attemptText } from "./internal/RowOwnership.ts";
 import {
   checkpointAttributes,
   failGone,
-  refuseTypeChange,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -991,16 +990,18 @@ const attributesOf = (
   enabled: row.enabled,
 });
 
+const checks = identityChecks(
+  TYPE,
+  TelemetryProviderRenameUnsupported,
+  TelemetryProviderTypeChanged,
+);
+
 export const TelemetryProviderProvider = () =>
   Provider.succeed(TelemetryProvider, {
     stables: ["telemetryProviderId"],
 
     diff: Effect.fn(function* ({ fqn, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new TelemetryProviderRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, TelemetryProviderTypeChanged);
+      yield* checks.declaration(fqn);
       // Checked before any plan returns, so it never prints a credential.
       // Props not resolved yet are checked at apply.
       const desired = isResolved(news)
@@ -1023,11 +1024,7 @@ export const TelemetryProviderProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new TelemetryProviderRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, TelemetryProviderTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const recorded = output as Recorded | undefined;
@@ -1084,11 +1081,7 @@ export const TelemetryProviderProvider = () =>
     }),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, olds, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new TelemetryProviderRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, TelemetryProviderTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
@@ -1190,7 +1183,7 @@ export const TelemetryProviderProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }) {
-      yield* refuseTypeChange(fqn, TYPE, TelemetryProviderTypeChanged);
+      yield* checks.type(fqn);
       const target = yield* Target;
       const recorded = output as Recorded;
       // A key that sees only some servers would miss a binding on another,

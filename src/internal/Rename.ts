@@ -1,5 +1,6 @@
 import { Stack } from "alchemy/Stack";
 import { Effect } from "effect";
+import { refuseTypeChange } from "./StateRow.ts";
 
 /**
  * The former fqns the declaration at `fqn` claims with `renamedFrom(...)`.
@@ -24,6 +25,30 @@ export const refuseRename = <E>(fqn: string, refusal: (formerFqns: ReadonlyArray
   Effect.flatMap(formerFqns(fqn), (former) =>
     former.length === 0 ? Effect.void : Effect.fail(refusal(former)),
   );
+
+/**
+ * The checks of the logical id of a resource of `type`. `declaration`, for
+ * `diff`, `read` and `reconcile`, is {@link refuseRename} and then
+ * {@link refuseTypeChange}. `type`, for `delete`, is the second alone.
+ */
+export const identityChecks = <R, T>(
+  type: string,
+  RenameUnsupported: new (fields: {
+    readonly fqn: string;
+    readonly formerFqns: ReadonlyArray<string>;
+  }) => R,
+  TypeChanged: new (fields: { readonly fqn: string; readonly recordedType: string }) => T,
+) => {
+  const checkType = (fqn: string) => refuseTypeChange(fqn, type, TypeChanged);
+  return {
+    type: checkType,
+    declaration: (fqn: string) =>
+      Effect.flatMap(
+        refuseRename(fqn, (formerFqns) => new RenameUnsupported({ fqn, formerFqns })),
+        () => checkType(fqn),
+      ),
+  };
+};
 
 /** The message of each resource's `RenameUnsupported` error. */
 export const renameUnsupportedMessage = (

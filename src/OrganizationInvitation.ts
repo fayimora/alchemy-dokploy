@@ -6,12 +6,11 @@ import * as NotificationApi from "./api/notification.ts";
 import * as OrganizationApi from "./api/organization.ts";
 import * as UserApi from "./api/user.ts";
 import { currentScope } from "./internal/OrgScope.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
   destroyUnfinishedAdvice,
   duringReplacement,
-  refuseTypeChange,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -565,14 +564,12 @@ const deliver = Effect.fn(function* (input: {
   return delivered;
 });
 
+const checks = identityChecks(TYPE, InvitationRenameUnsupported, InvitationTypeChanged);
+
 export const OrganizationInvitationProvider = () =>
   Provider.succeed(OrganizationInvitation, {
     diff: Effect.fn(function* ({ fqn, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new InvitationRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, InvitationTypeChanged);
+      yield* checks.declaration(fqn);
       const desired = isResolved(news)
         ? yield* checkProps(news as OrganizationInvitationProps)
         : undefined;
@@ -607,11 +604,7 @@ export const OrganizationInvitationProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new InvitationRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, InvitationTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const recorded = output as Recorded | undefined;
@@ -653,11 +646,7 @@ export const OrganizationInvitationProvider = () =>
     list: () => Effect.succeed([]),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }) {
-      yield* refuseRename(
-        fqn,
-        (formerFqns) => new InvitationRenameUnsupported({ fqn, formerFqns }),
-      );
-      yield* refuseTypeChange(fqn, TYPE, InvitationTypeChanged);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
@@ -691,7 +680,7 @@ export const OrganizationInvitationProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ fqn, output }) {
-      yield* refuseTypeChange(fqn, TYPE, InvitationTypeChanged);
+      yield* checks.type(fqn);
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
       if (recorded.invitationId === undefined) {

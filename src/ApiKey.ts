@@ -10,13 +10,8 @@ import { RequestFailed } from "./api/errors.ts";
 import * as OrganizationApi from "./api/organization.ts";
 import * as UserApi from "./api/user.ts";
 import { currentScope } from "./internal/OrgScope.ts";
-import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import {
-  checkpointAttributes,
-  refuseTypeChange,
-  stateRow,
-  typeChangedMessage,
-} from "./internal/StateRow.ts";
+import { identityChecks, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { checkpointAttributes, stateRow, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -717,10 +712,7 @@ const refusedBeforeCreate = (error: unknown) =>
     (["BadRequest", "Unauthorized", "Forbidden"].includes(error.reason) ||
       (error.reason === "InternalServerError" && error.description !== undefined)));
 
-const renamed = (fqn: string) =>
-  refuseRename(fqn, (formerFqns) => new ApiKeyRenameUnsupported({ fqn, formerFqns }));
-
-const typeChanged = (fqn: string) => refuseTypeChange(fqn, TYPE, ApiKeyTypeChanged);
+const checks = identityChecks(TYPE, ApiKeyRenameUnsupported, ApiKeyTypeChanged);
 
 export const ApiKeyProvider = () =>
   Provider.succeed(ApiKey, {
@@ -729,8 +721,7 @@ export const ApiKeyProvider = () =>
     stables: ["apiKeyId"],
 
     diff: Effect.fn(function* ({ fqn, news, output }) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       const desired = isResolved(news) ? yield* checkProps(news as ApiKeyProps) : undefined;
       if (output === undefined) return undefined;
       const recorded = output as Recorded;
@@ -756,8 +747,7 @@ export const ApiKeyProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces,
       // and is made only by the user who can delete that generation.
@@ -799,8 +789,7 @@ export const ApiKeyProvider = () =>
     list: () => Effect.succeed([]),
 
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }) {
-      yield* renamed(fqn);
-      yield* typeChanged(fqn);
+      yield* checks.declaration(fqn);
       const target = yield* Target;
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
@@ -913,7 +902,7 @@ export const ApiKeyProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ fqn, output }) {
-      yield* typeChanged(fqn);
+      yield* checks.type(fqn);
       const target = yield* Target;
       const recorded = output as Recorded;
       yield* target.bind(recorded.target);
