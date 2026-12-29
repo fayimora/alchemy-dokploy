@@ -13,7 +13,8 @@ import type { ResourceLike } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Layer } from "effect";
+import { Cause, Clock, ConfigProvider, Effect, Fiber, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import { AiProvider, AiProviderProvider } from "../src/AiProvider.ts";
 import { ApiKey, ApiKeyProvider } from "../src/ApiKey.ts";
 import { Application, ApplicationProvider } from "../src/Application.ts";
@@ -136,6 +137,27 @@ export const inPlan = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
     Effect.provideService(Artifacts, makeScopedArtifacts(store, "Res")),
     Effect.provideService(ArtifactStore, store),
   );
+};
+
+/** A test clock of its own: `timed` runs an effect under it, and `now` is its time. */
+export const makeTimed = () => {
+  /** The test clock's time when the last `timed` effect ended, so time only moves forward. */
+  let clockAt = 0;
+
+  /** Run `effect` under a test clock that moves one second per turn of the event loop. */
+  const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(clockAt);
+      const fiber = yield* Effect.forkChild(Effect.exit(effect));
+      while (fiber.pollUnsafe() === undefined) {
+        yield* TestClock.adjust("1 second");
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      clockAt = yield* Clock.currentTimeMillis;
+      return yield* Effect.flatten(Fiber.join(fiber));
+    }).pipe(Effect.provide(TestClock.layer()));
+
+  return { timed, now: () => clockAt };
 };
 
 /** Drift detection or repair of a stack, as `run` is, with a fresh `layer` of the providers. */

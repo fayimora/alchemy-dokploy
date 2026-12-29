@@ -12,20 +12,8 @@ import { ref } from "alchemy/Ref";
 import * as State from "alchemy/State";
 import { encodeState, reviveState } from "alchemy/State/StateEncoding";
 import { unzipFiles } from "alchemy/Util/zip";
-import {
-  Cause,
-  Clock,
-  Config,
-  ConfigProvider,
-  Effect,
-  Fiber,
-  Layer,
-  Logger,
-  Redacted,
-  References,
-} from "effect";
+import { Cause, Config, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import { ConnectPostgres, ConnectPostgresLive } from "../src/ConnectPostgres.ts";
 import {
@@ -46,7 +34,7 @@ import { combinedDokploy } from "./fakeBindings.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakePostgres } from "./fakePostgres.ts";
 import { fakeService } from "./fakeService.ts";
-import { noteTaker, providerOf, recordedAt } from "./providerHarness.ts";
+import { makeTimed, noteTaker, providerOf, recordedAt } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
@@ -92,21 +80,7 @@ const dbProps = (change: Partial<PostgresProps> = {}): PostgresProps => ({
   ...change,
 });
 
-/** The test clock's time when the last `timed` effect ended, so time only moves forward. */
-let clockAt = 0;
-
-/** Run `effect` under a test clock that moves one second per turn of the event loop. */
-const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(clockAt);
-    const fiber = yield* Effect.forkChild(Effect.exit(effect));
-    while (fiber.pollUnsafe() === undefined) {
-      yield* TestClock.adjust("1 second");
-      yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
-    }
-    clockAt = yield* Clock.currentTimeMillis;
-    return yield* Effect.flatten(Fiber.join(fiber));
-  }).pipe(Effect.provide(TestClock.layer()));
+const { timed } = makeTimed();
 
 /** What `effect` failed or died with. */
 const failureOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>

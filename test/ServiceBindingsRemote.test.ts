@@ -9,9 +9,8 @@ import { ref } from "alchemy/Ref";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, Clock, Effect, Fiber, Layer, Redacted } from "effect";
+import { Cause, Effect, Layer, Redacted } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import { LOCAL, onServer } from "../src/api/docker.ts";
 import { ConnectMongo, ConnectMongoLive } from "../src/ConnectMongo.ts";
@@ -37,6 +36,7 @@ import { combinedDokploy } from "./fakeBindings.ts";
 import { databaseRow, fakeDatabase } from "./fakeDatabase.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeService, NODE, SERVER } from "./fakeService.ts";
+import { makeTimed } from "./providerHarness.ts";
 import { ok, stamp } from "./recordingDokploy.ts";
 
 // The database bindings of a Service on a remote server, against a fake
@@ -50,21 +50,7 @@ vi.setConfig({ testTimeout: 60_000 });
 
 const PASSWORD = "bindingcanary0123456789";
 
-/** The test clock's time when the last `timed` effect ended, so time only moves forward. */
-let clockAt = 0;
-
-/** Run `effect` under a test clock that moves one second per turn of the event loop. */
-const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(clockAt);
-    const fiber = yield* Effect.forkChild(Effect.exit(effect));
-    while (fiber.pollUnsafe() === undefined) {
-      yield* TestClock.adjust("1 second");
-      yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
-    }
-    clockAt = yield* Clock.currentTimeMillis;
-    return yield* Effect.flatten(Fiber.join(fiber));
-  }).pipe(Effect.provide(TestClock.layer()));
+const { timed } = makeTimed();
 
 describe("serverSides", () => {
   it("names where each declaration runs when both are known and differ", () => {

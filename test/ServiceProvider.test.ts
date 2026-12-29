@@ -14,9 +14,8 @@ import { ref } from "alchemy/Ref";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Clock, Config, ConfigProvider, Context, Effect, Fiber, Layer, Redacted } from "effect";
+import { Config, ConfigProvider, Context, Effect, Layer, Redacted } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import { Domain, DomainProvider } from "../src/Domain.ts";
 import { Environment, EnvironmentProvider } from "../src/Environment.ts";
@@ -41,6 +40,7 @@ import { blankRow, fakeService, NODE, SERVER } from "./fakeService.ts";
 import {
   firstDestroyFailure,
   inPlan,
+  makeTimed,
   provide,
   providerOf,
   recordedAt,
@@ -105,21 +105,7 @@ const withDomain = (props: Partial<ServiceProps> = {}) =>
     return api;
   });
 
-/** The test clock's time when the last `timed` effect ended, so time only moves forward. */
-let clockAt = 0;
-
-/** Run `effect` under a test clock that moves one second per turn of the event loop. */
-const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(clockAt);
-    const fiber = yield* Effect.forkChild(Effect.exit(effect));
-    while (fiber.pollUnsafe() === undefined) {
-      yield* TestClock.adjust("1 second");
-      yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
-    }
-    clockAt = yield* Clock.currentTimeMillis;
-    return yield* Effect.flatten(Fiber.join(fiber));
-  }).pipe(Effect.provide(TestClock.layer()));
+const { timed, now } = makeTimed();
 
 const deploy = <A, E, R>(stack: ScratchStack, effect: Effect.Effect<A, E, R>) =>
   timed(stack.deploy(effect));
@@ -361,7 +347,7 @@ describe("Service create, update and destroy", () => {
       fresh();
       yield* deploy(stack, declare());
       // A dashboard upload of other code.
-      fake.deploy(fake.rows.get("app1")!, "f".repeat(64), clockAt, "done");
+      fake.deploy(fake.rows.get("app1")!, "f".repeat(64), now(), "done");
       const before = fake.writes().length;
       // The plan reports it, before any write.
       const planned = yield* Effect.flip(timed(stack.plan(declare())));
@@ -1549,7 +1535,7 @@ describe("a Service on a remote server", () => {
         fake.remote.up = true;
         // A dashboard upload of other code finishes before the retry.
         const dashboard = "f".repeat(64);
-        fake.deploy(fake.rows.get("app1")!, dashboard, clockAt, "done");
+        fake.deploy(fake.rows.get("app1")!, dashboard, now(), "done");
         const before = fake.writes().length;
         const error = yield* Effect.flip(deploy(stack, remote({ env: { GREETING: "b" } })));
         expect(error).toMatchObject({ _tag: "Dokploy.ServiceDrifted", applicationId: "app1" });
@@ -1579,7 +1565,7 @@ describe("a Service on a remote server", () => {
       // A plan made before the dashboard upload is clean.
       if (checkPlan)
         expect(yield* actionOf(stack, remote({ env: { GREETING: "b" } }))).toBe("update");
-      fake.deploy(fake.rows.get("app1")!, "f".repeat(64), clockAt, "done");
+      fake.deploy(fake.rows.get("app1")!, "f".repeat(64), now(), "done");
       return row;
     });
 
@@ -1758,7 +1744,7 @@ describe("a Service under drift detection and repair", () => {
       expect((yield* drift(Drift.detect, stack)).resources.Api).toMatchObject({
         action: "unchanged",
       });
-      fake.deploy(fake.rows.get("app1")!, "f".repeat(64), clockAt, "done");
+      fake.deploy(fake.rows.get("app1")!, "f".repeat(64), now(), "done");
       const before = fake.writes().length;
       const found: any = (yield* drift(Drift.detect, stack)).resources.Api;
       expect(found.action).toBe("drifted");

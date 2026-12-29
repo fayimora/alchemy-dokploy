@@ -7,9 +7,8 @@ import * as Provider from "alchemy/Provider";
 import { ref } from "alchemy/Ref";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Cause, Clock, Effect, Fiber, Layer, Redacted } from "effect";
+import { Cause, Effect, Layer, Redacted } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import { LOCAL } from "../src/api/docker.ts";
 import { ConnectMongo, ConnectMongoLive } from "../src/ConnectMongo.ts";
@@ -31,7 +30,7 @@ import {
 import { combinedDokploy } from "./fakeBindings.ts";
 import { fakeDatabase } from "./fakeDatabase.ts";
 import { fakeService } from "./fakeService.ts";
-import { providerOf } from "./providerHarness.ts";
+import { makeTimed, providerOf } from "./providerHarness.ts";
 import { stamp } from "./recordingDokploy.ts";
 
 // The URL each database binding gives a Service, the checks the Service
@@ -223,18 +222,7 @@ describe("ConnectMySQL, ConnectMongo and ConnectRedis with the engine", () => {
     ),
   );
 
-  let clockAt = 0;
-  const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(clockAt);
-      const fiber = yield* Effect.forkChild(Effect.exit(effect));
-      while (fiber.pollUnsafe() === undefined) {
-        yield* TestClock.adjust("1 second");
-        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
-      }
-      clockAt = yield* Clock.currentTimeMillis;
-      return yield* Effect.flatten(Fiber.join(fiber));
-    }).pipe(Effect.provide(TestClock.layer()));
+  const { timed } = makeTimed();
 
   const MAIN = join(dirname(fileURLToPath(import.meta.url)), "fixtures/runtime-bundle/service.ts");
   const ROOT = "rootcanary0123456789";
