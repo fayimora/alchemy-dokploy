@@ -119,7 +119,7 @@ export const fakeBackup = () => {
   const jobs = new Set<string>();
   /** Each manual run and file listing, with the server it ran on, `null` for the Dokploy server. */
   const ranOn: Array<{ readonly procedure: string; readonly serverId: string | null }> = [];
-  const state = {
+  const initialState = () => ({
     version: "v0.32.1",
     ids: 0,
     runs: 0,
@@ -133,7 +133,8 @@ export const fakeBackup = () => {
      * is lost.
      */
     stopBeforeJob: false,
-  };
+  });
+  const state = initialState();
 
   const database = (engine: BackupEngine, id: string) => {
     if (engine === "postgres") {
@@ -566,15 +567,7 @@ export const fakeBackup = () => {
     jobs.clear();
     ranOn.length = 0;
     webServerBackups.length = 0;
-    Object.assign(state, {
-      version: "v0.32.1",
-      ids: 0,
-      runs: 0,
-      role: "owner",
-      runOutcome: "done",
-      cloud: false,
-      stopBeforeJob: false,
-    });
+    Object.assign(state, initialState());
   };
 
   return {

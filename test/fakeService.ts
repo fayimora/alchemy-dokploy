@@ -181,7 +181,7 @@ export const fakeService = () => {
     readonly bundle: string;
     readonly archive: Uint8Array;
   }> = [];
-  const state = {
+  const initialState = () => ({
     ids: 0,
     suffix: "k2m9xq",
     /** How the next upload goes. */
@@ -209,7 +209,8 @@ export const fakeService = () => {
     duringObserve: undefined as (() => void) | undefined,
     /** Runs as each reading of the containers on a server starts, before its first node read. */
     beforeObserve: undefined as (() => void) | undefined,
-  };
+  });
+  const state = initialState();
   /** The Docker of {@link SERVER}: Dokploy's Traefik on node {@link NODE}. Tests cut it with `up`. */
   const remote: Daemon = serverDaemon({ nodes: [NODE] });
   /** The Docker reads sent with a `serverId`, over HTTP. */
@@ -614,21 +615,7 @@ export const fakeService = () => {
     Object.assign(remote, serverDaemon({ nodes: [NODE] }));
     http.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
-    Object.assign(state, {
-      ids: 0,
-      suffix: "k2m9xq",
-      next: "sent",
-      refuseContainers: false,
-      hiddenContainers: 0,
-      onRows: undefined,
-      beforeJob: undefined,
-      organizationId: "org-1",
-      version: "v0.32.1",
-      nodes: [{ Status: "Ready", Availability: "Active" }],
-      server: {},
-      duringObserve: undefined,
-      beforeObserve: undefined,
-    });
+    Object.assign(state, initialState());
   };
 
   return {

@@ -142,7 +142,7 @@ export const fakeVolumeBackup = () => {
    * with `dokploy` for the Dokploy server.
    */
   const blocked = new Set<string>();
-  const state = {
+  const initialState = () => ({
     ids: 0,
     role: "owner",
     cloud: false,
@@ -154,7 +154,8 @@ export const fakeVolumeBackup = () => {
     stopBeforeJob: false,
     /** The release `settings.getDokployVersion` answers. */
     version: "v0.32.1",
-  };
+  });
+  const state = initialState();
 
   /** The row, unless it or its Compose is gone; a gone Compose took it with it. */
   const live = (volumeBackupId: string) => {
@@ -434,13 +435,7 @@ export const fakeVolumeBackup = () => {
     files.length = 0;
     blocked.clear();
     webServerBackups.length = 0;
-    Object.assign(state, {
-      ids: 0,
-      role: "owner",
-      cloud: false,
-      stopBeforeJob: false,
-      version: "v0.32.1",
-    });
+    Object.assign(state, initialState());
   };
 
   return {

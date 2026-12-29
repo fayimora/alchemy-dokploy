@@ -274,7 +274,7 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
     volumeBackups: new Map<string, Array<string>>(),
     patches: new Map<string, Array<string>>(),
   };
-  const state = {
+  const initialState = () => ({
     nodes: 1 as number | undefined,
     ids: 0,
     jobs: 0,
@@ -289,7 +289,8 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
     dockerFails: false,
     /** Whether a deploy waits in the queue and runs before it ends, rather than ending at once. */
     queued: false,
-  };
+  });
+  const state = initialState();
   /** The job and row states the queue and row reads answered, in order. */
   const answered: Array<string> = [];
 
@@ -778,18 +779,7 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
     for (const map of Object.values(dependents)) map.clear();
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
-    Object.assign(state, {
-      nodes: 1,
-      ids: 0,
-      jobs: 0,
-      containers: 0,
-      domainKeys: 500,
-      suffix: "x1y2z3",
-      missingImages: new Set<string>(),
-      crash: false,
-      dockerFails: false,
-      queued: false,
-    });
+    Object.assign(state, initialState());
   };
   /** The containers of a row's project. */
   const project = (row: { readonly appName: string }) =>

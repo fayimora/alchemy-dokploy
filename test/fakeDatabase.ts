@@ -268,14 +268,15 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   const intercepts: Record<string, Intercept> = {};
   /** Ports another container publishes, which `saveExternalPort` refuses. */
   const usedPorts = new Set<number>();
-  const state = {
+  const initialState = () => ({
     nodes: 1 as number | undefined,
     ids: 0,
     tasks: 0,
     suffix: "x1y2z3",
     /** The release `settings.getDokployVersion` answers. */
     version: "v0.32.1",
-  };
+  });
+  const state = initialState();
   /** Services whose newest task starts after this many more task listings. */
   const starting = new Map<string, number>();
   /**
@@ -747,13 +748,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     schedules.length = 0;
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
-    Object.assign(state, {
-      nodes: 1,
-      ids: 0,
-      tasks: 0,
-      suffix: "x1y2z3",
-      version: "v0.32.1",
-    });
+    Object.assign(state, initialState());
   };
   /** Register the remote server `serverId`, reachable, with one node `node-remote`. */
   const addServer = (serverId: string, change: Partial<DbServer> = {}) => {
