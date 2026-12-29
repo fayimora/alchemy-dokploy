@@ -2234,7 +2234,7 @@ const refuseForeignLabel = (
   live: Readonly<Record<string, string>> | null,
 ) => {
   const key = Object.keys(labels ?? {}).find(
-    (key) => live?.[key] !== undefined && !managed.includes(key),
+    (key) => Object.hasOwn(live ?? {}, key) && !managed.includes(key),
   );
   return key === undefined
     ? Effect.void
@@ -2966,8 +2966,8 @@ const converge = Effect.fn(function* (input: Converge) {
   // row holding it does not show who set it, so it is never changed or
   // removed, and is kept recorded while labels are left alone; one the row
   // does not hold is dropped.
-  const occupied = (current.labelsPending ?? []).filter(
-    (key) => live.labelsSwarm?.[key] !== undefined,
+  const occupied = (current.labelsPending ?? []).filter((key) =>
+    Object.hasOwn(live.labelsSwarm ?? {}, key),
   );
   if (desired.labels !== undefined && occupied.length > 0) {
     return yield* new ApplicationLabelConflict({ applicationId, key: occupied[0]! });
@@ -2988,7 +2988,7 @@ const converge = Effect.fn(function* (input: Converge) {
   // holds.
   const removedLabels =
     desired.labels === undefined
-      ? labelsUnsettled.filter((key) => live.labelsSwarm?.[key] === undefined)
+      ? labelsUnsettled.filter((key) => !Object.hasOwn(live.labelsSwarm ?? {}, key))
       : [...new Set([...labelKeys, ...labelsUnsettled])].filter(
           (key) => !Object.hasOwn(desired.labels ?? {}, key),
         );

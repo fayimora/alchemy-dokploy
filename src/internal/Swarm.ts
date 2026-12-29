@@ -238,4 +238,4 @@ export const explicitMounts = (
 /** Whether the containers carry each present label and none of the absent ones. */
 export const runsLabels = (check: LabelCheck, labels: Readonly<Record<string, string>>): boolean =>
   Object.entries(check.present).every(([key, value]) => labels[key] === value) &&
-  check.absent.every((key) => !(key in labels));
+  check.absent.every((key) => !Object.hasOwn(labels, key));

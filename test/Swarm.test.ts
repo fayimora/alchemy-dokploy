@@ -166,6 +166,12 @@ describe("runsSettings", () => {
 });
 
 describe("runsLabels", () => {
+  it("counts a label named like an inherited property only when it is set", () => {
+    const check = { present: {}, absent: ["constructor"] };
+    expect(runsLabels(check, {})).toBe(true);
+    expect(runsLabels(check, { constructor: "worker" })).toBe(false);
+  });
+
   const labels = { team: "web", "dokploy.application.id": "a1" };
 
   it("checks each managed key, and that removed ones are gone", () => {

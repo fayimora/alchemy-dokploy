@@ -218,6 +218,18 @@ const recorded: ComposeDomain = {
 };
 
 describe("planDomains", () => {
+  it.effect("creates and drops routes whose keys name what every object inherits", () =>
+    Effect.gen(function* () {
+      const { domainId: _, uniqueConfigKey: __, ...wanted } = recorded;
+      const keys = ["constructor", "toString"];
+      const declared = Object.fromEntries(keys.map((key) => [key, wanted]));
+      const plan = yield* planDomains("cmp1", declared, {}, []);
+      expect(plan.create.map(([key]) => key)).toEqual(keys);
+      const dropped = yield* planDomains("cmp1", {}, { constructor: recorded }, [row()]);
+      expect(dropped).toMatchObject({ remove: [recorded], update: [], create: [] });
+    }),
+  );
+
   it.effect("keeps a row that holds its route and writes nothing", () =>
     Effect.gen(function* () {
       const { domainId: _, uniqueConfigKey: __, ...wanted } = recorded;

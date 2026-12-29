@@ -1026,6 +1026,10 @@ export interface DomainPlan {
   readonly keep: Readonly<Record<string, ComposeDomain>>;
 }
 
+/** The value under `key`, never one a plain object inherits, as `constructor` is. */
+const own = <A>(record: Readonly<Record<string, A>>, key: string): A | undefined =>
+  Object.hasOwn(record, key) ? record[key] : undefined;
+
 /**
  * Plan the domain writes, or fail with {@link ComposeUnmanagedDomain} when
  * the Compose has a row state does not record: a deploy would publish it.
@@ -1048,7 +1052,7 @@ export const planDomains = (
   const keep: Record<string, ComposeDomain> = {};
   for (const [key, domain] of Object.entries(recorded)) {
     const row = rows.find((item) => item.domainId === domain.domainId);
-    const wanted = declared[key];
+    const wanted = own(declared, key);
     if (wanted === undefined) {
       if (row !== undefined) remove.push(domain);
     } else if (row === undefined) {
@@ -1060,7 +1064,7 @@ export const planDomains = (
     }
   }
   for (const [key, wanted] of Object.entries(declared)) {
-    if (recorded[key] === undefined) create.push([key, wanted]);
+    if (!Object.hasOwn(recorded, key)) create.push([key, wanted]);
   }
   return Effect.succeed({ remove, update, create, keep });
 };
@@ -1535,7 +1539,7 @@ const converge = Effect.fn(function* (input: Converge) {
   // Keys the props dropped whose row was already gone.
   yield* record(
     Object.fromEntries(
-      Object.entries(domains).filter(([key]) => desired.domains[key] !== undefined),
+      Object.entries(domains).filter(([key]) => Object.hasOwn(desired.domains, key)),
     ),
   );
 
@@ -1981,7 +1985,7 @@ const drifted = Effect.fn(function* (
   const sameKeys =
     declared.length === Object.keys(output.domains).length &&
     declared.every(([key, domain]) => {
-      const recorded = output.domains[key];
+      const recorded = own(output.domains, key);
       return recorded !== undefined && sameRoute(recorded, domain);
     });
   if (!sameKeys) return true;
