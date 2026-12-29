@@ -1271,13 +1271,10 @@ const replacedGeneration =
       return (
         live !== undefined &&
         live.name === recorded.markerValue &&
-        live.composeId === recorded.composeId &&
-        SERVICE_IDS.every((field) => live[field] === null) &&
-        live.serviceName === recorded.service &&
+        // The confirmed prefix alone: a lost write may still move the folder.
+        targetChange(live, recorded, [recorded.prefix]) === undefined &&
         live.serviceType === "compose" &&
-        live.volumeName === recorded.volumeName &&
         live.destinationId === recorded.destinationId &&
-        live.prefix === recorded.prefix &&
         live.keepLatestCount === null &&
         !live.turnOff
       );
@@ -1375,12 +1372,9 @@ const converge = Effect.fn(function* (input: {
     volumeBackupId,
     VolumeBackupFolderAtRisk,
     replacedGeneration(input.older, {
-      composeId: current.composeId,
-      service: current.service,
-      volumeName: current.volumeName,
+      ...current,
       destinationId: desired.destinationId,
       prefix,
-      target: current.target,
     }),
   );
   yield* target.assertWritable;
@@ -2034,10 +2028,8 @@ export const VolumeBackupProvider = () =>
           undefined,
           VolumeBackupFolderAtRisk,
           replacedGeneration(older, {
-            composeId: desired.composeId,
-            service: desired.service,
+            ...desired,
             volumeName: admitted.volumeName,
-            destinationId: desired.destinationId,
             prefix,
             target: stamp,
           }),
