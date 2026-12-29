@@ -13,6 +13,7 @@ import {
   expectedConfig,
   MASK,
   sameConfig,
+  unappliedConfig,
   type DeclaredConfig,
   type PlainConfig,
 } from "./internal/MaskedConfig.ts";
@@ -372,20 +373,6 @@ const attemptName = (token: string) => `alchemy-attempt-${token}`;
 const settingsOf = ({ providerType: _, ...settings }: PlainConfig) =>
   settings as Readonly<Record<string, string>>;
 
-/** The fields of `declared` the read config does not hold, secrets aside. */
-const unappliedConfig = (declared: DeclaredConfig, read: PlainConfig) => {
-  if (declared.providerType !== read.providerType) return ["config.providerType"];
-  const expected = expectedConfig(DNS_CONFIGS, declared);
-  const fields = DNS_CONFIGS.types[declared.providerType] ?? {};
-  return Object.entries(fields)
-    .filter(
-      ([name, field]) =>
-        field.kind !== "secret" &&
-        (expected[name] ?? field.default) !== (read[name] ?? field.default),
-    )
-    .map(([name]) => `config.${name}`);
-};
-
 /** The row, or `undefined` on a 404. Another organization's row fails, never reads as gone. */
 const findRow = (dnsProviderId: string) =>
   DnsProviderApi.one(dnsProviderId).pipe(
@@ -455,7 +442,7 @@ const converge = Effect.fn(function* (input: {
   const written = yield* readLive;
   const fields = [
     ...(written.name === expected ? [] : ["name"]),
-    ...unappliedConfig(config, written.config),
+    ...unappliedConfig(DNS_CONFIGS, config, written.config),
   ];
   if (fields.length > 0) return yield* new DnsProviderWriteNotApplied({ dnsProviderId, fields });
   return {

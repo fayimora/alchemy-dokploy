@@ -181,17 +181,26 @@ export const expectedConfig = (table: ConfigTable, declared: DeclaredConfig): Pl
 };
 
 /**
- * Whether a read shows what `declared` would store: the same type and the
- * same identifiers and settings, Dokploy's defaults applied on both sides.
- * Secrets are not compared; a read never shows them.
+ * The fields of `declared` a read does not show as stored, Dokploy's
+ * defaults applied on both sides, as `config.<field>`: the type alone when
+ * it differs. Secrets are not compared; a read never shows them.
  */
-export const sameConfig = (table: ConfigTable, declared: DeclaredConfig, read: PlainConfig) => {
-  if (declared.providerType !== read.providerType) return false;
+export const unappliedConfig = (
+  table: ConfigTable,
+  declared: DeclaredConfig,
+  read: PlainConfig,
+) => {
+  if (declared.providerType !== read.providerType) return ["config.providerType"];
   const expected = expectedConfig(table, declared);
-  const fields = fieldsOf(table, declared.providerType) ?? {};
-  return Object.entries(fields).every(
-    ([name, field]) =>
-      field.kind === "secret" ||
-      (expected[name] ?? field.default) === (read[name] ?? field.default),
-  );
+  return Object.entries(fieldsOf(table, declared.providerType) ?? {})
+    .filter(
+      ([name, field]) =>
+        field.kind !== "secret" &&
+        (expected[name] ?? field.default) !== (read[name] ?? field.default),
+    )
+    .map(([name]) => `config.${name}`);
 };
+
+/** Whether a read shows what `declared` would store, as {@link unappliedConfig} compares them. */
+export const sameConfig = (table: ConfigTable, declared: DeclaredConfig, read: PlainConfig) =>
+  unappliedConfig(table, declared, read).length === 0;
