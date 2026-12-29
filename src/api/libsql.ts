@@ -2,10 +2,10 @@ import * as DokployLibsql from "@distilled.cloud/dokploy/libsql";
 import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Effect, Redacted, Schema } from "effect";
 import { Present, SwarmColumn, SwarmMode } from "./application.ts";
-import { deployStep, missingDatabase, readDatabase, type DatabaseNotFound } from "./database.ts";
-import { EnvironmentNotFound, listed } from "./environment.ts";
+import * as DatabaseApi from "./database.ts";
+import { EnvironmentNotFound } from "./environment.ts";
 import type { ApiError } from "./errors.ts";
-import { Ignored, mutation, onlyDokployDenials, whenNotFound } from "./operation.ts";
+import { mutation, whenNotFound } from "./operation.ts";
 
 // Dokploy's LibSQL procedures, as probed against v0.31.4
 // (`probes/fixtures/databases/libsql.*.json`). They differ from the other
@@ -132,8 +132,8 @@ export type LibSQLDetail = typeof Detail.Type;
 /** Read a LibSQL database. */
 export const one = (
   databaseId: string,
-): Effect.Effect<LibSQLDetail, DatabaseNotFound | ApiError, DokployOpContext> =>
-  readDatabase("libsql", databaseId, Detail);
+): Effect.Effect<LibSQLDetail, DatabaseApi.DatabaseNotFound | ApiError, DokployOpContext> =>
+  DatabaseApi.readDatabase("libsql", databaseId, Detail);
 
 /** What the provider creates a LibSQL database with. */
 export interface CreateInput {
@@ -203,7 +203,11 @@ export const update = (databaseId: string, { labelsSwarm, ...fields }: UpdateFie
     ...fields,
     ...(labelsSwarm === undefined ? {} : { labelsSwarm: labelsSwarm && { ...labelsSwarm } }),
   }).pipe(
-    mutation("libsql.update", Schema.Literal(true), missingDatabase("libsql", databaseId)),
+    mutation(
+      "libsql.update",
+      Schema.Literal(true),
+      DatabaseApi.missingDatabase("libsql", databaseId),
+    ),
     Effect.asVoid,
   );
 
@@ -214,49 +218,15 @@ export const update = (databaseId: string, { labelsSwarm, ...fields }: UpdateFie
  * A 401 or 403 counts as Dokploy's denial only as its JSON error of this
  * procedure. Sent once.
  */
-export const deploy = (databaseId: string) =>
-  DokployLibsql.deployLibsql({ libsqlId: databaseId }).pipe(
-    onlyDokployDenials("libsql.deploy"),
-    mutation(
-      "libsql.deploy",
-      Ignored,
-      missingDatabase("libsql", databaseId),
-      deployStep("libsql", databaseId),
-    ),
-    Effect.asVoid,
-  );
+export const deploy = (databaseId: string) => DatabaseApi.deploy("libsql", databaseId);
 
 /**
  * Remove the database's service and row; its data volume stays
  * (`libsql.remove.libsql-remove.json`). Only the id and app name of the
  * answer are kept. Sent once.
  */
-export const remove = (databaseId: string) =>
-  DokployLibsql.deleteLibsql({ libsqlId: databaseId }).pipe(
-    mutation(
-      "libsql.remove",
-      Schema.Struct({ databaseId: Schema.String, appName: Schema.String }).pipe(
-        Schema.encodeKeys({ databaseId: "libsqlId" }),
-      ),
-      missingDatabase("libsql", databaseId),
-    ),
-  );
-
-/** A LibSQL database as its environment lists it. */
-export interface LibSQLEntry {
-  readonly databaseId: string;
-  readonly appName: string;
-  readonly name: string;
-}
+export const remove = (databaseId: string) => DatabaseApi.remove("libsql", databaseId);
 
 /** The LibSQL databases of an environment, with their `appName`. */
-export const inEnvironment = (
-  environmentId: string,
-): Effect.Effect<ReadonlyArray<LibSQLEntry>, EnvironmentNotFound | ApiError, DokployOpContext> =>
-  listed(
-    environmentId,
-    "libsql",
-    Schema.Struct({ databaseId: Schema.String, appName: Schema.String, name: Schema.String }).pipe(
-      Schema.encodeKeys({ databaseId: "libsqlId" }),
-    ),
-  );
+export const inEnvironment = (environmentId: string) =>
+  DatabaseApi.inEnvironment(environmentId, "libsql");

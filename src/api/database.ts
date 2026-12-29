@@ -33,7 +33,7 @@ export type Engine = (typeof ENGINES)[number];
 
 /**
  * Every database kind this provider reads or manages: the engines, and
- * LibSQL, whose own module (`libsql.ts`) talks to Dokploy. Service
+ * LibSQL, whose create, update and row are in `libsql.ts`. Service
  * bindings, backups and published ports still take {@link Engine} only.
  */
 export type DatabaseKind = Engine | "libsql";
@@ -49,6 +49,12 @@ export const ID_FIELDS = {
   mongo: "mongoId",
   redis: "redisId",
 } as const satisfies Record<Engine, string>;
+
+/** Each database kind's id field, the engines' in order and then LibSQL's. */
+export const DATABASE_IDS = {
+  ...ID_FIELDS,
+  libsql: "libsqlId",
+} as const satisfies Record<DatabaseKind, string>;
 
 /** No database of this engine with this id exists in the caller's organization. */
 export class DatabaseNotFound extends Data.TaggedError("Dokploy.DatabaseNotFound")<{
@@ -257,9 +263,9 @@ const ROOT = { ...NAMED, databaseRootPassword: Schema.NullOr(Secret) };
 
 // `remove` answers the row as it was; only its id and app name are kept
 // (`postgres.remove.remove.json`).
-const Removed = (engine: Engine) =>
+const Removed = (engine: DatabaseKind) =>
   Schema.Struct({ databaseId: Schema.String, appName: Schema.String }).pipe(
-    Schema.encodeKeys({ databaseId: ID_FIELDS[engine] }),
+    Schema.encodeKeys({ databaseId: DATABASE_IDS[engine] }),
   );
 
 /** The fields every engine's `create` takes. The password is sent and never read back. */
@@ -399,6 +405,17 @@ const PROCEDURES: { readonly [E in Engine]: Procedures<E> } = {
   },
 };
 
+/** The procedures every database kind takes only its id for. */
+const BY_ID: Readonly<Record<DatabaseKind, Pick<Procedures<Engine>, "one" | "deploy" | "remove">>> =
+  {
+    ...PROCEDURES,
+    libsql: {
+      one: (libsqlId) => DokployLibsql.getLibsql({ libsqlId }),
+      deploy: (libsqlId) => DokployLibsql.deployLibsql({ libsqlId }),
+      remove: (libsqlId) => DokployLibsql.deleteLibsql({ libsqlId }),
+    },
+  };
+
 // `changePassword` of MySQL and MariaDB takes which account to change; the
 // provider only ever changes the database user's.
 const PASSWORD_CHANGES: Record<
@@ -445,10 +462,7 @@ export const readDatabase = <A>(
   databaseId: string,
   schema: Schema.Decoder<A>,
 ) =>
-  (kind === "libsql"
-    ? DokployLibsql.getLibsql({ libsqlId: databaseId })
-    : PROCEDURES[kind].one(databaseId)
-  ).pipe(query(`${kind}.one`, schema, missingDatabase(kind, databaseId)));
+  BY_ID[kind].one(databaseId).pipe(query(`${kind}.one`, schema, missingDatabase(kind, databaseId)));
 
 /**
  * Read a database. Its password, root password, env and arguments decode
@@ -530,8 +544,8 @@ export const deployStep =
  * as its JSON error of this procedure ({@link onlyDokployDenials}). Sent
  * once.
  */
-export const deploy = (engine: Engine, databaseId: string) =>
-  PROCEDURES[engine]
+export const deploy = (engine: DatabaseKind, databaseId: string) =>
+  BY_ID[engine]
     .deploy(databaseId)
     .pipe(
       onlyDokployDenials(`${engine}.deploy`),
@@ -610,8 +624,8 @@ export const changePassword = (
  * (`postgres.remove.remove.json`), so the answer proves nothing about the
  * service. Sent once.
  */
-export const remove = (engine: Engine, databaseId: string) =>
-  PROCEDURES[engine]
+export const remove = (engine: DatabaseKind, databaseId: string) =>
+  BY_ID[engine]
     .remove(databaseId)
     .pipe(mutation(`${engine}.remove`, Removed(engine), missingDatabase(engine, databaseId)));
 
@@ -623,18 +637,18 @@ export interface DatabaseEntry {
 }
 
 /**
- * The databases of one engine in an environment, with their `appName`
+ * The databases of one kind in an environment, with their `appName`
  * (see {@link listed}).
  */
 export const inEnvironment = (
   environmentId: string,
-  engine: Engine,
+  engine: DatabaseKind,
 ): Effect.Effect<ReadonlyArray<DatabaseEntry>, EnvironmentNotFound | ApiError, DokployOpContext> =>
   listed(
     environmentId,
     engine,
     Schema.Struct({ databaseId: Schema.String, appName: Schema.String, name: Schema.String }).pipe(
-      Schema.encodeKeys({ databaseId: ID_FIELDS[engine] }),
+      Schema.encodeKeys({ databaseId: DATABASE_IDS[engine] }),
     ),
   );
 
@@ -707,4 +721,4 @@ export const backupsOf = (
   engine: EngineWithBackups,
   databaseId: string,
 ): Effect.Effect<DatabaseBackups, DatabaseNotFound | ApiError, DokployOpContext> =>
-  readDatabase(engine, databaseId, BackupsOf(engine === "libsql" ? "libsqlId" : ID_FIELDS[engine]));
+  readDatabase(engine, databaseId, BackupsOf(DATABASE_IDS[engine]));
