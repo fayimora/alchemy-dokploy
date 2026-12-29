@@ -88,6 +88,9 @@ export const WORKLOAD_LISTS = [
 
 export type WorkloadList = (typeof WORKLOAD_LISTS)[number];
 
+/** The kind of workload a service list holds, as Dokploy names it; its id field is `<kind>Id`. */
+export const kindOfList = (list: WorkloadList) => (list === "applications" ? "application" : list);
+
 // A service list decodes to its length, so no field of a service is kept.
 const WorkloadCount = Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).pipe(
   Schema.decodeTo(Schema.Number, {

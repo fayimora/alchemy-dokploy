@@ -1,10 +1,10 @@
 import * as DokployVolumeBackups from "@distilled.cloud/dokploy/volume_backups";
 import { Data, Effect, Schema } from "effect";
-import { missingApplication } from "./application.ts";
 import { ServiceRef } from "./backup.ts";
 import { missingCompose } from "./compose.ts";
-import { missingDatabase, type Engine } from "./database.ts";
+import type { Engine } from "./database.ts";
 import { Ignored, IdsOf, mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
+import { missingWorkload } from "./schedule.ts";
 
 // `volumeBackups.one` nests the whole Compose row, its env, its file and
 // its webhook token in plain text (`volume/volumeBackups.one.json`); none
@@ -73,14 +73,6 @@ const refusedTarget = whenBadRequest(
 
 /** The services a volume backup can belong to, by Dokploy's name for the kind. */
 export type VolumeBackupKind = "application" | "compose" | Engine | "libsql";
-
-/** The same "Service not found" 404 as on the service's own routes. */
-const missingService = (kind: VolumeBackupKind, id: string) =>
-  kind === "application"
-    ? missingApplication(id)
-    : kind === "compose"
-      ? missingCompose(id)
-      : missingDatabase(kind, id);
 
 /**
  * A volume backup row, with only the fields the provider reads. Fixtures:
@@ -256,11 +248,11 @@ export const runManually = (volumeBackupId: string) =>
 /** The volume backups of one service, newest first. */
 export const list = (kind: VolumeBackupKind, id: string) =>
   DokployVolumeBackups.listVolumeBackups({ id, volumeBackupType: kind }).pipe(
-    query("volumeBackups.list", Schema.Array(ListedVolumeBackup), missingService(kind, id)),
+    query("volumeBackups.list", Schema.Array(ListedVolumeBackup), missingWorkload(kind, id)),
   );
 
 /** The ids of the volume backups of one service, and nothing else of them. */
 export const idsOf = (kind: VolumeBackupKind, id: string) =>
   DokployVolumeBackups.listVolumeBackups({ id, volumeBackupType: kind }).pipe(
-    query("volumeBackups.list", IdsOf("volumeBackupId"), missingService(kind, id)),
+    query("volumeBackups.list", IdsOf("volumeBackupId"), missingWorkload(kind, id)),
   );

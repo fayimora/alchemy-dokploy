@@ -5,7 +5,7 @@ import * as DokployProject from "@distilled.cloud/dokploy/project";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { missingApplication } from "../api/application.ts";
 import { missingCompose } from "../api/compose.ts";
-import { ENGINES, readDatabase, type Engine } from "../api/database.ts";
+import { DATABASE_IDS, ENGINES, readDatabase, type DatabaseKind } from "../api/database.ts";
 import { EnvironmentNotFound } from "../api/environment.ts";
 import { IdsOf, query, whenNotFound } from "../api/operation.ts";
 import * as UserApi from "../api/user.ts";
@@ -38,7 +38,7 @@ export class VaultInventoryIncomplete extends Data.TaggedError("Dokploy.VaultInv
 
 /** A row whose env text names a vault provider. */
 export interface VaultUser {
-  readonly kind: "application" | "compose" | Engine | "libsql" | "environment" | "project";
+  readonly kind: "application" | "compose" | DatabaseKind | "environment" | "project";
   readonly id: string;
 }
 
@@ -65,17 +65,6 @@ const Names = Schema.NullOr(Schema.String).pipe(
     encode: SchemaGetter.transform(() => null),
   }),
 );
-
-const DATABASE_IDS = {
-  postgres: "postgresId",
-  mysql: "mysqlId",
-  mariadb: "mariadbId",
-  mongo: "mongoId",
-  redis: "redisId",
-  libsql: "libsqlId",
-} as const;
-
-type DatabaseKind = keyof typeof DATABASE_IDS;
 
 const DATABASE_KINDS = [...ENGINES, "libsql"] as const satisfies ReadonlyArray<DatabaseKind>;
 

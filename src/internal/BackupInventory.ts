@@ -2,7 +2,7 @@ import { Data, Effect } from "effect";
 import * as ComposeApi from "../api/compose.ts";
 import * as DatabaseApi from "../api/database.ts";
 import * as DestinationApi from "../api/destination.ts";
-import type { WorkloadList } from "../api/environment.ts";
+import { kindOfList, WORKLOAD_LISTS } from "../api/environment.ts";
 import * as ProjectApi from "../api/project.ts";
 import * as UserApi from "../api/user.ts";
 import * as VolumeBackupApi from "../api/volumeBackup.ts";
@@ -54,17 +54,6 @@ type Found = Omit<InventoryRow, "bucketKey" | "folder"> & {
 };
 
 const DATABASE_LISTS = ["postgres", "mysql", "mariadb", "mongo", "libsql"] as const;
-
-const VOLUME_KINDS: Record<WorkloadList, VolumeBackupApi.VolumeBackupKind> = {
-  applications: "application",
-  compose: "compose",
-  libsql: "libsql",
-  mariadb: "mariadb",
-  mongo: "mongo",
-  mysql: "mysql",
-  postgres: "postgres",
-  redis: "redis",
-};
 
 /** A Compose service's folder name: `<compose appName>_<service>`, or the Compose's own. */
 const composeFolder = (appName: string, serviceName: string | null) =>
@@ -146,11 +135,9 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
         });
       }
     }
-    for (const [list, kind] of Object.entries(VOLUME_KINDS) as Array<
-      [WorkloadList, VolumeBackupApi.VolumeBackupKind]
-    >) {
+    for (const list of WORKLOAD_LISTS) {
       for (const serviceId of environment[list]) {
-        const rows = yield* VolumeBackupApi.list(kind, serviceId).pipe(
+        const rows = yield* VolumeBackupApi.list(kindOfList(list), serviceId).pipe(
           Effect.catchTag(
             ["Dokploy.ApplicationNotFound", "Dokploy.ComposeNotFound", "Dokploy.DatabaseNotFound"],
             none,

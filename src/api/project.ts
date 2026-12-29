@@ -3,6 +3,7 @@ import { Data, Effect, Redacted, Schema } from "effect";
 import {
   EnvironmentRow,
   EnvironmentSummary,
+  kindOfList,
   WORKLOAD_LISTS,
   WorkloadCounts,
   type WorkloadList,
@@ -131,26 +132,13 @@ export const environmentIds = (projectId: string) =>
 export const all = () =>
   DokployProject.listProjects({}).pipe(query("project.all", Schema.Array(ProjectDetail)));
 
-/** The id field of each service list's entries. */
-const LIST_IDS: Record<WorkloadList, string> = {
-  applications: "applicationId",
-  compose: "composeId",
-  libsql: "libsqlId",
-  mariadb: "mariadbId",
-  mongo: "mongoId",
-  mysql: "mysqlId",
-  postgres: "postgresId",
-  redis: "redisId",
-};
-
 /** The ids of an environment's services, by service list. */
 export type ServiceIds = Readonly<Record<WorkloadList, ReadonlyArray<string>>>;
 
 const ServiceIdsOf = Schema.Struct(
-  Object.fromEntries(WORKLOAD_LISTS.map((list) => [list, IdsOf(LIST_IDS[list])])) as Record<
-    WorkloadList,
-    ReturnType<typeof IdsOf>
-  >,
+  Object.fromEntries(
+    WORKLOAD_LISTS.map((list) => [list, IdsOf(`${kindOfList(list)}Id`)]),
+  ) as Record<WorkloadList, ReturnType<typeof IdsOf>>,
 );
 
 /**

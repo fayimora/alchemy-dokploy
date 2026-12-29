@@ -8,6 +8,7 @@ import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Clock, Data, Duration, Effect, Redacted, Result } from "effect";
 import * as ComposeApi from "./api/compose.ts";
+import { DATABASE_IDS } from "./api/database.ts";
 import * as DeploymentApi from "./api/deployment.ts";
 import * as DestinationApi from "./api/destination.ts";
 import * as DockerApi from "./api/docker.ts";
@@ -794,15 +795,7 @@ const unapplied = (
   return fields;
 };
 
-const SERVICE_IDS = [
-  "applicationId",
-  "postgresId",
-  "mysqlId",
-  "mariadbId",
-  "mongoId",
-  "redisId",
-  "libsqlId",
-] as const;
+const SERVICE_IDS = ["applicationId", ...Object.values(DATABASE_IDS)] as const;
 
 /**
  * Why the row is not the one state recorded: another target, or a prefix

@@ -4,7 +4,7 @@ import * as DokploySchedule from "@distilled.cloud/dokploy/schedule";
 import { Data, Effect, Schema } from "effect";
 import { missingApplication } from "./application.ts";
 import { missingCompose } from "./compose.ts";
-import { ID_FIELDS, markedPlaceOf, missingDatabase, type DatabaseKind } from "./database.ts";
+import { DATABASE_IDS, markedPlaceOf, missingDatabase, type DatabaseKind } from "./database.ts";
 import { Ignored, IdsOf, mutation, query, whenNotFound } from "./operation.ts";
 import { withUnlisted } from "./sdkGaps.ts";
 
@@ -30,12 +30,11 @@ export type ScheduleKind = "application" | "compose" | DatabaseKind;
 export const WORKLOAD_IDS = {
   application: "applicationId",
   compose: "composeId",
-  ...ID_FIELDS,
-  libsql: "libsqlId",
+  ...DATABASE_IDS,
 } as const satisfies Record<ScheduleKind, string>;
 
 /** The same "Service not found" 404 as on the workload's own routes. */
-const missingWorkload = (kind: ScheduleKind, id: string) =>
+export const missingWorkload = (kind: ScheduleKind, id: string) =>
   kind === "application"
     ? missingApplication(id)
     : kind === "compose"
