@@ -4,6 +4,10 @@
 # server itself is not touched, and SSH from this machine stays open. Tests
 # use it to see what Dokploy reports when it cannot reach the server.
 #
+# The firewall lets a connection that is already open go on, and Dokploy keeps
+# its own open for the next command (packages/server/src/utils/process/sshPool.ts,
+# v0.32.1), so a block also closes the panel's.
+#
 #   infra/remote-block.sh block    # remove the panel's rule
 #   infra/remote-block.sh restore  # put it back (infra/remote-up.sh does too)
 #   infra/remote-block.sh status   # print whether the panel's rule is there
@@ -33,4 +37,11 @@ case "$action/$state" in
   block/open) die "the panel's rule is still in the firewall" ;;
   restore/blocked) die "the panel's rule is not back in the firewall" ;;
 esac
+if [ "$action" = block ]; then
+  vm="$(jq -r '.public_net.ipv4.ip' <<<"$server")"
+  ssh "${REMOTE_SSH_OPTS[@]}" "root@$vm" "
+    ss -K state established dst $panel_host sport = :22 >/dev/null
+    [ -z \"\$(ss -Hn state established dst $panel_host sport = :22)\" ]
+  " || die "the panel still has an open SSH connection to $REMOTE_NAME"
+fi
 echo "SSH from the panel host $panel_host to $REMOTE_NAME is $state."
