@@ -123,18 +123,6 @@ export const isKnownType = (table: ConfigTable, providerType: string) =>
   fieldsOf(table, providerType) !== undefined;
 
 /**
- * The secret fields of `declared` whose value is the mask. Dokploy would
- * keep the stored secret for those, so a declared mask is refused.
- */
-export const maskedSecrets = (table: ConfigTable, declared: DeclaredConfig) =>
-  Object.entries(fieldsOf(table, declared.providerType) ?? {})
-    .filter(([name, field]) => {
-      const value = declared[name];
-      return field.kind === "secret" && value !== undefined && plainText(value) === MASK;
-    })
-    .map(([name]) => name);
-
-/**
  * The config to send: the type and every field the table lists that is
  * declared, secrets unwrapped. Use it only to build a request body.
  */

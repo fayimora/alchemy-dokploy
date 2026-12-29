@@ -8,7 +8,6 @@ import * as VaultApi from "../src/api/vaultProvider.ts";
 import {
   DNS_CONFIGS,
   expectedConfig,
-  maskedSecrets,
   requestConfig,
   sameConfig,
   VAULT_CONFIGS,
@@ -44,16 +43,6 @@ describe("MaskedConfig", () => {
       accessKeyId: "AKIA",
       secretAccessKey: `${INTEGRATION_CANARY}-s`,
     });
-  });
-
-  it("finds a declared mask among the secrets only", () => {
-    expect(
-      maskedSecrets(VAULT_CONFIGS, {
-        providerType: "hashicorp",
-        url: "********",
-        token: Redacted.make("********"),
-      }),
-    ).toEqual(["token"]);
   });
 
   it("compares identifiers and settings with Dokploy's defaults and trimming", () => {
