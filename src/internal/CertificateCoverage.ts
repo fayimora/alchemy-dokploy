@@ -135,28 +135,21 @@ export const routedHosts = <E, R>(
     const inventory = yield* References.readInventory();
     const placed = (row: { readonly serverId: string | null }) =>
       (row.serverId !== null) === remote;
-    // What `elsewhere` answered for each server it was asked about.
-    const known = new Map<string, boolean>();
-    const previews: Array<{
-      readonly hosts: ReadonlyArray<ServedHost>;
-      readonly unlinked: boolean;
-      readonly serverId: string | null;
-    }> = [];
+    // The servers `elsewhere` showed to run another Traefik.
+    const excluded = new Set<string>();
+    const previews: Array<ServedHost> = [];
+    const unlinked: Array<string | null> = [];
     for (const row of inventory.applications.filter(placed)) {
       const { serverId } = row;
-      if (serverId !== null && known.get(serverId) === true) continue;
+      if (serverId !== null && excluded.has(serverId)) continue;
       const found = yield* Effect.result(previewRows(row.applicationId, serverId));
       if (found._tag === "Success") {
-        previews.push({ ...found.success, serverId });
+        previews.push(...found.success.hosts);
+        if (found.success.unlinked) unlinked.push(serverId);
         continue;
       }
-      if (serverId === null) return yield* found.failure;
-      let other = known.get(serverId);
-      if (other === undefined) {
-        other = yield* elsewhere(serverId);
-        known.set(serverId, other);
-      }
-      if (!other) return yield* found.failure;
+      if (serverId === null || !(yield* elsewhere(serverId))) return yield* found.failure;
+      excluded.add(serverId);
     }
     const panel = remote ? null : yield* panelHost();
     const domains = [...inventory.applications, ...inventory.compose]
@@ -167,9 +160,9 @@ export const routedHosts = <E, R>(
     return {
       hosts: [
         ...domains,
-        ...previews.flatMap((found) => found.hosts),
+        ...previews,
         ...(panel?.host ? [{ domainId: null, host: panel.host, serverId: null }] : []),
       ],
-      unlinked: previews.filter((found) => found.unlinked).map((found) => found.serverId),
+      unlinked,
     } satisfies RoutedHosts;
   });
