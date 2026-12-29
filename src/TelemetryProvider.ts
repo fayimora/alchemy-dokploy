@@ -599,26 +599,41 @@ export const checkProps = Effect.fn(function* (props: TelemetryProviderProps) {
   } satisfies Desired;
 });
 
-/** The credentials a row of type `live` may hold: those state confirmed, unless later writes were sent. */
-const mayHold = (recorded: Recorded, live: string): ReadonlyArray<Credential> =>
-  recorded.credentialsSent?.[live as TelemetryType] ??
-  ("credentials" in recorded ? recorded.credentials : []);
+/**
+ * The credentials a row of type `live` may hold: those the unconfirmed
+ * writes state records may have left there, or else those the last
+ * confirmed write stored. State written before `credentialsSent` existed
+ * shows an unconfirmed key only as a digest in `keySentTo`.
+ */
+const mayHold = (recorded: Recorded, live: string): ReadonlyArray<Credential> => {
+  const sent = recorded.credentialsSent?.[live as TelemetryType];
+  if (sent !== undefined) return sent;
+  const confirmed = "credentials" in recorded ? recorded.credentials : [];
+  return (recorded.keySentTo ?? []).length > 0 && !confirmed.includes("apiKey")
+    ? [...confirmed, "apiKey"]
+    : confirmed;
+};
 
 /**
- * What a row may hold once `desired` is sent to it, recorded before that:
- * it was not applied, and a row of type `live` holds what it held; or it
- * was, which adds to that, or replaces it when the type changed.
+ * `earlier` with what a row of type `live` that holds `held` may hold once
+ * `desired` is sent, recorded before that. A write whose answer was lost
+ * may still land after later ones were sent, so nothing recorded is dropped
+ * until a write is confirmed.
  */
 const sendingCredentials = (
+  earlier: CredentialsSent | undefined,
   live: string,
   held: ReadonlyArray<Credential>,
   desired: Desired,
-): CredentialsSent => ({
-  [live]: held,
-  [desired.providerType]: [
-    ...new Set([...(live === desired.providerType ? held : []), ...credentialsOf(desired)]),
-  ],
-});
+): CredentialsSent => {
+  const sent: CredentialsSent = { ...earlier, [live]: held };
+  return {
+    ...sent,
+    [desired.providerType]: [
+      ...new Set([...(sent[desired.providerType] ?? []), ...credentialsOf(desired)]),
+    ],
+  };
+};
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -950,7 +965,16 @@ const converge = Effect.fn(function* (input: {
     const saved = yield* checkpoint({
       ...settled,
       keySentTo: sending(input.sent, desired),
-      ...(adds ? { credentialsSent: sendingCredentials(live.providerType, held, desired) } : {}),
+      ...(adds
+        ? {
+            credentialsSent: sendingCredentials(
+              current.credentialsSent,
+              live.providerType,
+              held,
+              desired,
+            ),
+          }
+        : {}),
     } as Recorded);
     if (!saved && !alreadySent(input.sent, desired)) {
       return yield* new TelemetryProviderKeyUnrecorded({ fqn: input.fqn });
@@ -1112,20 +1136,22 @@ export const TelemetryProviderProvider = () =>
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
         const token = recorded?.attempt ?? randomUUID();
+        const attempt = { attempt: token, target: stamp };
         // An earlier create that sent this token may still insert its row.
         const earlier = recorded?.credentialsSent;
-        const credentialsSent = {
-          ...earlier,
-          ...sendingCredentials(
-            desired.providerType,
-            earlier?.[desired.providerType] ?? [],
+        const { providerType } = desired;
+        const going: TelemetryProviderAttempt = {
+          ...attempt,
+          keySentTo: sending(sent, desired),
+          credentialsSent: sendingCredentials(
+            earlier,
+            providerType,
+            earlier?.[providerType] ?? [],
             desired,
           ),
         };
-        const keySentTo = sending(sent, desired);
-        const attempt: TelemetryProviderAttempt = { attempt: token, target: stamp, keySentTo };
         yield* target.assertWritable;
-        if (!(yield* checkpoint({ ...attempt, credentialsSent }))) {
+        if (!(yield* checkpoint(going))) {
           return yield* new TelemetryProviderRepairNeedsDeploy({ fqn, step: "create" });
         }
         // Disabled until the full write, so nothing bound to it ships yet.
@@ -1135,19 +1161,24 @@ export const TelemetryProviderProvider = () =>
             enabled: false,
           }),
         );
-        const made = Result.isSuccess(answer) ? answer.success : yield* findAttempt(attempt);
+        const failure = Result.isFailure(answer) ? answer.failure : undefined;
+        // A 400 is an answer: Dokploy refused, and inserted nothing.
+        const refused =
+          failure?._tag === "Dokploy.RequestFailed" && failure.reason === "BadRequest"
+            ? failure
+            : undefined;
+        const unconfirmed: TelemetryProviderAttempt =
+          refused === undefined
+            ? going
+            : {
+                ...attempt,
+                keySentTo: sent ?? [],
+                ...(earlier === undefined ? {} : { credentialsSent: earlier }),
+              };
+        if (refused !== undefined) yield* checkpoint(unconfirmed);
+        const made = Result.isSuccess(answer) ? answer.success : yield* findAttempt(unconfirmed);
         if (made === undefined) {
-          const refused = Result.isFailure(answer) ? answer.failure : undefined;
-          // A 400 is an answer: Dokploy refused, and inserted nothing.
-          if (refused?._tag === "Dokploy.RequestFailed" && refused.reason === "BadRequest") {
-            yield* checkpoint({
-              ...attempt,
-              keySentTo: sent ?? [],
-              ...(earlier === undefined ? {} : { credentialsSent: earlier }),
-            });
-            return yield* refused;
-          }
-          return yield* new TelemetryProviderCreateUnconfirmed({ fqn });
+          return yield* refused ?? new TelemetryProviderCreateUnconfirmed({ fqn });
         }
         if (ownerValue(made) !== attemptText(token)) {
           return yield* new TelemetryProviderOwnershipChanged({
@@ -1156,17 +1187,12 @@ export const TelemetryProviderProvider = () =>
         }
         // Recorded before the marker replaces the token the row is found by.
         // A row found by its token may be the one an earlier create sent.
-        current = {
-          ...attributesOf(
-            made,
-            Result.isSuccess(answer)
-              ? { target: stamp, credentials: credentialsOf(desired) }
-              : { target: stamp, credentialsSent },
-          ),
-          ...(desired.endpoint === undefined ? {} : { endpointDigest: digest(desired.endpoint) }),
-          attempt: token,
-          keySentTo,
-        };
+        current = attributesOf(
+          made,
+          Result.isSuccess(answer)
+            ? { ...going, credentialsSent: { [providerType]: credentialsOf(desired) } }
+            : unconfirmed,
+        );
         yield* checkpoint(current);
         created = true;
       }

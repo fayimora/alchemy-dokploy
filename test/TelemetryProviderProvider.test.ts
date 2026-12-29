@@ -845,17 +845,79 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
     }),
   );
 
-  test.provider("forgets a key that a later type change cleared, every answer lost", (stack) =>
+  test.provider("keeps a key on record until a type change that clears it is confirmed", (stack) =>
     Effect.gen(function* () {
       fake.reset();
       yield* stack.deploy(declare(keyless));
       yield* interrupted(stack, loki());
       yield* interrupted(stack, datadog());
+      // The keyed Loki write could still land, so it counts until then.
       yield* interrupted(stack, keyless);
-      expect(fake.telemetry.get("telemetry-1")!.apiKey).toBeNull();
+      expect(yield* Effect.flip(stack.deploy(declare(keyless)))).toMatchObject(refusal);
+      expect((yield* stack.deploy(declare(datadog()))).credentialsSent).toBeUndefined();
       const logs = yield* stack.deploy(declare(keyless));
       expect(logs).toMatchObject({ providerType: "loki", credentials: ["endpoint"] });
-      expect(logs.credentialsSent).toBeUndefined();
+    }),
+  );
+
+  test.provider("refuses to leave out a key when an earlier type change lands late", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const { apiKey: _key, ...plain } = elastic;
+      yield* stack.deploy(declare(plain));
+      let land = () => {};
+      once("telemetryProvider.update", (_body, _url, real) => {
+        land = () => void real();
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      once("telemetryProvider.update", () => lost);
+      yield* Effect.flip(stack.deploy(declare(datadog())));
+      land();
+      expect(fake.telemetry.get("telemetry-1")!.apiKey).toBe(Redacted.value(loki().apiKey!));
+      expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
+      expect(fake.telemetry.get("telemetry-1")!.endpoint).toBe(loki().endpoint);
+    }),
+  );
+
+  test.provider(
+    "lets a key go that a refused create did not add to an earlier one's row",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        let insert = () => {};
+        once("telemetryProvider.create", (_body, _url, real) => {
+          insert = () => void real();
+          return lost;
+        });
+        yield* Effect.flip(stack.deploy(declare(keyless)));
+        once("telemetryProvider.create", () => {
+          insert();
+          return failure("telemetryProvider.create", 400, "refused");
+        });
+        once("telemetryProvider.update", () => failure("telemetryProvider.update", 400, "refused"));
+        yield* Effect.flip(stack.deploy(declare()));
+        expect((yield* recorded(stack))!.attr).toMatchObject({
+          telemetryProviderId: "telemetry-1",
+          keySentTo: [],
+          credentialsSent: { loki: ["endpoint"] },
+        });
+        expect((yield* stack.deploy(declare(keyless))).credentials).toEqual(["endpoint"]);
+      }),
+  );
+
+  test.provider("refuses to leave out a key that older state shows only as sent", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare(keyless));
+      yield* interrupted(stack, loki());
+      const state = yield* yield* State.State;
+      const at = { stack: stack.name, stage: stack.stage, fqn: "Logs" };
+      const row = (yield* state.get(at)) as any;
+      const { credentialsSent: _sent, ...attr } = row.attr;
+      yield* state.set({ ...at, value: { ...row, attr } });
+      expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
+      expect(fake.telemetry.get("telemetry-1")!.endpoint).toBe(loki().endpoint);
     }),
   );
 
