@@ -1,20 +1,13 @@
 import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import * as DokployCompose from "@distilled.cloud/dokploy/compose";
 import * as DokployEnvironment from "@distilled.cloud/dokploy/environment";
-import * as DokployLibsql from "@distilled.cloud/dokploy/libsql";
-import * as DokployMariadb from "@distilled.cloud/dokploy/mariadb";
-import * as DokployMongo from "@distilled.cloud/dokploy/mongo";
-import * as DokployMysql from "@distilled.cloud/dokploy/mysql";
-import * as DokployPostgres from "@distilled.cloud/dokploy/postgres";
 import * as DokployProject from "@distilled.cloud/dokploy/project";
-import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
-import * as DokployRedis from "@distilled.cloud/dokploy/redis";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { missingApplication } from "../api/application.ts";
 import { missingCompose } from "../api/compose.ts";
-import { ENGINES, missingDatabase, type Engine } from "../api/database.ts";
+import { ENGINES, readDatabase, type Engine } from "../api/database.ts";
 import { EnvironmentNotFound } from "../api/environment.ts";
-import { IdsOf, query, whenNotFound, type SdkFailure } from "../api/operation.ts";
+import { IdsOf, query, whenNotFound } from "../api/operation.ts";
 import * as UserApi from "../api/user.ts";
 
 // Where an organization's env text names a vault provider. Dokploy finds a
@@ -118,19 +111,6 @@ const ApplicationEnv = Schema.Struct({
   deployments: Schema.Array(Schema.Struct({ rollbackId: Schema.NullOr(Schema.String) })),
 });
 
-const DATABASE_READS: {
-  readonly [K in DatabaseKind]: (
-    id: string,
-  ) => Effect.Effect<unknown, SdkFailure, DokployOpContext>;
-} = {
-  postgres: (postgresId) => DokployPostgres.getPostgres({ postgresId }),
-  mysql: (mysqlId) => DokployMysql.getMysql({ mysqlId }),
-  mariadb: (mariadbId) => DokployMariadb.getMariadb({ mariadbId }),
-  mongo: (mongoId) => DokployMongo.getMongo({ mongoId }),
-  redis: (redisId) => DokployRedis.getRedis({ redisId }),
-  libsql: (libsqlId) => DokployLibsql.getLibsql({ libsqlId }),
-};
-
 // A row deleted after `project.all` listed it names nothing.
 const none = () => Effect.succeed(undefined);
 
@@ -157,10 +137,7 @@ const composeEnv = (composeId: string) =>
   );
 
 const databaseEnv = (kind: DatabaseKind, databaseId: string) =>
-  DATABASE_READS[kind](databaseId).pipe(
-    query(`${kind}.one`, EnvOnly, missingDatabase(kind, databaseId)),
-    Effect.catchTag("Dokploy.DatabaseNotFound", none),
-  );
+  readDatabase(kind, databaseId, EnvOnly).pipe(Effect.catchTag("Dokploy.DatabaseNotFound", none));
 
 /**
  * The rows within `within` whose env text names the vault provider

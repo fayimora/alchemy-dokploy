@@ -2,10 +2,10 @@ import * as DokployLibsql from "@distilled.cloud/dokploy/libsql";
 import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
 import { Effect, Redacted, Schema } from "effect";
 import { Present, SwarmColumn, SwarmMode } from "./application.ts";
-import { deployStep, missingDatabase, type DatabaseNotFound } from "./database.ts";
+import { deployStep, missingDatabase, readDatabase, type DatabaseNotFound } from "./database.ts";
 import { EnvironmentNotFound, listed } from "./environment.ts";
 import type { ApiError } from "./errors.ts";
-import { Ignored, mutation, onlyDokployDenials, query, whenNotFound } from "./operation.ts";
+import { Ignored, mutation, onlyDokployDenials, whenNotFound } from "./operation.ts";
 
 // Dokploy's LibSQL procedures, as probed against v0.31.4
 // (`probes/fixtures/databases/libsql.*.json`). They differ from the other
@@ -133,9 +133,7 @@ export type LibSQLDetail = typeof Detail.Type;
 export const one = (
   databaseId: string,
 ): Effect.Effect<LibSQLDetail, DatabaseNotFound | ApiError, DokployOpContext> =>
-  DokployLibsql.getLibsql({ libsqlId: databaseId }).pipe(
-    query("libsql.one", Detail, missingDatabase("libsql", databaseId)),
-  );
+  readDatabase("libsql", databaseId, Detail);
 
 /** What the provider creates a LibSQL database with. */
 export interface CreateInput {

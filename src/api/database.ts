@@ -436,6 +436,21 @@ export const missingDatabase = (engine: DatabaseKind, databaseId: string) =>
   );
 
 /**
+ * Read a database of any kind with `<kind>.one`, decoded by `schema`. The
+ * row holds its password and env in plain text: name neither, or decode
+ * them into `Redacted`.
+ */
+export const readDatabase = <A>(
+  kind: DatabaseKind,
+  databaseId: string,
+  schema: Schema.Decoder<A>,
+) =>
+  (kind === "libsql"
+    ? DokployLibsql.getLibsql({ libsqlId: databaseId })
+    : PROCEDURES[kind].one(databaseId)
+  ).pipe(query(`${kind}.one`, schema, missingDatabase(kind, databaseId)));
+
+/**
  * Read a database. Its password, root password, env and arguments decode
  * into `Redacted`; the nested project and environment env are dropped.
  */
@@ -443,9 +458,7 @@ export const one = (
   engine: Engine,
   databaseId: string,
 ): Effect.Effect<DatabaseDetail, DatabaseNotFound | ApiError, DokployOpContext> =>
-  PROCEDURES[engine]
-    .one(databaseId)
-    .pipe(query(`${engine}.one`, DETAILS[engine], missingDatabase(engine, databaseId)));
+  readDatabase<DatabaseDetail>(engine, databaseId, DETAILS[engine]);
 
 /**
  * Create a database and its data mount row, `<appName>-data`. Dokploy
@@ -674,27 +687,19 @@ const BackupsOf = (idField: string) =>
     backups: Schema.Array(BackupEntry),
   }).pipe(Schema.encodeKeys({ databaseId: idField }));
 
-/** `<engine>.one` of any database kind, not yet decoded. */
-const rawOne = (kind: DatabaseKind, databaseId: string): SdkCall =>
-  kind === "libsql"
-    ? DokployLibsql.getLibsql({ libsqlId: databaseId })
-    : PROCEDURES[kind].one(databaseId);
-
 /**
  * The server a database runs on, `null` for the Dokploy server, and the
  * Swarm labels that hold its ownership marker. The password and env are
  * dropped.
  */
 export const markedPlaceOf = (kind: DatabaseKind, databaseId: string) =>
-  rawOne(kind, databaseId).pipe(
-    query(
-      `${kind}.one`,
-      Schema.Struct({
-        serverId: Schema.NullOr(Schema.String),
-        labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
-      }),
-      missingDatabase(kind, databaseId),
-    ),
+  readDatabase(
+    kind,
+    databaseId,
+    Schema.Struct({
+      serverId: Schema.NullOr(Schema.String),
+      labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+    }),
   );
 
 /** A database's backups, by reading the database (see {@link DatabaseBackups}). */
@@ -702,10 +707,4 @@ export const backupsOf = (
   engine: EngineWithBackups,
   databaseId: string,
 ): Effect.Effect<DatabaseBackups, DatabaseNotFound | ApiError, DokployOpContext> =>
-  rawOne(engine, databaseId).pipe(
-    query(
-      `${engine}.one`,
-      BackupsOf(engine === "libsql" ? "libsqlId" : ID_FIELDS[engine]),
-      missingDatabase(engine, databaseId),
-    ),
-  );
+  readDatabase(engine, databaseId, BackupsOf(engine === "libsql" ? "libsqlId" : ID_FIELDS[engine]));

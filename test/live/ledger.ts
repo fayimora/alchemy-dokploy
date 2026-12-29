@@ -13,12 +13,6 @@ import { basename, dirname, join } from "node:path";
 import * as DokployApplication from "@distilled.cloud/dokploy/application";
 import * as DokployDockerImage from "@distilled.cloud/dokploy/docker_image";
 import * as DokployDockerVolume from "@distilled.cloud/dokploy/docker_volume";
-import * as DokployMariadb from "@distilled.cloud/dokploy/mariadb";
-import * as DokployMongo from "@distilled.cloud/dokploy/mongo";
-import * as DokployMysql from "@distilled.cloud/dokploy/mysql";
-import * as DokployPostgres from "@distilled.cloud/dokploy/postgres";
-import type { DokployOpContext } from "@distilled.cloud/dokploy/Protocol";
-import * as DokployRedis from "@distilled.cloud/dokploy/redis";
 import * as Retry from "@distilled.cloud/dokploy/Retry";
 import * as DokployVolumeBackups from "@distilled.cloud/dokploy/volume_backups";
 import { unzipFiles } from "alchemy/Util/zip";
@@ -42,7 +36,7 @@ import * as DatabaseApi from "../../src/api/database.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DestinationApi from "../../src/api/destination.ts";
 import * as DockerApi from "../../src/api/docker.ts";
-import { mutation, query, type SdkFailure } from "../../src/api/operation.ts";
+import { mutation, query } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as ScheduleApi from "../../src/api/schedule.ts";
 import * as SettingsApi from "../../src/api/settings.ts";
@@ -2126,18 +2120,7 @@ export const withheldRemove = (
   );
 };
 
-/** Each engine's `one`, read for a database's place and deploy status only. */
-const DATABASE_READS: Record<
-  DatabaseApi.Engine,
-  (id: string) => Effect.Effect<unknown, SdkFailure, DokployOpContext>
-> = {
-  postgres: (postgresId) => DokployPostgres.getPostgres({ postgresId }),
-  mysql: (mysqlId) => DokployMysql.getMysql({ mysqlId }),
-  mariadb: (mariadbId) => DokployMariadb.getMariadb({ mariadbId }),
-  mongo: (mongoId) => DokployMongo.getMongo({ mongoId }),
-  redis: (redisId) => DokployRedis.getRedis({ redisId }),
-};
-
+/** What of a database's row says its place and its deploy status. */
 const DatabaseNow = Schema.Struct({ ...IdentityFields, applicationStatus: Schema.String });
 
 /** How long a database's running deploy is waited for before its delete, by the wall clock. */
@@ -2155,12 +2138,7 @@ const DEPLOY_SETTLE_TIMEOUT = "2 minutes";
  * delete follows.
  */
 const settledDatabase = (entry: LedgerDatabase) =>
-  DATABASE_READS[entry.engine](entry.databaseId).pipe(
-    query(
-      `${entry.engine}.one`,
-      DatabaseNow,
-      DatabaseApi.missingDatabase(entry.engine, entry.databaseId),
-    ),
+  DatabaseApi.readDatabase(entry.engine, entry.databaseId, DatabaseNow).pipe(
     Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.undefined),
     Effect.flatMap((live) =>
       live?.applicationStatus === "running"
