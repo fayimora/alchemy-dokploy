@@ -1,10 +1,7 @@
-import * as DokployGitlab from "@distilled.cloud/dokploy/gitlab";
 import { isResolved } from "alchemy/Diff";
 import { Resource } from "alchemy/Resource";
-import { Effect, Schema, type Redacted } from "effect";
-import { Present } from "./api/application.ts";
+import { Effect, type Redacted } from "effect";
 import * as GitProviderApi from "./api/gitProvider.ts";
-import { query, whenNotFound } from "./api/operation.ts";
 import {
   checkOptionalText,
   checkSecret,
@@ -118,38 +115,6 @@ export interface DesiredGitLab {
   readonly groupName: string | null;
 }
 
-const NullOrString = Schema.NullOr(Schema.String);
-
-/**
- * A GitLab connection with which OAuth tokens it holds, as present or
- * not; the secret and the tokens themselves are dropped while decoding.
- */
-const GitLabTokenRow = Schema.Struct({
-  gitlabId: Schema.String,
-  gitlabUrl: Schema.String,
-  gitlabInternalUrl: NullOrString,
-  applicationId: NullOrString,
-  redirectUri: NullOrString,
-  groupName: NullOrString,
-  hasAccessToken: Present,
-  hasRefreshToken: Present,
-  gitProviderId: Schema.String,
-  gitProvider: GitProviderApi.SharedRow,
-}).pipe(Schema.encodeKeys({ hasAccessToken: "accessToken", hasRefreshToken: "refreshToken" }));
-type GitLabTokenRow = typeof GitLabTokenRow.Type;
-
-const oneGitLab = (gitlabId: string) =>
-  DokployGitlab.getGitlab({ gitlabId }).pipe(
-    query(
-      "gitlab.one",
-      GitLabTokenRow,
-      whenNotFound(
-        /^Gitlab Provider not found$/,
-        () => new GitProviderApi.GitConnectionNotFound({ provider: "gitlab", id: gitlabId }),
-      ),
-    ),
-  );
-
 // Dokploy sends the tokens it holds to these, so they never change in place.
 const AUTHORITY = ["url", "internalUrl", "applicationId"] as const;
 
@@ -197,7 +162,7 @@ export const GitLabConnectionProvider = () =>
       redirectUri: desired.redirectUri,
       groupName: desired.groupName,
     }),
-    read: (row: GitLabTokenRow) => ({
+    read: (row: GitProviderApi.GitLabTokenRow) => ({
       url: row.gitlabUrl,
       internalUrl: row.gitlabInternalUrl,
       applicationId: row.applicationId,
@@ -222,7 +187,7 @@ export const GitLabConnectionProvider = () =>
     typedIdOf: (row) => row.gitlab?.gitlabId,
     create: (desired, name, authId) =>
       GitProviderApi.createGitLab({ ...writeOf(desired, name), authId }),
-    one: oneGitLab,
+    one: GitProviderApi.oneGitLabWithTokens,
     write: (desired, name, ids) =>
       GitProviderApi.updateGitLab({
         ...writeOf(desired, name),

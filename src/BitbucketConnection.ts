@@ -1,9 +1,6 @@
-import * as DokployBitbucket from "@distilled.cloud/dokploy/bitbucket";
 import { Resource } from "alchemy/Resource";
-import { Effect, Schema, type Redacted } from "effect";
-import { Present } from "./api/application.ts";
+import { Effect } from "effect";
 import * as GitProviderApi from "./api/gitProvider.ts";
-import { query, whenNotFound } from "./api/operation.ts";
 import {
   checkOptionalText,
   checkSecret,
@@ -19,9 +16,7 @@ import type { Providers } from "./Providers.ts";
  * an app password, which Bitbucket is retiring. It sits in state as given,
  * `Redacted`, unless the state store encrypts it.
  */
-export type BitbucketAuth =
-  | { readonly apiToken: Redacted.Redacted<string> }
-  | { readonly appPassword: Redacted.Redacted<string> };
+export type BitbucketAuth = GitProviderApi.BitbucketAuth;
 
 export interface BitbucketConnectionProps {
   /** The Bitbucket username. */
@@ -98,29 +93,6 @@ export interface DesiredBitbucket {
   readonly auth: GitProviderApi.BitbucketAuth;
 }
 
-/**
- * A Bitbucket connection with which credentials it holds, as present or
- * not; the credentials themselves are dropped while decoding.
- */
-const BitbucketCredentialRow = Schema.Struct({
-  ...GitProviderApi.BitbucketRow.fields,
-  hasApiToken: Present,
-  hasAppPassword: Present,
-}).pipe(Schema.encodeKeys({ hasApiToken: "apiToken", hasAppPassword: "appPassword" }));
-type BitbucketCredentialRow = typeof BitbucketCredentialRow.Type;
-
-const oneBitbucket = (bitbucketId: string) =>
-  DokployBitbucket.getBitbucket({ bitbucketId }).pipe(
-    query(
-      "bitbucket.one",
-      BitbucketCredentialRow,
-      whenNotFound(
-        /^Bitbucket Provider not found$/,
-        () => new GitProviderApi.GitConnectionNotFound({ provider: "bitbucket", id: bitbucketId }),
-      ),
-    ),
-  );
-
 /** Which credential `auth` holds, or `undefined` while it is not known at plan. */
 const authKind = (auth: unknown) =>
   typeof auth === "object" && auth !== null
@@ -175,7 +147,7 @@ export const BitbucketConnectionProvider = () =>
       email: desired.email,
       workspace: desired.workspace,
     }),
-    read: (row: BitbucketCredentialRow) => ({
+    read: (row: GitProviderApi.BitbucketCredentialRow) => ({
       username: row.bitbucketUsername,
       email: row.bitbucketEmail,
       workspace: row.bitbucketWorkspaceName,
@@ -201,7 +173,7 @@ export const BitbucketConnectionProvider = () =>
     typedIdOf: (row) => row.bitbucket?.bitbucketId,
     create: (desired, name, authId) =>
       GitProviderApi.createBitbucket({ ...writeOf(desired, name), authId }),
-    one: oneBitbucket,
+    one: GitProviderApi.oneBitbucketWithCredentials,
     write: (desired, name, ids) =>
       GitProviderApi.updateBitbucket({
         ...writeOf(desired, name),

@@ -15,8 +15,8 @@ import { Ignored, mutation, query, whenKnown, whenNotFound, type ErrorRule } fro
 // secret, private key and webhook secret (`deps-b/providers/*.one.created.json`),
 // and `bitbucket.update` answers the row with them
 // (`bitbucket.update.partial.json`). No schema here names them, so they
-// are dropped while decoding; GitLab's access token is kept only as present
-// or not. `gitProvider.getAll` holds no secret (`gitProvider.getAll.json`).
+// are dropped while decoding; GitLab's tokens and Bitbucket's credentials are
+// kept only as present or not. `gitProvider.getAll` holds no secret (`gitProvider.getAll.json`).
 
 /** The Git providers Dokploy connects to. */
 export type GitProviderType = "gitlab" | "bitbucket" | "gitea" | "github";
@@ -130,8 +130,7 @@ export const remove = (gitProviderId: string) =>
 
 // GitLab
 
-/** A GitLab connection without its secret and tokens. Fixture: `gitlab.one.created.json`. */
-export const GitLabRow = Schema.Struct({
+const GitLabFields = {
   gitlabId: Schema.String,
   gitlabUrl: Schema.String,
   gitlabInternalUrl: NullOrString,
@@ -140,10 +139,23 @@ export const GitLabRow = Schema.Struct({
   groupName: NullOrString,
   /** Whether a person completed the OAuth callback, which stores the token. */
   hasAccessToken: Present,
-  gitProviderId: Schema.String,
-  gitProvider: SharedRow,
-}).pipe(Schema.encodeKeys({ hasAccessToken: "accessToken" }));
+};
+
+const GitLabShared = { gitProviderId: Schema.String, gitProvider: SharedRow };
+
+/** A GitLab connection without its secret and tokens. Fixture: `gitlab.one.created.json`. */
+export const GitLabRow = Schema.Struct({ ...GitLabFields, ...GitLabShared }).pipe(
+  Schema.encodeKeys({ hasAccessToken: "accessToken" }),
+);
 export type GitLabRow = typeof GitLabRow.Type;
+
+/** A GitLab connection with which OAuth tokens it holds, as present or not. */
+export const GitLabTokenRow = Schema.Struct({
+  ...GitLabFields,
+  hasRefreshToken: Present,
+  ...GitLabShared,
+}).pipe(Schema.encodeKeys({ hasAccessToken: "accessToken", hasRefreshToken: "refreshToken" }));
+export type GitLabTokenRow = typeof GitLabTokenRow.Type;
 
 /** The fields a GitLab create and a full update both send. */
 export interface GitLabWrite {
@@ -165,10 +177,15 @@ export interface GitLabWrite {
 export const createGitLab = (input: GitLabWrite & { readonly authId: string }) =>
   DokployGitlab.createGitlab(input).pipe(mutation("gitlab.create", Ignored), Effect.asVoid);
 
-export const oneGitLab = (gitlabId: string) =>
+const readGitLab = <A>(gitlabId: string, schema: Schema.Decoder<A>) =>
   DokployGitlab.getGitlab({ gitlabId }).pipe(
-    query("gitlab.one", GitLabRow, missing("gitlab", gitlabId)),
+    query("gitlab.one", schema, missing("gitlab", gitlabId)),
   );
+
+export const oneGitLab = (gitlabId: string) => readGitLab(gitlabId, GitLabRow);
+
+/** Read a GitLab connection with which tokens it holds; see {@link GitLabTokenRow}. */
+export const oneGitLabWithTokens = (gitlabId: string) => readGitLab(gitlabId, GitLabTokenRow);
 
 /**
  * Write every field of a GitLab connection; tokens are never sent. Dokploy
@@ -199,6 +216,14 @@ const BitbucketFields = {
  */
 export const BitbucketRow = Schema.Struct({ ...BitbucketFields, gitProvider: SharedRow });
 export type BitbucketRow = typeof BitbucketRow.Type;
+
+/** A Bitbucket connection with which credentials it holds, as present or not. */
+export const BitbucketCredentialRow = Schema.Struct({
+  ...BitbucketRow.fields,
+  hasApiToken: Present,
+  hasAppPassword: Present,
+}).pipe(Schema.encodeKeys({ hasApiToken: "apiToken", hasAppPassword: "appPassword" }));
+export type BitbucketCredentialRow = typeof BitbucketCredentialRow.Type;
 
 /** What `bitbucket.update` answers, without secrets (`bitbucket.update.partial.json`). */
 export const UpdatedBitbucket = Schema.Struct(BitbucketFields);
@@ -234,10 +259,16 @@ export const createBitbucket = (input: BitbucketWrite & { readonly authId: strin
     Effect.asVoid,
   );
 
-export const oneBitbucket = (bitbucketId: string) =>
+const readBitbucket = <A>(bitbucketId: string, schema: Schema.Decoder<A>) =>
   DokployBitbucket.getBitbucket({ bitbucketId }).pipe(
-    query("bitbucket.one", BitbucketRow, missing("bitbucket", bitbucketId)),
+    query("bitbucket.one", schema, missing("bitbucket", bitbucketId)),
   );
+
+export const oneBitbucket = (bitbucketId: string) => readBitbucket(bitbucketId, BitbucketRow);
+
+/** Read a Bitbucket connection with which credentials it holds; see {@link BitbucketCredentialRow}. */
+export const oneBitbucketWithCredentials = (bitbucketId: string) =>
+  readBitbucket(bitbucketId, BitbucketCredentialRow);
 
 /**
  * Write every field of a Bitbucket connection. A write with `name` alone
