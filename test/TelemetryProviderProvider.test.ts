@@ -750,6 +750,42 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
     }),
   );
 
+  test.provider("lets a key go that a refused create did not store", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("telemetryProvider.create", () => failure("telemetryProvider.create", 400, "refused"));
+      yield* Effect.flip(stack.deploy(declare()));
+      once("telemetryProvider.create", (body, url, real) => {
+        once("telemetryProvider.all", () => ok([]));
+        return appliedThenLost(body, url, real);
+      });
+      yield* Effect.flip(stack.deploy(declare(keyless)));
+      expect((yield* stack.deploy(declare(keyless))).credentials).toEqual(["endpoint"]);
+    }),
+  );
+
+  test.provider("refuses to leave out a key when an earlier create lands during a retry", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      let insert = () => {};
+      once("telemetryProvider.create", (_body, _url, real) => {
+        insert = () => void real();
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      expect(fake.telemetry.size).toBe(0);
+      once("telemetryProvider.create", () => {
+        insert();
+        return lost;
+      });
+      expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
+      expect(fake.telemetry.get("telemetry-1")).toMatchObject({
+        endpoint: loki().endpoint,
+        enabled: false,
+      });
+    }),
+  );
+
   test.provider("lets a key go that no write was sent with", (stack) =>
     Effect.gen(function* () {
       fake.reset();

@@ -1112,18 +1112,19 @@ export const TelemetryProviderProvider = () =>
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
         const token = recorded?.attempt ?? randomUUID();
-        const attempt: TelemetryProviderAttempt = {
-          attempt: token,
-          target: stamp,
-          keySentTo,
-          credentialsSent: sendingCredentials(
+        // An earlier create that sent this token may still insert its row.
+        const earlier = recorded?.credentialsSent;
+        const credentialsSent = {
+          ...earlier,
+          ...sendingCredentials(
             desired.providerType,
-            recorded?.credentialsSent?.[desired.providerType] ?? [],
+            earlier?.[desired.providerType] ?? [],
             desired,
           ),
         };
+        const attempt: TelemetryProviderAttempt = { attempt: token, target: stamp, keySentTo };
         yield* target.assertWritable;
-        if (!(yield* checkpoint(attempt))) {
+        if (!(yield* checkpoint({ ...attempt, credentialsSent }))) {
           return yield* new TelemetryProviderRepairNeedsDeploy({ fqn, step: "create" });
         }
         // Disabled until the full write, so nothing bound to it ships yet.
@@ -1138,6 +1139,9 @@ export const TelemetryProviderProvider = () =>
           const refused = Result.isFailure(sent) ? sent.failure : undefined;
           // A 400 is an answer: Dokploy refused, and inserted nothing.
           if (refused?._tag === "Dokploy.RequestFailed" && refused.reason === "BadRequest") {
+            yield* checkpoint(
+              earlier === undefined ? attempt : { ...attempt, credentialsSent: earlier },
+            );
             return yield* refused;
           }
           return yield* new TelemetryProviderCreateUnconfirmed({ fqn });
@@ -1148,8 +1152,14 @@ export const TelemetryProviderProvider = () =>
           });
         }
         // Recorded before the marker replaces the token the row is found by.
+        // A row found by its token may be the one an earlier create sent.
         current = {
-          ...attributesOf(made, { target: stamp, credentials: credentialsOf(desired) }),
+          ...attributesOf(
+            made,
+            Result.isSuccess(sent)
+              ? { target: stamp, credentials: credentialsOf(desired) }
+              : { target: stamp, credentialsSent },
+          ),
           ...(desired.endpoint === undefined ? {} : { endpointDigest: digest(desired.endpoint) }),
           attempt: token,
           keySentTo,
