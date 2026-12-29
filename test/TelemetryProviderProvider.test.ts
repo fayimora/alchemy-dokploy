@@ -33,7 +33,13 @@ import { fakeIntegrations, INTEGRATION_CANARY, lost, type Intercept } from "./fa
 import { failure } from "./fakeOrg.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exported,
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The TelemetryProvider provider driven by the Alchemy engine, against a
 // fake Dokploy that keeps telemetry providers in memory, never returns
@@ -721,6 +727,72 @@ describe("TelemetryProvider interruptions", () => {
   );
 });
 
+describe("TelemetryProvider credentials an interrupted write may have stored", () => {
+  const { apiKey: _, ...keyless } = loki();
+  const elsewhere = { ...keyless, endpoint: "http://127.0.0.1:2/loki" };
+  const refusal = { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "apiKey" };
+
+  test.provider("refuses to leave out a key whose lost update may have landed", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare(keyless));
+      once("telemetryProvider.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      expect((yield* recorded(stack))!.attr).toMatchObject({
+        credentials: ["endpoint"],
+        credentialsSent: { loki: ["endpoint", "apiKey"] },
+      });
+      const sent = writes().length;
+      for (const props of [elsewhere, elsewhere]) {
+        expect(yield* Effect.flip(stack.deploy(declare(props)))).toMatchObject(refusal);
+      }
+      expect(writes()).toHaveLength(sent);
+      expect(fake.telemetry.get("telemetry-1")!.endpoint).toBe(loki().endpoint);
+      // Declared again, the write is confirmed and nothing stays outstanding.
+      const logs = yield* stack.deploy(declare());
+      expect(logs.credentials).toEqual(["endpoint", "apiKey"]);
+      expect(logs.credentialsSent).toBeUndefined();
+    }),
+  );
+
+  test.provider("refuses to leave out a key a lost create may have stored", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("telemetryProvider.create", appliedThenLost);
+      once("telemetryProvider.all", () => ok([]));
+      yield* Effect.flip(stack.deploy(declare()));
+      expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
+      expect(fake.telemetry.get("telemetry-1")!.enabled).toBe(false);
+      expect((yield* stack.deploy(declare())).credentialsSent).toBeUndefined();
+    }),
+  );
+
+  test.provider("lets a key go that no write was sent with", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare(keyless));
+      fake.bound.add("telemetry-1");
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderInUse",
+      });
+      fake.bound.clear();
+      expect((yield* stack.deploy(declare(keyless))).credentials).toEqual(["endpoint"]);
+    }),
+  );
+
+  test.provider("finishes a type change whose answer was lost", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("telemetryProvider.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare(datadog())));
+      // Dokploy cleared the Loki endpoint with the type, so nothing is left out.
+      const logs = yield* stack.deploy(declare(datadog()));
+      expect(logs).toMatchObject({ providerType: "datadog", credentials: ["apiKey"] });
+    }),
+  );
+});
+
 describe("TelemetryProvider drift repair", () => {
   const repair = (stack: ScratchStack): Effect.Effect<Drift.DriftResult, any> =>
     Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
@@ -1076,7 +1148,10 @@ describe("TelemetryProvider secrets", () => {
           JSON.stringify(State.encodeState(checkpoint)),
           ...[lostError, warned].flatMap((error) => [JSON.stringify(error), String(error.message)]),
           ...logged,
-          ...traced.spans.map(exported),
+          // The engine's own spans end with the plan, which holds the plain endpoint.
+          ...traced.spans.map((span) =>
+            span.name.startsWith("Dokploy.") ? exportedWithValue(span) : exported(span),
+          ),
         ]) {
           expect(text).not.toContain(CANARY);
           expect(text).not.toContain(INTEGRATION_CANARY);

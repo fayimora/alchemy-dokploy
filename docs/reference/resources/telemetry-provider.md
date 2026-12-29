@@ -162,6 +162,7 @@ A prop of the wrong shape fails with `TelemetryProviderInvalidProps`, which name
 | `endpointDigest` | The SHA-256 digest of the endpoint. |
 | `credentials` | Which of `endpoint`, `apiKey`, and `apiSecret` the last write sent. |
 | `keySentTo` | SHA-256 digests of each destination that the credentials were sent to, and of the credentials. |
+| `credentialsSent` | Present after a write whose answer was lost: the names of the credentials that Dokploy may hold, by provider type. |
 | `target` | The Dokploy instance. |
 | `markerValue` | The ownership marker. |
 | `attempt` | The create's token. |

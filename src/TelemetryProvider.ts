@@ -100,7 +100,15 @@ export interface TelemetryProviderAttributes {
    * which the engine records before they are applied.
    */
   keySentTo?: ReadonlyArray<KeySent>;
+  /**
+   * The credentials writes Dokploy has not confirmed may have stored, by
+   * the provider type they were sent for. Names only.
+   */
+  credentialsSent?: CredentialsSent;
 }
+
+/** Which credentials were sent, by provider type: Dokploy clears them all when the type changes. */
+type CredentialsSent = Partial<Readonly<Record<TelemetryType, ReadonlyArray<Credential>>>>;
 
 /**
  * The SHA-256 digests of a destination a write sent credentials to (an
@@ -122,6 +130,7 @@ interface TelemetryProviderAttempt {
   readonly attempt?: string;
   readonly target: TargetStamp;
   readonly keySentTo: ReadonlyArray<KeySent>;
+  readonly credentialsSent?: CredentialsSent;
   readonly telemetryProviderId?: undefined;
   readonly markerValue?: undefined;
   readonly extraConfigReset?: undefined;
@@ -590,6 +599,17 @@ export const checkProps = Effect.fn(function* (props: TelemetryProviderProps) {
   } satisfies Desired;
 });
 
+/** `sent` with the credentials a write of `desired` may store, recorded before it is sent. */
+const sendingCredentials = (
+  sent: CredentialsSent | undefined,
+  desired: Desired,
+): CredentialsSent => ({
+  ...sent,
+  [desired.providerType]: [
+    ...new Set([...(sent?.[desired.providerType] ?? []), ...credentialsOf(desired)]),
+  ],
+});
+
 /** The value a create puts in `extraConfig["alchemy.owner"]`: a random token only this attempt knows. */
 const attemptValue = (token: string) => `alchemy-create-attempt/v1/${token}`;
 
@@ -848,7 +868,15 @@ const converge = Effect.fn(function* (input: {
   const before = "credentials" in current ? current.credentials : [];
   // Dokploy keeps a stored credential a write leaves out, and has no way
   // to clear one short of a type change.
-  const kept = sameType ? before.filter((field) => !credentials.includes(field)) : [];
+  // A write whose answer was lost may have stored others than state records,
+  // or changed the type, which cleared the ones state records.
+  const sent = current.credentialsSent?.[desired.providerType];
+  const cleared =
+    sent !== undefined &&
+    "providerType" in current &&
+    current.providerType !== desired.providerType;
+  const stored = [...(cleared ? [] : before), ...(sent ?? [])];
+  const kept = sameType ? stored.filter((field) => !credentials.includes(field)) : [];
   if (kept.length > 0) {
     return yield* invalid(
       kept[0]!,
@@ -941,6 +969,15 @@ const converge = Effect.fn(function* (input: {
         : { extraConfig: null, enabled: false, signals: desired.signals },
       reset,
     );
+  }
+  if (ships && (!sameType || credentials.some((field) => !before.includes(field)))) {
+    // Recorded before it is sent: with the answer lost, only this says that
+    // Dokploy may hold a credential a later declaration leaves out.
+    yield* checkpoint({
+      ...current,
+      ...(dropped.length > 0 ? { extraConfigReset: true } : {}),
+      credentialsSent: sendingCredentials(current.credentialsSent, desired),
+    } as TelemetryProviderAttributes);
   }
   // Dokploy's update is partial: a write that ships nothing new sends the
   // name alone, so it never restores a credential rotated in the dashboard.
@@ -1107,7 +1144,12 @@ export const TelemetryProviderProvider = () =>
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
         const token = recorded?.attempt ?? randomUUID();
-        const attempt: TelemetryProviderAttempt = { attempt: token, target: stamp, keySentTo };
+        const attempt: TelemetryProviderAttempt = {
+          attempt: token,
+          target: stamp,
+          keySentTo,
+          credentialsSent: sendingCredentials(recorded?.credentialsSent, desired),
+        };
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) {
           return yield* new TelemetryProviderRepairNeedsDeploy({ fqn, step: "create" });
