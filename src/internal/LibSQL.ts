@@ -17,6 +17,7 @@ import {
   libsqlEnv,
   type LibSQLDetail,
 } from "../api/libsql.ts";
+import * as ScheduleApi from "../api/schedule.ts";
 import * as VolumeBackupApi from "../api/volumeBackup.ts";
 import { appNameBase } from "../Application.ts";
 import { keptOnDestroy } from "./Adoption.ts";
@@ -553,20 +554,29 @@ const planRecovery = Effect.fn(function* (databaseId: string, output: LibSQLAttr
 });
 
 /**
- * Fail with {@link DatabaseHasDependents} while backups or volume backups
- * reference the database: Dokploy would delete them with it.
+ * Fail with {@link DatabaseHasDependents} while backups, volume backups or
+ * schedules reference the database: Dokploy would delete them with it.
  */
 const checkDependents = Effect.fn(function* (databaseId: string) {
-  const backupIds = (yield* DatabaseApi.backupsOf(KIND, databaseId)).backups.map(
-    (backup) => backup.backupId,
+  // At once, since the delete's last check follows that of the service.
+  const [backupIds, volumeBackupIds, scheduleIds] = yield* Effect.all(
+    [
+      Effect.map(DatabaseApi.backupsOf(KIND, databaseId), ({ backups }) =>
+        backups.map((backup) => backup.backupId),
+      ),
+      VolumeBackupApi.idsOf(KIND, databaseId),
+      ScheduleApi.idsOf(KIND, databaseId),
+    ],
+    { concurrency: "unbounded" },
   );
-  const volumeBackupIds = yield* VolumeBackupApi.idsOf(KIND, databaseId);
-  if (backupIds.length > 0 || volumeBackupIds.length > 0) {
+  if (backupIds.length + volumeBackupIds.length + scheduleIds.length > 0) {
     return yield* new DatabaseHasDependents({
       engine: KIND,
       databaseId,
       backupIds,
       volumeBackupIds,
+      scheduleIds,
+      nuke: false,
     });
   }
 });
@@ -1157,14 +1167,17 @@ export const libsqlProvider = () => {
           return yield* new DatabaseOwnershipChanged({ engine: KIND, databaseId });
         }
         yield* onHost(live);
-        yield* checkDependents(databaseId);
+        // Before the dependents: an older release refuses to list a database's schedules.
         yield* target.assertDeletable;
+        yield* checkDependents(databaseId);
         // Dokploy removes the service by name, so the delete goes ahead only
         // when a service of that name is the database's own, or none is.
         const service = yield* findService(
           serviceQuery(databaseId, output.appName, output.serviceId, output.neverDeployed === true),
           "delete",
         );
+        // Again, for one made during the Docker reads.
+        yield* checkDependents(databaseId);
         const last = yield* guardWitness(databaseId, witness, output.environmentId, output.target);
         if (last.applicationStatus === "running") {
           return yield* new DatabaseStillDeploying({ engine: KIND, databaseId });

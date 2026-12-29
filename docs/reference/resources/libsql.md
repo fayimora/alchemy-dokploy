@@ -90,6 +90,6 @@ No password or env value reaches the attributes.
 
 Destroy removes the database and its service, and keeps the data volume. Remove the volume by hand when the data is no longer needed.
 
-- It refuses with `DatabaseHasDependents` while backups or volume backups reference the database.
+- It refuses with `DatabaseHasDependents` while backups, volume backups, or schedules reference the database.
 - A database another stack labels, or whose label changed, fails with `DatabaseOwnershipChanged` and is not removed.
 - A database moved to another environment or organization is left alone.

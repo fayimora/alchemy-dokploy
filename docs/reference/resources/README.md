@@ -23,7 +23,7 @@ Two rules apply to every resource: [Renames](#renames) and [Unfinished destroys]
 | [`Dokploy.Domain`](domain.md) | A host and path of an application, routed through Traefik. |
 | [`Dokploy.Redirect`](redirect.md) | A regex redirect on an application's Traefik routers. |
 | [`Dokploy.BasicAuth`](basic-auth.md) | A username and password that Traefik asks for before it forwards a request to an application. |
-| [`Dokploy.Schedule`](schedule.md) | A cron job in a container of an application or of a Compose service. |
+| [`Dokploy.Schedule`](schedule.md) | A cron job in a container of an application, a Compose service, or a database. |
 | [`Dokploy.Network`](network.md) | A Docker network that Compose services in different projects share. |
 
 ## Databases

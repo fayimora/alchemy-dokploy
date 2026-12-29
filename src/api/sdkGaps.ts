@@ -16,6 +16,8 @@ import * as T from "@distilled.cloud/dokploy/Traits";
 //
 // - `projectIds` of `notification.update*`.
 // - `access` of `user.createApiKey`.
+// - The workload id of `schedule.create` and `schedule.update`. The SDK lists
+//   `applicationId` and `composeId`, and no database's id.
 // - The operation `previewDeployment.create`. With it goes the dependency on
 //   `@distilled.cloud/core`, which must stay at the SDK's own version.
 

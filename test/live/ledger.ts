@@ -135,6 +135,8 @@ export interface LedgerDatabase {
   readonly backupIds?: ReadonlyArray<string>;
   /** The volume backups the fixture made of the database, removed before it. */
   readonly volumeBackupIds?: ReadonlyArray<string>;
+  /** The schedules the fixture made in the database, removed before it. */
+  readonly scheduleIds?: ReadonlyArray<string>;
 }
 
 /** A Compose recorded before its delete, so that its containers are shown gone even after the row is. */
@@ -484,6 +486,8 @@ export interface FixtureLedger {
   readonly composeVolumeBackupAttempts: (composeId: string) => ReadonlyArray<string>;
   /** Record a backup the fixture made of the database, which the cleanup removes before it. */
   readonly noteBackup: (databaseId: string, backupId: string) => void;
+  /** Record a schedule the fixture made in the database, which the cleanup removes before it. */
+  readonly noteSchedule: (databaseId: string, scheduleId: string) => void;
   /** The certificate entry of `certificateId`, if one is listed. */
   readonly certificate: (certificateId: string) => LedgerCertificate | undefined;
   /** Record that a delete of the certificate was answered as {@link LedgerCertificate.removed} says. */
@@ -603,6 +607,17 @@ export const createLedger = (
       };
       write();
     },
+    noteSchedule: (databaseId, scheduleId) => {
+      ledger = {
+        ...ledger,
+        databases: ledger.databases.map((entry) =>
+          entry.databaseId !== databaseId || entry.scheduleIds?.includes(scheduleId) === true
+            ? entry
+            : { ...entry, scheduleIds: [...(entry.scheduleIds ?? []), scheduleId] },
+        ),
+      };
+      write();
+    },
     certificate: (certificateId) =>
       ledger.certificates.find((entry) => entry.certificateId === certificateId),
     noteCertificateRemoved: (certificateId) => {
@@ -704,6 +719,7 @@ const LedgerFile = Schema.Struct({
         volumeRemoveSent: Schema.optional(Schema.Boolean),
         backupIds: Schema.optional(Schema.Array(Schema.String)),
         volumeBackupIds: Schema.optional(Schema.Array(Schema.String)),
+        scheduleIds: Schema.optional(Schema.Array(Schema.String)),
       }),
     ),
   ),
@@ -866,6 +882,7 @@ const databaseIdentity = (entry: LedgerDatabase) =>
     entry.volumeRemoveSent ?? false,
     entry.backupIds ?? [],
     entry.volumeBackupIds ?? [],
+    entry.scheduleIds ?? [],
   ]);
 
 /** The name the sweep gives the ledger it writes, in every revision of it. */
@@ -1739,63 +1756,75 @@ export const fileJournal = (path: string): Journal => ({
 const noJournal: Journal = { note: () => Effect.void, consume: () => Effect.void };
 
 /**
- * A test database still has backups or volume backups that its ledger
- * entry does not record, or they could not be listed. Dokploy deletes them
- * with the database (`R/postgres.ts:324-337`, `db/schema/backups.ts:63-67`,
- * `db/schema/volume-backups.ts:46-48`, v0.31.4), so it was not removed.
+ * A test database still has backups, volume backups or schedules that its
+ * ledger entry does not record, or they could not be listed. Dokploy
+ * deletes them with the database (the `remove` of `R/postgres.ts`, and the
+ * `onDelete: "cascade"` of `db/schema/backups.ts`, `volume-backups.ts` and
+ * `schedule.ts`), so it was not removed.
  */
 export class DependentsRemain extends Data.TaggedError("DependentsRemain")<{
   readonly databaseId: string;
   readonly backupIds: ReadonlyArray<string>;
   readonly volumeBackupIds: ReadonlyArray<string>;
+  readonly scheduleIds: ReadonlyArray<string>;
 }> {
+  get ids() {
+    return [...this.backupIds, ...this.volumeBackupIds, ...this.scheduleIds].join(", ");
+  }
   override get message() {
-    const ids = [...this.backupIds, ...this.volumeBackupIds].join(", ");
-    return `The test database ${this.databaseId} still has backups or volume backups its ledger does not record (${ids}), which Dokploy would delete with it, so it was not removed and its record is kept. Check them, and remove them or the database by hand.`;
+    return `The test database ${this.databaseId} still has backups, volume backups or schedules its ledger does not record (${this.ids}), which Dokploy would delete with it, so it was not removed and its record is kept. Check them, and remove them or the database by hand.`;
   }
 }
 
 /**
- * Remove the backups and volume backups `entry` records, then fail with
- * {@link DependentsRemain} while any other is left. A listing that fails
- * fails this too, so nothing is removed on a guess.
+ * Remove the backups, volume backups and schedules `entry` records, then
+ * fail with {@link DependentsRemain} while any other is left. A listing
+ * that fails fails this too, so nothing is removed on a guess.
  */
 const dependentsCleared = (entry: LedgerDatabase) =>
   Effect.gen(function* () {
-    const list = Effect.all([
-      entry.engine === "redis"
-        ? Effect.succeed([] as Array<string>)
-        : Effect.map(DatabaseApi.backupsOf(entry.engine, entry.databaseId), (row) =>
-            row.backups.map((backup) => backup.backupId),
-          ),
-      VolumeBackupApi.idsOf(entry.engine, entry.databaseId),
-    ]);
-    let [backupIds, volumeBackupIds] = yield* list;
+    const list = Effect.all(
+      [
+        entry.engine === "redis"
+          ? Effect.succeed([] as Array<string>)
+          : Effect.map(DatabaseApi.backupsOf(entry.engine, entry.databaseId), (row) =>
+              row.backups.map((backup) => backup.backupId),
+            ),
+        VolumeBackupApi.idsOf(entry.engine, entry.databaseId),
+        ScheduleApi.idsOf(entry.engine, entry.databaseId),
+      ],
+      { concurrency: "unbounded" },
+    );
+    let [backupIds, volumeBackupIds, scheduleIds] = yield* list;
     const ownBackups = backupIds.filter((id) => entry.backupIds?.includes(id));
     const ownVolumeBackups = volumeBackupIds.filter((id) => entry.volumeBackupIds?.includes(id));
-    if (ownBackups.length + ownVolumeBackups.length > 0) {
+    const ownSchedules = scheduleIds.filter((id) => entry.scheduleIds?.includes(id));
+    if (ownBackups.length + ownVolumeBackups.length + ownSchedules.length > 0) {
       // A remove that failed, or whose answer was lost, shows in the list read after.
       yield* Effect.forEach(ownBackups, (id) => Effect.ignore(BackupApi.remove(id)));
       yield* Effect.forEach(ownVolumeBackups, (id) => Effect.ignore(VolumeBackupApi.remove(id)));
-      [backupIds, volumeBackupIds] = yield* list;
+      yield* Effect.forEach(ownSchedules, (id) => Effect.ignore(ScheduleApi.remove(id)));
+      [backupIds, volumeBackupIds, scheduleIds] = yield* list;
     }
-    if (backupIds.length + volumeBackupIds.length > 0) {
+    if (backupIds.length + volumeBackupIds.length + scheduleIds.length > 0) {
       return yield* new DependentsRemain({
         databaseId: entry.databaseId,
         backupIds,
         volumeBackupIds,
+        scheduleIds,
       });
     }
   });
 
 /**
  * Remove the jobs the entry records and check that no other is left, as
- * {@link dependentsCleared} does, then check the database's service as
- * {@link ownServiceOrNone} does and send its remove: Dokploy's remove takes
- * down the service of its name whoever owns it (`R/postgres.ts:324-337`,
- * v0.31.4), and deletes the database's backups with it. When the service
- * is its own and mounts its volume, `journal` records its id before the
- * remove is sent. Returns the entry to finish with, carrying that record.
+ * {@link dependentsCleared} does, before and after checking the database's
+ * service as {@link ownServiceOrNone} does, then send its remove: Dokploy's
+ * remove takes down the service of its name whoever owns it
+ * (`R/postgres.ts:324-337`, v0.31.4), and deletes the database's jobs with
+ * it. When the service is its own and mounts its volume, `journal` records
+ * its id before the remove is sent. Returns the entry to finish with,
+ * carrying that record.
  */
 const removeChecked = (entry: LedgerDatabase, placement: DockerApi.Placement, journal: Journal) =>
   Effect.gen(function* () {
@@ -1811,6 +1840,9 @@ const removeChecked = (entry: LedgerDatabase, placement: DockerApi.Placement, jo
       entry.volumeRemoveSent !== true
         ? { ...entry, volumeUser: service.id }
         : entry;
+    // Again, for one made during the Docker reads. The record below permits
+    // the volume's remove, so it waits until nothing withholds the database's.
+    yield* dependentsCleared(entry);
     if (finished.volumeUser !== entry.volumeUser) {
       yield* journal.note(entry.databaseId, finished.volumeUser!);
     }
@@ -2179,7 +2211,7 @@ const removeListedDatabase = (
             DependentsRemain: (error) =>
               Effect.fail(
                 refuse(
-                  `still has backups or volume backups the ledger does not record (${[...error.backupIds, ...error.volumeBackupIds].join(", ")}), which Dokploy would delete with it`,
+                  `still has backups, volume backups or schedules the ledger does not record (${error.ids}), which Dokploy would delete with it`,
                 ),
               ),
             "Dokploy.ServiceOwnershipUnclear": () =>
@@ -2230,15 +2262,15 @@ export const removeSweptDatabase = (
  * it: the service read here, or `serviceId`, the one the stack recorded
  * when the row is already gone. A row gone with no such record leaves the
  * volume to the ledger cleanup and fails with {@link VolumeOwnerUnrecorded}.
- * `jobs` are the backups and volume backups the test made of it, which go
- * first; any other keeps the row.
+ * `jobs` are the backups, volume backups and schedules the test made of it,
+ * which go first; any other keeps the row.
  */
 export const removeTestDatabase = (
   engine: DatabaseApi.Engine,
   databaseId: string,
   appName: string,
   serviceId?: string,
-  jobs: Pick<LedgerDatabase, "backupIds" | "volumeBackupIds"> = {},
+  jobs: Pick<LedgerDatabase, "backupIds" | "volumeBackupIds" | "scheduleIds"> = {},
 ) =>
   Effect.gen(function* () {
     const entry: LedgerDatabase = {
@@ -3776,6 +3808,27 @@ export const recordBackups = async (
     if (typeof backupId === "string" && typeof customName === "string" && tokens.has(customName)) {
       open.noteBackup(databaseId, backupId);
     }
+  }
+};
+
+/**
+ * Record in `open` the schedule a `schedule.create` answer made in a
+ * database `open` lists, against that database, before the answer reaches
+ * the provider. Its cleanup then deletes the schedule before the database;
+ * one it does not record keeps the database from being removed.
+ */
+export const recordScheduleCreate = async (
+  open: FixtureLedger,
+  procedure: string,
+  response: Response,
+) => {
+  if (procedure !== "schedule.create" || !response.ok) return;
+  const row = (await response.clone().json()) as Record<string, unknown>;
+  const databaseId = DatabaseApi.ENGINES.map((engine) => row[`${engine}Id`]).find(
+    (id) => typeof id === "string",
+  );
+  if (typeof databaseId === "string" && typeof row.scheduleId === "string") {
+    open.noteSchedule(databaseId, row.scheduleId);
   }
 };
 

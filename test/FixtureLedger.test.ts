@@ -19,7 +19,7 @@ import { MARKER_LABEL, serviceMarker, workloadMarker } from "../src/internal/Wor
 import { composeRow } from "./fakeCompose.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { pgRow } from "./fakePostgres.ts";
-import { scheduleRow } from "./fakeSchedule.ts";
+import { DATABASES, scheduleRow } from "./fakeSchedule.ts";
 import { blankRow } from "./fakeService.ts";
 import { REMOTE_VOLUME_WITNESS, REMOTE_WITNESS_LABEL, TestTargetRefused } from "./guard.ts";
 import {
@@ -37,6 +37,7 @@ import {
   noteBackupCreate,
   recordApplicationCreate,
   recordBackups,
+  recordScheduleCreate,
   recordCertificateCreate,
   recordCreate,
   recordRemove,
@@ -325,7 +326,7 @@ const fakeInstance = () => {
     filterFails: false,
     /** Whether a server's volume listing shows the witness volume, as one that answered does. */
     witness: true,
-    /** Schedule rows of applications, by id, and the ids Dokploy's process holds a job for. */
+    /** Schedule rows of applications and databases, by id, and the ids Dokploy's process holds a job for. */
     schedules: new Map<string, Record<string, any>>(),
     jobs: new Set<string>(),
     /** Whether `schedule.delete` answers `true` and keeps the row. */
@@ -565,6 +566,9 @@ const fakeInstance = () => {
           ? ok([...state.schedules.values()].filter((row) => row.applicationId === id))
           : refusal("schedule.list", 404, "Service not found");
       }
+      if (url.searchParams.get("scheduleType") === "postgres") {
+        return ok([...state.schedules.values()].filter((row) => row.postgresId === id));
+      }
       return ok(
         (state.composeDependents.schedules.get(id) ?? []).map((scheduleId) => ({ scheduleId })),
       );
@@ -580,6 +584,7 @@ const fakeInstance = () => {
             ? null
             : { applicationId: row.applicationId, serverId: application.serverId ?? null },
         compose: null,
+        ...Object.fromEntries(DATABASES.map((kind) => [kind, null])),
       });
     },
     "schedule.delete": (body) => {
@@ -4551,6 +4556,77 @@ describe("the checks before a test database's remove", () => {
     }),
   );
 
+  /** The enabled schedule `scheduleId` in the database `pg1`. */
+  const databaseSchedule = (scheduleId: string) =>
+    scheduleRow(
+      {
+        name: "tick",
+        cronExpression: "* * * * *",
+        command: "true",
+        scheduleType: "postgres",
+        postgresId: "pg1",
+      },
+      scheduleId,
+    );
+
+  it.live("records a schedule as its create answers, and deletes only that one on replay", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      withDatabaseService(fake);
+      for (const scheduleId of ["own", "other"]) {
+        fake.state.schedules.set(scheduleId, databaseSchedule(scheduleId));
+      }
+      const { dir, ...ledger } = ledgerOf("service-1", target, [database]);
+      const { path } = ledger;
+      const record = (procedure: string, row: object, init?: ResponseInit) =>
+        Effect.promise(() => recordScheduleCreate(ledger, procedure, Response.json(row, init)));
+      yield* record("schedule.create", databaseSchedule("own"));
+      // Only a create that was answered for a listed database counts.
+      yield* record("schedule.update", databaseSchedule("updated"));
+      yield* record("schedule.create", databaseSchedule("failed"), { status: 500 });
+      yield* record("schedule.create", { ...databaseSchedule("elsewhere"), postgresId: "pg9" });
+      expect(JSON.parse(readFileSync(path, "utf8")).databases).toEqual([
+        { ...database, scheduleIds: ["own"] },
+      ]);
+
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", databaseId: "pg1" });
+      expect(error.message).toContain("(other)");
+      expect(fake.bodies("schedule.delete")).toEqual([{ scheduleId: "own" }]);
+      expect(fake.count("postgres.remove")).toBe(0);
+      expect(readFileSync(path, "utf8")).toContain("pg1");
+
+      fake.state.schedules.clear();
+      fake.state.schedules.set("own", databaseSchedule("own"));
+      yield* run(fake, cleanLedgerFor(path, target));
+      const sent = fake.sent.map((call) => call.procedure);
+      expect(sent.lastIndexOf("schedule.delete")).toBeLessThan(sent.indexOf("postgres.remove"));
+      expect(fake.state.databases.has("pg1")).toBe(false);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("records no use of the volume when a schedule made meanwhile keeps the database", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      withDatabaseService(fake);
+      const { volumeUser: _, ...unrecorded } = database;
+      const { path } = ledgerOf("service-1", target, [unrecorded]);
+      fake.state.onRead = (procedure) => {
+        // The first check of the database lists its volume backups too, and
+        // the application's cleanup before it lists none.
+        if (procedure === "docker.getConfig" && fake.count("volumeBackups.list") > 0) {
+          fake.state.schedules.set("late", databaseSchedule("late"));
+        }
+      };
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", databaseId: "pg1" });
+      expect(error.message).toContain("(late)");
+      expect(fake.count("postgres.remove")).toBe(0);
+      expect(JSON.parse(readFileSync(path, "utf8")).databases).toEqual([unrecorded]);
+    }),
+  );
+
   it.live(
     "records a backup by its create's token as its database is read, and deletes it first on replay",
     () =>
@@ -4726,6 +4802,28 @@ describe("the checks before a test database's remove", () => {
       const entry = JSON.parse(readFileSync(path, "utf8")).databases[0];
       expect(entry.volumeUser).toBeUndefined();
       expect(entry.volumeRemoveSent).toBe(true);
+    }),
+  );
+
+  it.live("sweeps a database with its recorded schedule, and keeps one with any other", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.clear();
+      withDatabaseService(fake);
+      const { dir } = ledgerOf("service-1", target, [{ ...database, scheduleIds: ["own"] }]);
+      for (const scheduleId of ["own", "other"]) {
+        fake.state.schedules.set(scheduleId, databaseSchedule(scheduleId));
+      }
+      const plan = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+      const error = yield* Effect.flip(run(fake, sweepWorkloads(plan, { dir, target })));
+      expect(String(error)).toContain("(other)");
+      expect(fake.bodies("schedule.delete")).toEqual([{ scheduleId: "own" }]);
+      expect(fake.count("postgres.remove")).toBe(0);
+
+      fake.state.schedules.clear();
+      const again = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+      yield* run(fake, sweepWorkloads(again, { dir, target }));
+      expect(fake.state.databases.has("pg1")).toBe(false);
     }),
   );
 

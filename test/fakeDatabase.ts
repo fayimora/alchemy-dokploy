@@ -289,6 +289,8 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   const made = new Map<string, number>();
   /** Volume backup rows, which name their service by `<engine>Id`. */
   const volumeBackups: Array<{ volumeBackupId: string } & Record<string, unknown>> = [];
+  /** Schedule rows, which name their database the same way. */
+  const schedules: Array<{ scheduleId: string } & Record<string, unknown>> = [];
 
   const missing = (procedure: string) => refusal(procedure, 404, shape.notFound);
 
@@ -563,6 +565,11 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       const id = url.searchParams.get("id");
       return ok(volumeBackups.filter((row) => row[`${kind}Id`] === id));
     },
+    "schedule.list": (_body, url) => {
+      const kind = url.searchParams.get("scheduleType");
+      const id = url.searchParams.get("id");
+      return ok(schedules.filter((row) => row[`${kind}Id`] === id));
+    },
     "docker.getConfig": docker("docker.getConfig", EMPTY, (serverId, url) => {
       const asked = url.searchParams.get("containerId") ?? "";
       if (asked === "dokploy-network") {
@@ -744,6 +751,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     made.clear();
     volumes.clear();
     volumeBackups.length = 0;
+    schedules.length = 0;
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     Object.assign(state, {
@@ -772,6 +780,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     intercepts,
     usedPorts,
     volumeBackups,
+    schedules,
     state,
     writes,
     deploy,

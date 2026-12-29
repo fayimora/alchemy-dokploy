@@ -4,7 +4,9 @@ import * as DokploySchedule from "@distilled.cloud/dokploy/schedule";
 import { Data, Effect, Schema } from "effect";
 import { missingApplication } from "./application.ts";
 import { missingCompose } from "./compose.ts";
-import { mutation, query, whenNotFound } from "./operation.ts";
+import { ID_FIELDS, markedPlaceOf, missingDatabase, type DatabaseKind } from "./database.ts";
+import { IdsOf, mutation, query, whenNotFound } from "./operation.ts";
+import { withUnlisted } from "./sdkGaps.ts";
 
 /** No schedule with this id exists in the caller's organization. */
 export class ScheduleNotFound extends Data.TaggedError("Dokploy.ScheduleNotFound")<{
@@ -21,12 +23,24 @@ export class ScheduleNotFound extends Data.TaggedError("Dokploy.ScheduleNotFound
 const missingSchedule = (scheduleId: string) =>
   whenNotFound(/^Schedule not found$/, () => new ScheduleNotFound({ scheduleId }));
 
-/** What a schedule runs in: an application's container, or a Compose service's. */
-export type ScheduleKind = "application" | "compose";
+/** What a schedule runs in: the container of an application, a Compose service or a database. */
+export type ScheduleKind = "application" | "compose" | DatabaseKind;
 
-/** A missing application or Compose answers "Service not found", as on their own routes. */
+/** The column of a schedule that names its workload, by kind. */
+export const WORKLOAD_IDS = {
+  application: "applicationId",
+  compose: "composeId",
+  ...ID_FIELDS,
+  libsql: "libsqlId",
+} as const satisfies Record<ScheduleKind, string>;
+
+/** The same "Service not found" 404 as on the workload's own routes. */
 const missingWorkload = (kind: ScheduleKind, id: string) =>
-  kind === "application" ? missingApplication(id) : missingCompose(id);
+  kind === "application"
+    ? missingApplication(id)
+    : kind === "compose"
+      ? missingCompose(id)
+      : missingDatabase(kind, id);
 
 /**
  * A schedule row as `schedule.create`, `schedule.list` and `schedule.one`
@@ -46,6 +60,12 @@ export const ScheduleRow = Schema.Struct({
   command: Schema.String,
   applicationId: Schema.NullOr(Schema.String),
   composeId: Schema.NullOr(Schema.String),
+  postgresId: Schema.NullOr(Schema.String),
+  mysqlId: Schema.NullOr(Schema.String),
+  mariadbId: Schema.NullOr(Schema.String),
+  mongoId: Schema.NullOr(Schema.String),
+  redisId: Schema.NullOr(Schema.String),
+  libsqlId: Schema.NullOr(Schema.String),
   /**
    * The schedule's own server, apart from its workload's. Dokploy sets it
    * for host scripts, and an earlier release also took it for a workload's.
@@ -63,7 +83,7 @@ const NestedWorkload = Schema.NullOr(Schema.Struct({ serverId: Schema.NullOr(Sch
 
 /**
  * A schedule row as `schedule.one` answers it, with the server its
- * application or Compose runs on, which Dokploy's tick and delete use
+ * workload runs on, which Dokploy's tick and delete use
  * (`findScheduleById` in `packages/server/src/services/schedule.ts`;
  * fixture `compose/schedules/schedule.one.application.json`).
  */
@@ -71,6 +91,12 @@ export const ScheduleDetail = Schema.Struct({
   ...ScheduleRow.fields,
   application: NestedWorkload,
   compose: NestedWorkload,
+  postgres: NestedWorkload,
+  mysql: NestedWorkload,
+  mariadb: NestedWorkload,
+  mongo: NestedWorkload,
+  redis: NestedWorkload,
+  libsql: NestedWorkload,
 });
 export type ScheduleDetail = typeof ScheduleDetail.Type;
 
@@ -81,28 +107,26 @@ export interface ScheduleWrite {
   readonly command: string;
   readonly shellType: "sh" | "bash";
   readonly scheduleType: ScheduleKind;
-  readonly applicationId?: string;
-  readonly composeId?: string;
+  /** The workload's id, sent as the one `WORKLOAD_IDS` names for the kind. */
+  readonly workloadId: string;
+  /** For a Compose, the service the command runs in. */
   readonly serviceName?: string;
   /** `null` clears it: Dokploy then runs the schedule in UTC. */
   readonly timezone: string | null;
   readonly enabled: boolean;
 }
 
-/** The workload id of a write, for its not-found rule. */
-const workloadId = (input: ScheduleWrite) => input.applicationId ?? input.composeId ?? "";
+/** The fields as Dokploy takes them. The SDK does not list a database's id. */
+const writeBody = ({ workloadId, ...fields }: ScheduleWrite) =>
+  withUnlisted(fields, { [WORKLOAD_IDS[fields.scheduleType]]: workloadId });
 
 /**
  * Create a schedule. Dokploy generates `appName`, and registers a job only
  * for an enabled row. Sent once, never retried.
  */
 export const create = (input: ScheduleWrite) =>
-  DokploySchedule.createSchedule(input).pipe(
-    mutation(
-      "schedule.create",
-      ScheduleRow,
-      missingWorkload(input.scheduleType, workloadId(input)),
-    ),
+  DokploySchedule.createSchedule(writeBody(input)).pipe(
+    mutation("schedule.create", ScheduleRow, missingWorkload(input.scheduleType, input.workloadId)),
   );
 
 /**
@@ -123,9 +147,9 @@ export const one = (scheduleId: string) =>
  * `schedule.update.command.json`). It cancels the row's job, then
  * registers a new one when the row is enabled. The answer is not kept.
  */
-export const update = (input: ScheduleWrite & { readonly scheduleId: string }) =>
-  DokploySchedule.updateSchedule(input).pipe(
-    mutation("schedule.update", Schema.Unknown, missingSchedule(input.scheduleId)),
+export const update = (scheduleId: string, input: ScheduleWrite) =>
+  DokploySchedule.updateSchedule({ scheduleId, ...writeBody(input) }).pipe(
+    mutation("schedule.update", Schema.Unknown, missingSchedule(scheduleId)),
     Effect.asVoid,
   );
 
@@ -152,22 +176,33 @@ const ComposeTarget = Schema.Struct({
 });
 
 /**
- * The server an application or a Compose runs on, `null` for the Dokploy
- * server itself, and the field that holds its ownership marker: the Swarm
- * labels of an application, the description of a Compose. Nothing else of
- * the row is decoded: it holds the env.
+ * The server a workload runs on, `null` for the Dokploy server itself, and
+ * the field that holds its ownership marker: the Swarm labels of an
+ * application or a database, the description of a Compose. Nothing else of
+ * the row is decoded: it holds the env, and a database's password.
  */
 export const workload = (kind: ScheduleKind, id: string) =>
   kind === "application"
     ? DokployApplication.getApplication({ applicationId: id }).pipe(
         query("application.one", ApplicationTarget, missingApplication(id)),
       )
-    : DokployCompose.getCompose({ composeId: id }).pipe(
-        query("compose.one", ComposeTarget, missingCompose(id)),
-      );
+    : kind === "compose"
+      ? DokployCompose.getCompose({ composeId: id }).pipe(
+          query("compose.one", ComposeTarget, missingCompose(id)),
+        )
+      : markedPlaceOf(kind, id);
 
-/** The schedules that run in an application's or a Compose's containers. */
+/** The schedules that run in a workload's containers. */
 export const list = (kind: ScheduleKind, id: string) =>
   DokploySchedule.listSchedules({ id, scheduleType: kind }).pipe(
     query("schedule.list", Schema.Array(ScheduleRow), missingWorkload(kind, id)),
+  );
+
+/**
+ * The ids of the schedules that run in a workload's containers, and nothing
+ * else of them: a row holds its command, and a Compose's nests its env.
+ */
+export const idsOf = (kind: ScheduleKind, id: string) =>
+  DokploySchedule.listSchedules({ id, scheduleType: kind }).pipe(
+    query("schedule.list", IdsOf("scheduleId"), missingWorkload(kind, id)),
   );

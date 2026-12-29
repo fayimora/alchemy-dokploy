@@ -10,12 +10,13 @@ import { MySQL, MySQLProvider } from "../src/MySQL.ts";
 import { Postgres, PostgresProvider, type PostgresAttributes } from "../src/Postgres.ts";
 import { Redis, RedisProvider } from "../src/Redis.ts";
 import { databaseTest } from "./databaseProvider.ts";
+import { refusal } from "./fakeDokploy.ts";
 import { fakePostgres, pgRow } from "./fakePostgres.ts";
 import { noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
 
-// A database's delete refuses while backups or volume backups still
-// reference it, since Dokploy deletes them with it. Each engine's resource
-// is driven by the Alchemy engine against the fake Dokploy of
+// A database's delete refuses while backups, volume backups or schedules
+// still reference it, since Dokploy deletes them with it. Each engine's
+// resource is driven by the Alchemy engine against the fake Dokploy of
 // `fakeDatabase.ts`; nuke goes through the delete hook with `force`.
 
 const password = Redacted.make("canarypassword0123456789");
@@ -108,7 +109,13 @@ describe.each(ENGINES)("$engine destroy", ({ engine, suite, declare }) => {
 
       const error = yield* destroyFailure(stack);
       expect(error).toBeInstanceOf(DatabaseHasDependents);
-      expect(error).toMatchObject({ engine, databaseId, backupIds: [], volumeBackupIds: ["vb-1"] });
+      expect(error).toMatchObject({
+        engine,
+        databaseId,
+        backupIds: [],
+        volumeBackupIds: ["vb-1"],
+        scheduleIds: [],
+      });
       expect(error.message).toContain("1 volume backups (vb-1)");
       expect(fake.writes()).not.toContain(`${engine}.remove`);
       expect(fake.rows.has(databaseId)).toBe(true);
@@ -116,6 +123,103 @@ describe.each(ENGINES)("$engine destroy", ({ engine, suite, declare }) => {
       fake.volumeBackups.length = 0;
       yield* stack.destroy();
       expect(fake.rows.has(databaseId)).toBe(false);
+    }),
+  );
+
+  test.provider("refuses while a schedule runs in the database, not one in another", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const db = (yield* stack.deploy(declare() as never)) as Record<string, string>;
+      const databaseId = db[idField]!;
+      const other = { scheduleId: "sch-other", [idField]: "someone-else" };
+      fake.schedules.push({ scheduleId: "sch-1", [idField]: databaseId }, other);
+
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseHasDependents",
+        engine,
+        databaseId,
+        backupIds: [],
+        volumeBackupIds: [],
+        scheduleIds: ["sch-1"],
+        nuke: false,
+      });
+      expect(error.message).toContain("1 schedules (sch-1), which Dokploy would delete with it");
+      expect(error.message).toContain("Destroy them, or delete them in the dashboard, first.");
+      expect(fake.writes()).not.toContain(`${engine}.remove`);
+      expect(fake.rows.has(databaseId)).toBe(true);
+
+      fake.schedules.splice(0, 2, other);
+      yield* stack.destroy();
+      expect(fake.rows.has(databaseId)).toBe(false);
+    }),
+  );
+
+  test.provider("refuses for a schedule made while the service is read", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const db = (yield* stack.deploy(declare() as never)) as Record<string, string>;
+      const databaseId = db[idField]!;
+      fake.intercepts["docker.getConfig"] = (_body, _url, real) => {
+        if (fake.schedules.length === 0) {
+          fake.schedules.push({ scheduleId: "sch-late", [idField]: databaseId });
+        }
+        return real();
+      };
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.DatabaseHasDependents",
+        scheduleIds: ["sch-late"],
+      });
+      expect(fake.writes()).not.toContain(`${engine}.remove`);
+      delete fake.intercepts["docker.getConfig"];
+      fake.schedules.length = 0;
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider(
+    "refuses once another service takes its name while the dependents are read",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare() as never);
+        const [service] = fake.services.values();
+        const own = service!.inspect;
+        // The first check of the dependents comes before the service's, and
+        // the second after it.
+        fake.intercepts["volumeBackups.list"] = (_body, _url, real) => {
+          const inspect = structuredClone(own);
+          inspect.ID = "another-service";
+          inspect.Spec.TaskTemplate.ContainerSpec.Labels = {};
+          service!.inspect = inspect;
+          return real();
+        };
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.ServiceOwnershipUnclear",
+        });
+        expect(fake.writes()).not.toContain(`${engine}.remove`);
+        delete fake.intercepts["volumeBackups.list"];
+        service!.inspect = own;
+        yield* stack.destroy();
+      }),
+  );
+
+  test.provider("names an unsupported release before it lists what the release refuses", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare() as never);
+      fake.state.version = "v0.32.0";
+      // v0.32.0 has no schedules in databases, so it refuses the type.
+      fake.intercepts["schedule.list"] = () =>
+        refusal("schedule.list", 400, "Input validation failed");
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.UnsupportedDokployVersion",
+        version: "v0.32.0",
+      });
+      expect(fake.writes()).not.toContain(`${engine}.remove`);
+      delete fake.intercepts["schedule.list"];
+      fake.state.version = "v0.32.1";
+      yield* stack.destroy();
     }),
   );
 
@@ -195,6 +299,35 @@ describe("nuke", () => {
 
       row.backups = [];
       fake.volumeBackups.length = 0;
+      yield* nuke;
+      expect(fake.rows.has("pg1")).toBe(false);
+    }),
+  );
+
+  it.effect("refuses a listed database that has a schedule, which it cannot find itself", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.rows.set(
+        "pg1",
+        pgRow({
+          postgresId: "pg1",
+          appName: output.appName,
+          labelsSwarm: { "run.alchemy.owner": output.markerValue! },
+        }),
+      );
+      fake.schedules.push({ scheduleId: "sch-1", postgresId: "pg1" });
+
+      const error = yield* Effect.flip(nuke);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseHasDependents",
+        scheduleIds: ["sch-1"],
+        nuke: true,
+      });
+      expect(error.message).toContain("Nuke cannot find schedules");
+      expect(error.message).toContain("alchemy destroy");
+      expect(fake.rows.has("pg1")).toBe(true);
+
+      fake.schedules.length = 0;
       yield* nuke;
       expect(fake.rows.has("pg1")).toBe(false);
     }),

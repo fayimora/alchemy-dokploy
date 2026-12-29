@@ -1,10 +1,10 @@
 # `Dokploy.Schedule`
 
-A cron job that Dokploy runs in a container of an application or of one Compose service. The job runs where the workload runs, on the Dokploy server or a remote server registered with [`Dokploy.Server`](server.md).
+A cron job that Dokploy runs in a container of an application, of one Compose service, or of a database. The job runs where the workload runs, on the Dokploy server or a remote server registered with [`Dokploy.Server`](server.md).
 
 ```ts
 yield* Dokploy.Schedule("Cleanup", {
-  workload: { composeId: web.composeId, service: "web" }, // or { applicationId }
+  workload: { composeId: web.composeId, service: "web" }, // or { applicationId }, { postgresId }
   cron: "0 3 * * *",
   timezone: "Europe/Berlin", // default UTC
   command: "rm -rf /tmp/cache/*",
@@ -15,6 +15,22 @@ yield* Dokploy.Schedule("Cleanup", {
 ```
 
 ## Props
+
+`workload` names one of these:
+
+- `{ applicationId }` for an application.
+- `{ composeId, service }` for one service of a Compose.
+- `{ postgresId }`, `{ mysqlId }`, `{ mariadbId }`, `{ mongoId }`, `{ redisId }`, or `{ libsqlId }` for a database.
+
+A command in a database's container can use the client in its image, such as `psql`:
+
+```ts
+yield* Dokploy.Schedule("Vacuum", {
+  workload: { postgresId: db.postgresId },
+  cron: "0 4 * * 0",
+  command: "psql -U app -d app -c 'vacuum analyze'",
+});
+```
 
 The provider checks `cron` before any request, by the rules that Dokploy uses to save and run it. It also refuses `H`, which Dokploy accepts.
 
@@ -39,7 +55,7 @@ If an expression restricts both the day of month and the day of week, Dokploy ru
 | `scheduleId` | The schedule's id. |
 | `appName` | The schedule's generated name in Dokploy. |
 | `name` | The schedule's display name. |
-| `workload` | The application or Compose service that runs the job. |
+| `workload` | The application, Compose service, or database that runs the job. |
 | `cron`, `timezone` | The expression and time zone. |
 | `command`, `shell` | The command and shell. |
 | `enabled` | Whether Dokploy runs the job. |
@@ -72,7 +88,7 @@ That read shows the configuration that Dokploy saved, not a running job, because
 
 ## Remote servers
 
-A schedule has no `serverId` prop. Dokploy keeps the jobs in the Dokploy panel's memory. At each tick, Dokploy v0.31.4 uses SSH to run `docker exec` in the running container of a remote workload. Dokploy keeps each run's log under `/etc/dokploy/schedules/<appName>` on that server. See `packages/server/src/utils/schedules/utils.ts:59-109` and `packages/server/src/services/deployment.ts:448-505`.
+A schedule has no `serverId` prop. Dokploy keeps the jobs in the Dokploy panel's memory. At each tick, Dokploy uses SSH to run `docker exec` in the running container of a remote workload. Dokploy keeps each run's log under `/etc/dokploy/schedules/<appName>` on that server. See `runCommand` in `packages/server/src/utils/schedules/utils.ts` and `createDeploymentSchedule` in `packages/server/src/services/deployment.ts`.
 
 ### Placement checks
 
@@ -107,7 +123,7 @@ For a create whose first full write did not land:
 
 ### Server overrides
 
-Dokploy v0.31.4 accepted a `serverId` on any schedule update, and v0.32.0 still accepts one on a create. The delete removes the log folder on that server before it removes the folder on the workload's server. See `packages/server/src/services/schedule.ts:142-160`.
+Dokploy v0.31.4 accepted a `serverId` on a schedule in a workload. Dokploy v0.32.0 and later refuse one, but a row from before can still hold it. The delete removes the log folder on that server, and leaves the one on the workload's server. See `deleteSchedule` in `packages/server/src/services/schedule.ts`.
 
 The provider never sets the override. A row that names its own server fails every write or delete with `ScheduleServerOverridden`, including destroy. The error names the server, and the provider sends nothing. Dokploy v0.32.0 does not let an update change the field. Delete the schedule in the dashboard, which also removes its log folder on that server. The next deploy makes the schedule again.
 
@@ -126,7 +142,7 @@ These cases fail with `ScheduleUnsupported`:
 | Reason | Case |
 |---|---|
 | `adoption` | A `scheduleId` prop. You cannot adopt an existing schedule. |
-| `unmanaged` | A workload with no Alchemy ownership marker for its own id. The provider accepts an application or Compose from this stack or another Alchemy stack. It refuses one made by hand. |
+| `unmanaged` | A workload with no Alchemy ownership marker for its own id. The provider accepts an application, Compose, or database from this stack or another Alchemy stack. It refuses one made by hand. |
 
 The reason `remote-server` stays in the type so that code that handles it still compiles. The provider never raises that reason.
 
@@ -138,11 +154,12 @@ The provider does not support host scripts. Dokploy calls these the `server` and
 - The workload must still run where state records. Destroy checks the placement as it does for a write. The checks can fail with `ScheduleWorkloadMoved`, `ScheduleServerOverridden`, or `WorkloadServerUnusable`.
 - Dokploy answers `true` to a delete for any id. A schedule that still answers after the delete therefore fails with `ScheduleDeleteUnconfirmed`.
 - A schedule that its workload took with it counts as deleted.
-- Dokploy deletes the log folder on the workload's remote server over SSH. If Dokploy cannot reach that server, the delete fails and keeps the schedule. See `packages/server/src/services/schedule.ts:142-171`.
+- A database refuses its own destroy with `DatabaseHasDependents` while a schedule still runs in it. A stack that declares both deletes the schedule first.
+- Dokploy deletes the log folder on the workload's remote server over SSH. If Dokploy cannot reach that server, the delete fails and keeps the schedule. See `deleteSchedule` in `packages/server/src/services/schedule.ts`.
 
 ## Workload changes
 
-A schedule never moves. A change of `workload` to another application, Compose, or service replaces the schedule.
+A schedule never moves. A change of `workload` to another application, Compose, service, or database replaces the schedule.
 
 - The provider deletes the old schedule, and shows it gone, before it creates the new schedule. The two schedules never both run, even when the run stops in between. In that case, no schedule exists until the next deploy.
 - Before the delete, the provider refuses props that would fail. It also refuses a workload that no Alchemy stack manages. A workload on a server that the schedule cannot use fails with `WorkloadServerUnusable`.
@@ -156,4 +173,4 @@ A schedule under `RemovalPolicy.retain()` cannot move to another workload, becau
 
 ## Nuke
 
-For `alchemy unsafe nuke`, `list` returns nothing. A schedule has no field for the ownership marker, so nuke cannot tell which schedules a stack created. Destroy the stacks that declare them, or delete them in the dashboard. Nuke of the application or Compose also removes its schedules.
+For `alchemy unsafe nuke`, `list` returns nothing. A schedule has no field for the ownership marker, so nuke cannot tell which schedules a stack created. Destroy the stacks that declare them, or delete them in the dashboard. Nuke of an application also removes its schedules. Nuke refuses a Compose or a database that still has one, with `ComposeHasDependents` or `DatabaseHasDependents`. See [Remove the blockers](../../guides/run-alchemy-nuke-safely.md#remove-the-blockers).

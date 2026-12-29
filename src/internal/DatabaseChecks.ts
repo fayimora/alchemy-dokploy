@@ -807,26 +807,34 @@ export class DatabasePasswordUnsettled extends Data.TaggedError(
 }
 
 /**
- * Backups or volume backups still reference the database, and Dokploy
- * would delete them with it, leaving a volume backup's job registered.
- * Nothing was deleted.
+ * Backups, volume backups or schedules still reference the database, and
+ * Dokploy would delete them with it, leaving a volume backup's job
+ * registered. Nothing was deleted.
  */
 export class DatabaseHasDependents extends Data.TaggedError("Dokploy.DatabaseHasDependents")<{
   readonly engine: DatabaseKind;
   readonly databaseId: string;
   readonly backupIds: ReadonlyArray<string>;
   readonly volumeBackupIds: ReadonlyArray<string>;
+  readonly scheduleIds: ReadonlyArray<string>;
+  /** Whether nuke asked for the delete. It finds no schedule, so it deletes none first. */
+  readonly nuke: boolean;
 }> {
   override get message() {
     const listed = [
       ["backups", this.backupIds],
       ["volume backups", this.volumeBackupIds],
+      ["schedules", this.scheduleIds],
     ] as const;
     const parts = listed
       .filter(([, ids]) => ids.length > 0)
       .map(([what, ids]) => `${ids.length} ${what} (${ids.join(", ")})`)
       .join(" and ");
-    return `The ${this.engine} database ${this.databaseId} still has ${parts}, which Dokploy would delete with it, so nothing was deleted. Destroy them, or delete them in the dashboard, first.`;
+    const advice =
+      this.nuke && this.scheduleIds.length > 0
+        ? "Nuke cannot find schedules, because Dokploy has no field to mark them with. Destroy the stack that made them with alchemy destroy, or delete them in the dashboard, first."
+        : "Destroy them, or delete them in the dashboard, first.";
+    return `The ${this.engine} database ${this.databaseId} still has ${parts}, which Dokploy would delete with it, so nothing was deleted. ${advice}`;
   }
 }
 

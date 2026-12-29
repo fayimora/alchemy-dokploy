@@ -7,15 +7,15 @@ import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
-// A Dokploy instance that keeps schedules, and the applications and
-// Compose services they run in, in memory, and answers as Dokploy v0.32.1
-// does (`probes/fixtures/compose/schedules/`, `routers/schedule.ts`,
-// `services/schedule.ts`). Like Dokploy's process, it keeps a job for each
+// A Dokploy instance that keeps schedules, and the applications, Compose
+// services and databases they run in, in memory, and answers as Dokploy
+// v0.32.1 does (`probes/fixtures/compose/schedules/`,
+// `routers/schedule.ts`, `services/schedule.ts`). Like Dokploy's process, it keeps a job for each
 // enabled row: a create registers one only for an enabled row, an update
 // cancels the row's job and registers it again while enabled, and a
 // delete cancels it. A tick runs every job where Dokploy runs it: on the
 // server its workload runs on at that moment, read from the workload
-// (`utils/schedules/utils.ts:59-109`). Remote servers answer
+// (`runCommand` in `utils/schedules/utils.ts`). Remote servers answer
 // `server.one` and `cluster.getNodes`. Every request is recorded.
 
 export const ENVIRONMENT_ID = "e1";
@@ -28,6 +28,12 @@ const fixture = (name: string) =>
     ),
   ).sample;
 
+/** The databases a schedule can run in (`databaseScheduleTypes` in `db/schema/schedule.ts`). */
+export const DATABASES = ["postgres", "mysql", "mariadb", "mongo", "redis", "libsql"] as const;
+type Database = (typeof DATABASES)[number];
+/** Everything a schedule can run in; a row names one by its `<kind>Id`. */
+const SERVICES = ["application", "compose", ...DATABASES] as const;
+
 /** A schedule row as Dokploy stores it, without its relations. */
 export type ScheduleRecord = Record<string, any> & {
   scheduleId: string;
@@ -38,7 +44,7 @@ export type ScheduleRecord = Record<string, any> & {
   enabled: boolean;
 };
 
-/** An application or a Compose a schedule can run in. */
+/** An application, a Compose or a database a schedule can run in. */
 export interface Workload {
   readonly serverId: string | null;
   /** The env `schedule.one` nests in plain text. */
@@ -81,8 +87,7 @@ export const scheduleRow = (body: Record<string, any>, scheduleId: string): Sche
   shellType: "bash",
   scheduleType: "application",
   script: null,
-  applicationId: null,
-  composeId: null,
+  ...Object.fromEntries(SERVICES.map((kind) => [`${kind}Id`, null])),
   serverId: null,
   organizationId: null,
   enabled: true,
@@ -102,6 +107,10 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
   const schedules = new Map<string, ScheduleRecord>();
   const applications = new Map<string, Workload>();
   const composes = new Map<string, Workload>();
+  const databases = Object.fromEntries(
+    DATABASES.map((kind) => [kind, new Map<string, Workload>()]),
+  ) as Record<Database, Map<string, Workload>>;
+  const workloads = { application: applications, compose: composes, ...databases };
   const servers = new Map<string, ServerHost>();
   const runs: Array<Run> = [];
   const intercepts: Record<string, Intercept> = {};
@@ -147,6 +156,27 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
               composeId: row.composeId,
               composeFile: `services: {}\n# ${composes.get(row.composeId)?.env}`,
             }),
+      // Only a database's names, server, environment and organization.
+      ...Object.fromEntries(
+        DATABASES.map((kind) => {
+          const id = row[`${kind}Id`];
+          const database = databases[kind].get(id);
+          return [
+            kind,
+            database === undefined
+              ? null
+              : {
+                  name: id,
+                  appName: `${id}-x1y2z3`,
+                  serverId: database.serverId,
+                  environment: {
+                    environmentId: ENVIRONMENT_ID,
+                    project: { organizationId: "org-1" },
+                  },
+                },
+          ];
+        }),
+      ),
       server: null,
     };
   };
@@ -163,12 +193,12 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
             [key]: url.searchParams.get(key),
             serverId: workload.serverId,
             env: workload.env,
-            ...(key === "applicationId"
-              ? {
+            ...(key === "composeId"
+              ? { description: workload.marker ?? null }
+              : {
                   labelsSwarm:
                     workload.marker === undefined ? null : { [MARKER_LABEL]: workload.marker },
-                }
-              : { description: workload.marker ?? null }),
+                }),
           });
     };
 
@@ -176,14 +206,12 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     "schedule.create": (body) => {
       const refused = invalidInput("schedule.create", body);
       if (refused !== undefined) return refused;
-      const targets = ["application", "compose", "server"].filter((kind) => body[`${kind}Id`]);
+      const targets = [...SERVICES, "server"].filter((kind) => body[`${kind}Id`]);
       if (targets.length !== 1 || targets[0] !== body.scheduleType) {
         return refusal("schedule.create", 400, "Invalid schedule target");
       }
-      const serviceId = body.applicationId ?? body.composeId;
-      if (!applications.has(serviceId) && !composes.has(serviceId)) {
-        return missingService("schedule.create");
-      }
+      const type = body.scheduleType as (typeof SERVICES)[number];
+      if (!workloads[type].has(body[`${type}Id`])) return missingService("schedule.create");
       const { scheduleId: _, ...fields } = body;
       const row = scheduleRow(fields, `sch${++state.ids}`);
       schedules.set(row.scheduleId, row);
@@ -200,7 +228,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
       const { scheduleId, ...fields } = body;
       const row = schedules.get(scheduleId);
       if (row === undefined) return missingSchedule("schedule.update");
-      const target = ["scheduleType", "applicationId", "composeId", "serverId"];
+      const target = ["scheduleType", "serverId", ...SERVICES.map((kind) => `${kind}Id`)];
       if (target.some((key) => fields[key] !== undefined && (fields[key] || null) !== row[key])) {
         return refusal("schedule.update", 400, "The target of a schedule cannot be changed");
       }
@@ -217,13 +245,11 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     },
     "schedule.list": (_body, url) => {
       const id = url.searchParams.get("id") ?? "";
-      const type = url.searchParams.get("scheduleType");
-      const map = type === "application" ? applications : composes;
-      if (!map.has(id)) return missingService("schedule.list");
-      const key = type === "application" ? "applicationId" : "composeId";
+      const type = url.searchParams.get("scheduleType") as (typeof SERVICES)[number];
+      if (!workloads[type].has(id)) return missingService("schedule.list");
       return ok(
         [...schedules.values()]
-          .filter((row) => row[key] === id)
+          .filter((row) => row[`${type}Id`] === id)
           .map((row) => ({ ...row, deployments: [] })),
       );
     },
@@ -259,6 +285,12 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     },
     "application.one": workloadOne(applications, "applicationId", "application.one"),
     "compose.one": workloadOne(composes, "composeId", "compose.one"),
+    ...Object.fromEntries(
+      DATABASES.map((kind) => [
+        `${kind}.one`,
+        workloadOne(databases[kind], `${kind}Id`, `${kind}.one`),
+      ]),
+    ),
     "environment.one": () =>
       ok({
         environmentId: ENVIRONMENT_ID,
@@ -347,10 +379,8 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
   const tick = () => {
     const made = [...jobs].map((scheduleId) => {
       const row = schedules.get(scheduleId)!;
-      const workload =
-        row.applicationId !== null
-          ? applications.get(row.applicationId)
-          : composes.get(row.composeId ?? "");
+      const type = row.scheduleType as (typeof SERVICES)[number];
+      const workload = workloads[type].get(row[`${type}Id`]);
       return { scheduleId, serverId: workload?.serverId ?? null };
     });
     runs.push(...made);
@@ -359,8 +389,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
   /** Forget every row, workload, server, job, run, request and intercept, as a fresh instance. */
   const reset = () => {
     schedules.clear();
-    applications.clear();
-    composes.clear();
+    for (const map of Object.values(workloads)) map.clear();
     servers.clear();
     runs.length = 0;
     jobs.clear();
@@ -373,6 +402,7 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     schedules,
     applications,
     composes,
+    databases,
     servers,
     jobs,
     runs,

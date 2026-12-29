@@ -43,4 +43,4 @@ The same [remote server rules as MySQL](mysql.md#remote-servers) apply to `serve
 
 ## Destroy
 
-The [shared destroy rules](postgres.md#destroy) apply to both database backups and volume backups.
+The [shared destroy rules](postgres.md#destroy) apply to database backups, volume backups, and schedules.

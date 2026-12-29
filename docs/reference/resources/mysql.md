@@ -62,4 +62,4 @@ On a remote server, Dokploy runs `changePassword` in the container as root with 
 
 ## Destroy
 
-The [shared destroy rules](postgres.md#destroy) apply to both database backups and volume backups.
+The [shared destroy rules](postgres.md#destroy) apply to database backups, volume backups, and schedules.

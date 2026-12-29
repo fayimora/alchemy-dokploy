@@ -5,7 +5,7 @@ import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Effect, Layer, Redacted } from "effect";
+import { Cause, Effect, Layer, Redacted } from "effect";
 import { Target } from "../src/internal/Target.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { LibSQL, LibSQLProvider, type LibSQLProps } from "../src/LibSQL.ts";
@@ -229,6 +229,13 @@ const props = (change: Partial<LibSQLProps> = {}): LibSQLProps => ({
 });
 
 const declare = (change: Partial<LibSQLProps> = {}) => LibSQL("Db", props(change));
+
+/** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
+const destroyFailure = (stack: Test.ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
 
 const recorded = (stack: Test.ScratchStack) =>
   Effect.gen(function* () {
@@ -459,6 +466,79 @@ describe("LibSQL", () => {
       expect(writes()).toHaveLength(before);
       expect(rows.has(db.libsqlId)).toBe(true);
     }),
+  );
+
+  test.provider("refuses its delete while a schedule runs in it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { libsqlId } = yield* stack.deploy(declare());
+      fake.schedules.push(
+        { scheduleId: "sch-1", libsqlId },
+        { scheduleId: "sch-other", libsqlId: "someone-else" },
+      );
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseHasDependents",
+        engine: "libsql",
+        databaseId: libsqlId,
+        backupIds: [],
+        volumeBackupIds: [],
+        scheduleIds: ["sch-1"],
+      });
+      expect(error.message).toContain("1 schedules (sch-1), which Dokploy would delete with it");
+      expect(writes()).not.toContain("libsql.remove");
+      expect(rows.has(libsqlId)).toBe(true);
+
+      fake.schedules.splice(0, 1);
+      yield* stack.destroy();
+      expect(rows.has(libsqlId)).toBe(false);
+    }),
+  );
+
+  test.provider("refuses its delete for a schedule made while its service is read", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { libsqlId } = yield* stack.deploy(declare());
+      fake.intercepts["docker.getConfig"] = (_body, _url, real) => {
+        if (fake.schedules.length === 0) fake.schedules.push({ scheduleId: "sch-late", libsqlId });
+        return real();
+      };
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.DatabaseHasDependents",
+        scheduleIds: ["sch-late"],
+      });
+      expect(writes()).not.toContain("libsql.remove");
+      delete fake.intercepts["docker.getConfig"];
+      fake.schedules.length = 0;
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider(
+    "refuses its delete once another service takes its name while the dependents are read",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        const [service] = fake.services.values();
+        const own = service!.inspect;
+        // The first check of the dependents comes before the service's, and
+        // the second after it.
+        fake.intercepts["volumeBackups.list"] = (_body, _url, real) => {
+          const inspect = structuredClone(own);
+          inspect.ID = "another-service";
+          inspect.Spec.TaskTemplate.ContainerSpec.Labels = {};
+          service!.inspect = inspect;
+          return real();
+        };
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.ServiceOwnershipUnclear",
+        });
+        expect(writes()).not.toContain("libsql.remove");
+        delete fake.intercepts["volumeBackups.list"];
+        service!.inspect = own;
+        yield* stack.destroy();
+      }),
   );
 
   test.provider("refuses to make a deployed database's service again without its volume", (stack) =>

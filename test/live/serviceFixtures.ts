@@ -10,6 +10,7 @@ import {
   NO_REMOTE,
   recordCreate,
   recordRollout,
+  recordScheduleCreate,
   recordUpload,
   type RemoteServer,
   withheldRemove,
@@ -79,14 +80,14 @@ const CREATES = new Map<string, DatabaseApi.Engine>(
 );
 
 /**
- * Run `effect`, recording each database it creates before the create's
- * answer reaches the provider, and its own service using its data volume
- * before its remove is sent, and count the requests it sends that upload
- * code or start a plain deploy. `mutations` names each request sent that
- * is not a read, by its procedure only, never with its body. While a test
- * keeps a ledger, its stack's destroy runs inside this too: the ledger's
- * cleanup removes a database's volume only once that record shows its own
- * service using it.
+ * Run `effect`, recording each database it creates, and each schedule in
+ * one, before the create's answer reaches the provider, and its own
+ * service using its data volume before its remove is sent, and count the
+ * requests it sends that upload code or start a plain deploy. `mutations`
+ * names each request sent that is not a read, by its procedure only, never
+ * with its body. While a test keeps a ledger, its stack's destroy runs
+ * inside this too: the ledger's cleanup removes a database's volume only
+ * once that record shows its own service using it.
  */
 export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
@@ -122,6 +123,8 @@ export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         // A database on the remote test server is recorded with its node.
         if (engine !== undefined && recording.ledger !== undefined) {
           await recordCreate(recording.ledger, engine, response, recordedNodes());
+        } else if (recording.ledger !== undefined) {
+          await recordScheduleCreate(recording.ledger, procedure, response);
         }
         return response;
       }),

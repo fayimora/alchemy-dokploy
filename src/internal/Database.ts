@@ -8,6 +8,7 @@ import type { DatabaseDetail, Engine } from "../api/database.ts";
 import * as DockerApi from "../api/docker.ts";
 import { RequestFailed } from "../api/errors.ts";
 import * as ProjectApi from "../api/project.ts";
+import * as ScheduleApi from "../api/schedule.ts";
 import * as VolumeBackupApi from "../api/volumeBackup.ts";
 import { appNameBase } from "../Application.ts";
 import { keptOnDestroy } from "./Adoption.ts";
@@ -1545,21 +1546,31 @@ const checkWitness = (engine: Engine, live: DatabaseDetail, value: string | unde
     : Effect.fail(new DatabaseOwnershipChanged({ engine, databaseId: live.databaseId }));
 
 /**
- * Fail with {@link DatabaseHasDependents} while backups or volume backups
- * reference the database. Dokploy keeps no backups for Redis.
+ * Fail with {@link DatabaseHasDependents} while backups, volume backups or
+ * schedules reference the database. Dokploy keeps no backups for Redis.
  */
-const checkDependents = Effect.fn(function* (kind: Engine, databaseId: string) {
-  const backupIds =
-    kind === "redis"
-      ? []
-      : (yield* DatabaseApi.backupsOf(kind, databaseId)).backups.map((backup) => backup.backupId);
-  const volumeBackupIds = yield* VolumeBackupApi.idsOf(kind, databaseId);
-  if (backupIds.length > 0 || volumeBackupIds.length > 0) {
+const checkDependents = Effect.fn(function* (kind: Engine, databaseId: string, nuke: boolean) {
+  // At once, since the delete's last check follows that of the service.
+  const [backupIds, volumeBackupIds, scheduleIds] = yield* Effect.all(
+    [
+      kind === "redis"
+        ? Effect.succeed([])
+        : Effect.map(DatabaseApi.backupsOf(kind, databaseId), ({ backups }) =>
+            backups.map((backup) => backup.backupId),
+          ),
+      VolumeBackupApi.idsOf(kind, databaseId),
+      ScheduleApi.idsOf(kind, databaseId),
+    ],
+    { concurrency: "unbounded" },
+  );
+  if (backupIds.length + volumeBackupIds.length + scheduleIds.length > 0) {
     return yield* new DatabaseHasDependents({
       engine: kind,
       databaseId,
       backupIds,
       volumeBackupIds,
+      scheduleIds,
+      nuke,
     });
   }
 });
@@ -2545,8 +2556,9 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         const placement = yield* placementOf(kind, live, serverId, output.nodeId).pipe(
           unverified(output.serviceId),
         );
-        yield* checkDependents(kind, databaseId);
+        // Before the dependents: an older release refuses to list a database's schedules.
         yield* target.assertDeletable;
+        yield* checkDependents(kind, databaseId, force === true);
         // Dokploy removes the service by name, so the delete goes ahead only
         // when a service of that name is the database's own, or none is.
         const service = yield* findService(
@@ -2560,6 +2572,8 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           "delete",
           placement,
         );
+        // Again, for one made during the Docker reads.
+        yield* checkDependents(kind, databaseId, force === true);
         const last = yield* guardWitness(kind, databaseId, witness, {
           serverId,
           environmentId: output.environmentId,

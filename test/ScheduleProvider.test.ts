@@ -15,13 +15,21 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import {
   checkProps,
+  checkWorkload,
   Schedule,
   ScheduleProvider,
   type ScheduleAttributes,
   type ScheduleProps,
 } from "../src/Schedule.ts";
 import { refusal } from "./fakeDokploy.ts";
-import { fakeSchedule, lost, scheduleRow, serverHost, type Intercept } from "./fakeSchedule.ts";
+import {
+  DATABASES,
+  fakeSchedule,
+  lost,
+  scheduleRow,
+  serverHost,
+  type Intercept,
+} from "./fakeSchedule.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
 
@@ -666,7 +674,175 @@ describe("Schedule workload changes", () => {
   );
 });
 
+describe.each(DATABASES)("Schedule in a %s database", (kind) => {
+  const idField = `${kind}Id`;
+  const workloadOf = (id: string) => ({ [idField]: id }) as unknown as ScheduleProps["workload"];
+  const inDatabase = (change: Partial<ScheduleProps> = {}) =>
+    declare({ workload: workloadOf("db1"), ...change });
+  /** A fresh instance with databases `db1` and `db2` of the kind, managed by another stack. */
+  const withDatabases = () => {
+    reset();
+    for (const id of ["db1", "db2"]) {
+      fake.databases[kind].set(id, { serverId: null, env: "", marker: managed(id) });
+    }
+  };
+
+  test.provider("creates, updates, replaces, writes back and deletes it", (stack) =>
+    Effect.gen(function* () {
+      withDatabases();
+      const job = yield* stack.deploy(inDatabase());
+      expect(job).toMatchObject({ scheduleId: "sch1", workload: { [idField]: "db1" } });
+      expect(fake.bodies("schedule.create")).toMatchObject([{ enabled: false }]);
+      expect(fake.bodies("schedule.update")).toEqual([
+        {
+          scheduleId: "sch1",
+          name: job.name,
+          cronExpression: "* * * * *",
+          command: "echo alchemy-test",
+          shellType: "sh",
+          scheduleType: kind,
+          [idField]: "db1",
+          timezone: null,
+          enabled: true,
+        },
+      ]);
+      expect(fake.tick()).toEqual([{ scheduleId: "sch1", serverId: null }]);
+      yield* stack.deploy(inDatabase());
+      expect(fake.writes()).toHaveLength(2);
+
+      yield* stack.deploy(inDatabase({ command: "echo next" }));
+      expect(fake.schedules.get("sch1")).toMatchObject({ command: "echo next" });
+      expect((yield* repair(stack, Drift.detect)).resources.Job?.action).toBe("unchanged");
+      fake.schedules.get("sch1")!.command = "echo changed";
+      yield* stack.deploy(inDatabase({ command: "echo next" }));
+      expect(fake.schedules.get("sch1")).toMatchObject({ command: "echo next" });
+
+      // Another database, then another kind of workload, replaces it.
+      yield* stack.deploy(inDatabase({ workload: workloadOf("db2") }));
+      expect([...fake.schedules.keys()]).toEqual(["sch2"]);
+      yield* stack.deploy(declare({ workload: { applicationId: "app1" } }));
+      expect([...fake.schedules.keys()]).toEqual(["sch3"]);
+      yield* stack.deploy(inDatabase());
+      expect([...fake.schedules.keys()]).toEqual(["sch4"]);
+      expect(fake.state.peakJobs).toBe(1);
+
+      yield* stack.destroy();
+      expect(fake.schedules.size).toBe(0);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("counts it as gone with its database, and claims one by its token", (stack) =>
+    Effect.gen(function* () {
+      withDatabases();
+      once("schedule.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(inDatabase()));
+      expect((yield* stack.deploy(inDatabase())).scheduleId).toBe("sch1");
+      expect(fake.count("schedule.create")).toBe(1);
+      fake.databases[kind].delete("db1");
+      fake.schedules.clear();
+      yield* stack.destroy();
+      expect(fake.count("schedule.delete")).toBe(0);
+    }),
+  );
+
+  test.provider("refuses a database no Alchemy stack manages", (stack) =>
+    Effect.gen(function* () {
+      withDatabases();
+      for (const marker of [{}, { marker: managed("db2") }]) {
+        fake.databases[kind].set("db1", { serverId: null, env: "", ...marker });
+        expect(yield* Effect.flip(stack.deploy(inDatabase()))).toMatchObject({
+          _tag: "Dokploy.ScheduleUnsupported",
+          reason: "unmanaged",
+          id: "db1",
+        });
+      }
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("writes and deletes nothing once the row names another workload", (stack) =>
+    Effect.gen(function* () {
+      withDatabases();
+      yield* stack.deploy(inDatabase());
+      const row = fake.schedules.get("sch1")!;
+      const changed = { _tag: "Dokploy.ScheduleOwnershipChanged", reason: "workload" };
+      for (const [field, moved, kept] of [
+        [idField, "db2", "db1"],
+        // A second id beside its own, which Dokploy refuses to run too.
+        ["applicationId", "app1", null],
+      ] as const) {
+        row[field] = moved;
+        expect(
+          yield* Effect.flip(stack.deploy(inDatabase({ command: "echo next" }))),
+        ).toMatchObject(changed);
+        expect(yield* destroyFailure(stack)).toMatchObject(changed);
+        row[field] = kept;
+      }
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider("follows no database moved to another server, and checks its node", (stack) =>
+    Effect.gen(function* () {
+      withDatabases();
+      fake.servers.set("srv1", serverHost("node-1"));
+      fake.servers.set("srv2", serverHost("node-2"));
+      const place = (serverId: string) =>
+        fake.databases[kind].set("db1", { serverId, env: "", marker: managed("db1") });
+      place("srv1");
+      expect(yield* stack.deploy(inDatabase())).toMatchObject({
+        serverId: "srv1",
+        nodeId: "node-1",
+      });
+      expect(fake.tick()).toEqual([{ scheduleId: "sch1", serverId: "srv1" }]);
+
+      place("srv2");
+      const moved = {
+        _tag: "Dokploy.ScheduleWorkloadMoved",
+        workloadId: "db1",
+        serverId: "srv1",
+        live: "srv2",
+      };
+      expect(yield* Effect.flip(stack.deploy(inDatabase()))).toMatchObject(moved);
+      expect(yield* destroyFailure(stack)).toMatchObject(moved);
+
+      place("srv1");
+      fake.servers.get("srv1")!.nodes = ["node-9"];
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+});
+
 describe("Schedule refusals before any write", () => {
+  it.effect("takes exactly one workload, each id a non-empty string", () =>
+    Effect.gen(function* () {
+      for (const kind of DATABASES) {
+        const workload = { [`${kind}Id`]: "db1" };
+        expect(yield* checkWorkload(workload)).toEqual(workload);
+        for (const refused of [
+          { [`${kind}Id`]: "" },
+          { [`${kind}Id`]: 1 },
+          { ...workload, applicationId: "app1" },
+          { ...workload, composeId: "cmp1", service: "box" },
+          { ...workload, service: "box" },
+        ]) {
+          expect(yield* Effect.flip(checkWorkload(refused))).toMatchObject({
+            _tag: "Dokploy.ScheduleInvalidProps",
+            field: "workload",
+          });
+        }
+      }
+      expect(yield* Effect.flip(checkWorkload({ composeId: "cmp1" }))).toMatchObject({
+        field: "workload",
+      });
+    }),
+  );
+
   for (const [title, change, expected] of [
     ["a cron field out of range", { cron: "61 * * * *" }, { field: "cron" }],
     ["a cron that never runs", { cron: "0 0 30 2 *" }, { field: "cron" }],

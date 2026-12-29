@@ -60,4 +60,4 @@ When clients connect through `externalPort` on the remote server, they authentic
 
 ## Destroy
 
-The [shared destroy rules](postgres.md#destroy) apply to both database backups and volume backups.
+The [shared destroy rules](postgres.md#destroy) apply to database backups, volume backups, and schedules.

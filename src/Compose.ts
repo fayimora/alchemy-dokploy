@@ -12,6 +12,7 @@ import * as DomainApi from "./api/domain.ts";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as RegistryApi from "./api/registry.ts";
+import * as ScheduleApi from "./api/schedule.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
 import { desiredDomain } from "./Domain.ts";
 import {
@@ -1847,7 +1848,7 @@ export const checkDependents = Effect.fn(function* (
 ) {
   const { composeId } = live;
   const mine = new Set(owned);
-  const scheduleIds = yield* ComposeApi.scheduleIds(composeId);
+  const scheduleIds = yield* ScheduleApi.idsOf("compose", composeId);
   const volumeBackupIds = yield* ComposeApi.volumeBackupIds(composeId);
   const patchIds = yield* ComposeApi.patchIds(composeId);
   const listed = (yield* DomainApi.byComposeId(composeId)).map((row) => row.domainId);

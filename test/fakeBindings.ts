@@ -75,6 +75,7 @@ export const combinedDokploy = (
         return yield* clients.get(router as Engine)!.execute(request);
       if (
         procedure === "volumeBackups.list" ||
+        procedure === "schedule.list" ||
         procedure === "swarm.getNodes" ||
         url.searchParams.get("containerId") === "dokploy-network"
       ) {

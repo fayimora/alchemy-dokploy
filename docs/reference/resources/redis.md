@@ -75,4 +75,4 @@ The image, stop grace period, and command line rules also apply on a remote serv
 
 ## Destroy
 
-Destroy refuses with `DatabaseHasDependents` while volume backups still reference the database. Dokploy keeps no database backups of Redis.
+Destroy refuses with `DatabaseHasDependents` while volume backups or schedules still reference the database. Dokploy keeps no database backups of Redis.

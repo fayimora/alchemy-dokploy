@@ -28,14 +28,20 @@ import type { Providers } from "./Providers.ts";
 const TYPE = "Dokploy.Schedule";
 
 /**
- * Where the command runs: in the container of an application, or of one
- * service of a Compose, on the Dokploy server or on the remote server the
- * workload runs on. Either must be managed by an Alchemy stack: this one or
- * another.
+ * Where the command runs: in the container of an application, of one
+ * service of a Compose, or of a database, on the Dokploy server or on the
+ * remote server the workload runs on. An Alchemy stack must manage it: this
+ * one or another.
  */
 export type ScheduleWorkload =
   | { readonly applicationId: string }
-  | { readonly composeId: string; readonly service: string };
+  | { readonly composeId: string; readonly service: string }
+  | { readonly postgresId: string }
+  | { readonly mysqlId: string }
+  | { readonly mariadbId: string }
+  | { readonly mongoId: string }
+  | { readonly redisId: string }
+  | { readonly libsqlId: string };
 
 export interface ScheduleProps {
   /**
@@ -131,15 +137,16 @@ export type Schedule = Resource<
 >;
 
 /**
- * A cron job Dokploy runs in the container of an application or a Compose
- * service: at each time `cron` gives, `docker exec <container> <shell> -c
- * <command>`, and each run leaves a deployment row with its log. For a
- * workload on a remote server, Dokploy runs that command on the server over
- * SSH; the schedule records the server and refuses to follow the workload
- * to another one.
+ * A cron job Dokploy runs in the container of an application, a Compose
+ * service or a database: at each time `cron` gives, `docker exec
+ * <container> <shell> -c <command>`, and each run leaves a deployment row
+ * with its log. For a workload on a remote server, Dokploy runs that command
+ * on the server over SSH; the schedule records the server and refuses to
+ * follow the workload to another one.
  *
  * Ownership is the id state records, since Dokploy has no field that could
- * hold a marker. So `alchemy nuke` finds no schedule. A change
+ * hold a marker. So `alchemy nuke` finds no schedule, and refuses to
+ * delete a Compose or a database that still has one. A change
  * of workload replaces the schedule, deleting the old one first, so the
  * two never run side by side. Existing schedules cannot be adopted.
  *
@@ -192,7 +199,7 @@ export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsup
       return `Dokploy workload ${this.id} runs on a remote server, which this provider does not support, so no schedule was written for it.`;
     }
     if (this.reason === "unmanaged") {
-      return `Dokploy workload ${this.id} holds no ownership marker of an Alchemy stack, so no schedule was written for it. A schedule runs only in an application or Compose an Alchemy stack manages.`;
+      return `Dokploy workload ${this.id} holds no ownership marker of an Alchemy stack, so no schedule was written for it. A schedule runs only in an application, Compose or database an Alchemy stack manages.`;
     }
     if (this.reason === "retained") {
       return `Dokploy schedule ${this.id} is kept by RemovalPolicy.retain(), so no schedule replacing it in another workload was written: both would run. Deploy without retain() so the old one is deleted first, then add retain() back.`;
@@ -293,9 +300,9 @@ export class ScheduleWorkloadMoved extends Data.TaggedError("Dokploy.ScheduleWor
 /**
  * The schedule row names a server of its own. Dokploy's delete removes the
  * schedule's log folder on that server, not on the workload's
- * (`packages/server/src/services/schedule.ts:142-160`, v0.31.4), and this
- * provider never sets it for a schedule in a workload, so nothing was
- * written or deleted.
+ * (`getScheduleServerId` in `packages/server/src/services/schedule.ts`),
+ * and this provider never sets it for a schedule in a workload, so nothing
+ * was written or deleted.
  */
 export class ScheduleServerOverridden extends Data.TaggedError("Dokploy.ScheduleServerOverridden")<{
   readonly scheduleId: string;
@@ -303,7 +310,7 @@ export class ScheduleServerOverridden extends Data.TaggedError("Dokploy.Schedule
   readonly serverId: string;
 }> {
   override get message() {
-    return `Dokploy schedule ${this.scheduleId} names server ${this.serverId} as its own, apart from its workload's server, and Dokploy's delete would act there, so nothing was written or deleted. This provider never sets that field for a schedule in an application or Compose. Dokploy cannot clear it. Delete the schedule in the dashboard, which also removes its log folder on that server, then run again.`;
+    return `Dokploy schedule ${this.scheduleId} names server ${this.serverId} as its own, apart from its workload's server, and Dokploy's delete would act there, so nothing was written or deleted. This provider never sets that field for a schedule in a workload. Dokploy cannot clear it. Delete the schedule in the dashboard, which also removes its log folder on that server, then run again.`;
   }
 }
 
@@ -387,34 +394,42 @@ const isText = (value: unknown): value is string =>
 
 const invalid = (field: string, reason: string) => new ScheduleInvalidProps({ field, reason });
 
+const { WORKLOAD_IDS } = ScheduleApi;
+
+const KINDS = Object.keys(WORKLOAD_IDS) as ReadonlyArray<ScheduleApi.ScheduleKind>;
+
+// A workload names exactly one kind: `checkWorkload` refuses any other.
 const kindOf = (workload: ScheduleWorkload): ScheduleApi.ScheduleKind =>
-  "applicationId" in workload ? "application" : "compose";
+  KINDS.find((kind) => WORKLOAD_IDS[kind] in workload)!;
 
 const idOf = (workload: ScheduleWorkload) =>
-  "applicationId" in workload ? workload.applicationId : workload.composeId;
+  (workload as Readonly<Record<string, string>>)[WORKLOAD_IDS[kindOf(workload)]]!;
+
+/** The service of a Compose, `undefined` for any other workload. */
+const serviceOf = (workload: ScheduleWorkload) =>
+  "composeId" in workload ? workload.service : undefined;
 
 const sameWorkload = (a: ScheduleWorkload, b: ScheduleWorkload) =>
-  "applicationId" in a
-    ? "applicationId" in b && a.applicationId === b.applicationId
-    : "composeId" in b && a.composeId === b.composeId && a.service === b.service;
+  kindOf(a) === kindOf(b) && idOf(a) === idOf(b) && serviceOf(a) === serviceOf(b);
 
-/** Fail unless `value` is an application, or a Compose and one of its services. */
+/** Fail unless `value` is an application, a database, or a Compose and one of its services. */
 export const checkWorkload = (
   value: unknown,
 ): Effect.Effect<ScheduleWorkload, ScheduleInvalidProps> => {
   if (isRecord(value)) {
     const keys = Object.keys(value).sort().join(",");
-    if (keys === "applicationId" && isText(value.applicationId)) {
-      return Effect.succeed({ applicationId: value.applicationId });
-    }
     if (keys === "composeId,service" && isText(value.composeId) && isText(value.service)) {
       return Effect.succeed({ composeId: value.composeId, service: value.service });
+    }
+    const kind = KINDS.find((kind) => kind !== "compose" && WORKLOAD_IDS[kind] === keys);
+    if (kind !== undefined && isText(value[keys])) {
+      return Effect.succeed({ [keys]: value[keys] } as unknown as ScheduleWorkload);
     }
   }
   return Effect.fail(
     invalid(
       "workload",
-      "must be { applicationId } or { composeId, service }, each a non-empty string.",
+      "must be { applicationId }, { composeId, service }, or one of { postgresId }, { mysqlId }, { mariadbId }, { mongoId }, { redisId } and { libsqlId }, each a non-empty string.",
     ),
   );
 };
@@ -470,32 +485,35 @@ export const checkProps = Effect.fn(function* (props: ScheduleProps) {
 });
 
 /** The full write that gives the row the declared settings and workload. */
-const writeOf = (desired: DesiredSchedule, name: string): ScheduleApi.ScheduleWrite => ({
-  name,
-  cronExpression: desired.cron,
-  command: desired.command,
-  shellType: desired.shell,
-  ...("applicationId" in desired.workload
-    ? { scheduleType: "application", applicationId: desired.workload.applicationId }
-    : {
-        scheduleType: "compose",
-        composeId: desired.workload.composeId,
-        serviceName: desired.workload.service,
-      }),
-  timezone: desired.timezone ?? null,
-  enabled: desired.enabled,
-});
+const writeOf = (desired: DesiredSchedule, name: string): ScheduleApi.ScheduleWrite => {
+  const service = serviceOf(desired.workload);
+  return {
+    name,
+    cronExpression: desired.cron,
+    command: desired.command,
+    shellType: desired.shell,
+    scheduleType: kindOf(desired.workload),
+    workloadId: idOf(desired.workload),
+    ...(service === undefined ? {} : { serviceName: service }),
+    timezone: desired.timezone ?? null,
+    enabled: desired.enabled,
+  };
+};
 
-/** Whether the row runs in exactly `workload`: its kind, its id and, for a Compose, its service. */
-const runsIn = (row: ScheduleApi.ScheduleRow, workload: ScheduleWorkload) =>
-  "applicationId" in workload
-    ? row.scheduleType === "application" &&
-      row.applicationId === workload.applicationId &&
-      row.composeId === null
-    : row.scheduleType === "compose" &&
-      row.composeId === workload.composeId &&
-      row.serviceName === workload.service &&
-      row.applicationId === null;
+/**
+ * Whether the row runs in exactly `workload`: its kind, its id, no other
+ * workload's id and, for a Compose, its service.
+ */
+const runsIn = (row: ScheduleApi.ScheduleRow, workload: ScheduleWorkload) => {
+  const service = serviceOf(workload);
+  return (
+    row.scheduleType === kindOf(workload) &&
+    KINDS.every(
+      (kind) => row[WORKLOAD_IDS[kind]] === (kind === kindOf(workload) ? idOf(workload) : null),
+    ) &&
+    (service === undefined || row.serviceName === service)
+  );
+};
 
 /** The fields of `write` the row does not hold. */
 const unapplied = (row: ScheduleApi.ScheduleRow, write: ScheduleApi.ScheduleWrite) => {
@@ -526,6 +544,7 @@ const workloadSchedules = (workload: ScheduleWorkload) =>
     Effect.catchTags({
       "Dokploy.ApplicationNotFound": () => Effect.succeed([]),
       "Dokploy.ComposeNotFound": () => Effect.succeed([]),
+      "Dokploy.DatabaseNotFound": () => Effect.succeed([]),
     }),
   );
 
@@ -611,8 +630,8 @@ const checkNode = (recorded: Placed) =>
  * Fail unless the workload holds its marker and runs where `recorded`
  * says, checked right before a create is sent: the node first, then the
  * workload's row. Dokploy runs the command on the server the workload runs
- * on at each tick (`packages/server/src/utils/schedules/utils.ts:59-109`,
- * v0.31.4).
+ * on at each tick (`runCommand` in
+ * `packages/server/src/utils/schedules/utils.ts`).
  */
 const authorizeCreate = Effect.fn(function* (workload: ScheduleWorkload, recorded: Placed) {
   yield* checkNode(recorded);
@@ -630,17 +649,13 @@ const authorizeCreate = Effect.fn(function* (workload: ScheduleWorkload, recorde
 
 /** The server `schedule.one` nests for the row's workload; `undefined` when it nests none. */
 const workloadServerOf = (row: ScheduleApi.ScheduleDetail) =>
-  row.application !== null
-    ? row.application.serverId
-    : row.compose !== null
-      ? row.compose.serverId
-      : undefined;
+  KINDS.map((kind) => row[kind]).find((nested) => nested !== null)?.serverId;
 
 /**
  * Fail unless the row names no server of its own and nests its workload on
- * the server state records. Dokploy's delete acts on the row's own server
- * first, then the workload's (`packages/server/src/services/schedule.ts:142-160`,
- * v0.31.4).
+ * the server state records. Dokploy's delete acts on the row's own server in
+ * place of the workload's (`getScheduleServerId` in
+ * `packages/server/src/services/schedule.ts`).
  */
 const checkPlace = Effect.fn(function* (
   live: ScheduleApi.ScheduleDetail,
@@ -892,7 +907,7 @@ const converge = Effect.fn(function* (input: {
     if (authorized === undefined) {
       return yield* new ObjectGone({ object: "schedule", id: scheduleId, replaceable: true });
     }
-    yield* ScheduleApi.update({ scheduleId, ...write });
+    yield* ScheduleApi.update(scheduleId, write);
     // The row is the only thing to read: Dokploy keeps its jobs in its own
     // process. So this verifies the configuration, not a registered job.
     const written = yield* readLive;

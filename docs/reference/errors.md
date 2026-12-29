@@ -168,6 +168,7 @@ Deploys and deletes add these errors. Each one names the engine and the database
   - `competing-deploy` means that another deploy of the database updated its service while this one ran.
   - `outcome-unknown` means that the service runs the expected spec, but the deploy request never answered.
 - **`DatabaseNotRunning`.** The database has no running container, so Dokploy could not change its password. Deploy the database, then run again.
+- **`DatabaseHasDependents`.** The database still has backups, volume backups, or schedules, which Dokploy would delete with it. Nothing was deleted. The error names their ids. Destroy them, or delete them in the dashboard, first. Nuke [cannot find schedules](../guides/run-alchemy-nuke-safely.md#remove-the-blockers).
 - **`DatabaseDeleteUnconfirmed`.** Dokploy answered the delete but still lists the database. Run the destroy again.
 
 ### `Dokploy.LibSQL`

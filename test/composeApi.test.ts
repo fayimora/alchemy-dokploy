@@ -6,6 +6,7 @@ import * as DockerApi from "../src/api/docker.ts";
 import * as DomainApi from "../src/api/domain.ts";
 import * as EnvironmentApi from "../src/api/environment.ts";
 import { isDokployRefusal } from "../src/api/operation.ts";
+import * as ScheduleApi from "../src/api/schedule.ts";
 import {
   against,
   failAgainst,
@@ -50,6 +51,7 @@ const detailReply = (change: (body: any) => void = () => {}): Reply =>
       autoDeploy: true,
       enableSubmodules: false,
       triggerType: "push",
+      triggerTags: null,
       environment: {
         environmentId: body.environmentId,
         name: "production",
@@ -311,7 +313,7 @@ describe("absence", () => {
           }),
         ],
         ["volumeBackups.list", notFound("volumeBackups.list"), ComposeApi.volumeBackupIds(missing)],
-        ["schedule.list", notFound("schedule.list"), ComposeApi.scheduleIds(missing)],
+        ["schedule.list", notFound("schedule.list"), ScheduleApi.idsOf("compose", missing)],
         ["patch.byEntityId", notFound("patch.byEntityId"), ComposeApi.patchIds(missing)],
       ];
       for (const [procedure, reply, call] of cases) {
@@ -384,7 +386,7 @@ describe("dependents", () => {
         };
       const read = yield* Effect.provide(
         Effect.all([
-          ComposeApi.scheduleIds(ID),
+          ScheduleApi.idsOf("compose", ID),
           ComposeApi.volumeBackupIds(ID),
           ComposeApi.patchIds(ID),
         ]),

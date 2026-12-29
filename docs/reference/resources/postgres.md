@@ -382,7 +382,8 @@ Then the following applies:
 - Dokploy keeps the data volume, `<appName>-data`, and so does the provider. Destroy notes the volume's name. To free the space, run `docker volume rm <appName>-data` on the Dokploy server once you no longer need the data.
 - Destroy keeps an adopted database and removes only the label.
 - If a dashboard move changes the database's environment or organization, destroy releases it from state and notes where it went. It sends no remove and writes no label. A write, deploy, or claim fails with `DatabaseNotInEnvironment` or `DatabaseNotInOrganization`.
-- Destroy and nuke refuse, and delete nothing, while backups or volume backups still reference the database. Dokploy would delete them with the database. The error is `DatabaseHasDependents`, which names their ids. Redis has only volume backups.
+- Destroy and nuke refuse, and delete nothing, while backups, volume backups, or [schedules](schedule.md) still reference the database. Dokploy would delete them with the database. The error is `DatabaseHasDependents`, which names their ids. Redis has no database backups.
+- Nuke cannot find schedules. See [Remove the blockers](../../guides/run-alchemy-nuke-safely.md#remove-the-blockers).
 
 ### Destroy on a remote server
 

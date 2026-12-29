@@ -36,11 +36,12 @@ Nuke is not scoped to one stack. It lists every resource that any Alchemy stack 
 
 ## Remove the blockers
 
-Nuke cannot find domains, so it refuses the workloads that hold one.
+Nuke cannot find domains or schedules, so it refuses the workloads that hold a domain, and each database or Compose that holds a schedule.
 
 - **A Compose with a domain.** Destroy the stack that declares the Compose, or delete its domains in the dashboard.
 - **A Service with a domain.** Remove the routes of the Service by hand.
 - **A database with a bound Service.** Nuke deletes no database while any Service remains on the target. It fails with `DatabaseServicesRemain`, which names the Services.
+- **A database or a Compose with a schedule.** Nuke fails with `DatabaseHasDependents` or `ComposeHasDependents`, which names the schedules. Destroy the stack that declares them, or delete them in the dashboard.
 - **A certificate.** Its delete fails while a host that it covers still has no other certificate.
 
 ## Workloads on a remote server
@@ -64,7 +65,7 @@ To remove these resources, run `pnpm exec alchemy destroy` in the stack that dec
 Nuke lists these resources, by the ownership marker that a create wrote:
 
 - Projects and applications, but never adopted ones.
-- Services, Compose services, and databases.
+- Services, Compose services, and databases other than LibSQL.
 - Backups and volume backups.
 - SSH keys, certificates, notifications, and Git connections.
 - AI, DNS, and telemetry providers.
@@ -77,8 +78,9 @@ Remove these in the dashboard when you no longer need them:
 
 - Tags, links between tags and projects, and domains.
 - Networks.
+- LibSQL databases. Nuke also keeps the project that holds one.
 - Servers.
-- Schedules. Dokploy removes a schedule with its application or Compose.
+- Schedules. Dokploy removes a schedule with its application. Nuke refuses a [database or Compose that has one](#remove-the-blockers).
 - Organizations, API keys, members, and invitations.
 - Vault providers.
 - The instance maintenance policy, which has nothing to delete.

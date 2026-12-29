@@ -1,6 +1,5 @@
 import * as DokployCompose from "@distilled.cloud/dokploy/compose";
 import * as DokployPatch from "@distilled.cloud/dokploy/patch";
-import * as DokploySchedule from "@distilled.cloud/dokploy/schedule";
 import * as DokployVolumeBackups from "@distilled.cloud/dokploy/volume_backups";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { DomainRef } from "./application.ts";
@@ -235,20 +234,14 @@ export const referencesOf = (composeId: string) =>
     query("compose.one", ComposeReferences, missingCompose(composeId)),
   );
 
-// The rows that go with a Compose service when it is deleted, by id only:
-// a schedule row holds its command and nests the service's env, a volume
-// backup its destination, and a patch its file content.
+// The rows that go with a Compose service when it is deleted, by id only: a
+// volume backup row holds its destination, and a patch its file content. Its
+// schedules are in `schedule.ts`.
 
 /** The ids of the volume backups of the service. */
 export const volumeBackupIds = (composeId: string) =>
   DokployVolumeBackups.listVolumeBackups({ id: composeId, volumeBackupType: "compose" }).pipe(
     query("volumeBackups.list", IdsOf("volumeBackupId"), missingCompose(composeId)),
-  );
-
-/** The ids of the schedules that run in the service's containers. Fixture: `compose/schedules/schedule.list.compose.json`. */
-export const scheduleIds = (composeId: string) =>
-  DokploySchedule.listSchedules({ id: composeId, scheduleType: "compose" }).pipe(
-    query("schedule.list", IdsOf("scheduleId"), missingCompose(composeId)),
   );
 
 /** The ids of the service's patches. Fixture: `compose/git/patch.byEntityId.compose.json`. */
