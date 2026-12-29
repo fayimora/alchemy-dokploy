@@ -2,12 +2,11 @@ import { randomUUID } from "node:crypto";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as DnsProviderApi from "./api/dnsProvider.ts";
 import type { DnsProviderRow } from "./api/dnsProvider.ts";
 import * as UserApi from "./api/user.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import {
@@ -386,12 +385,6 @@ const unappliedConfig = (declared: DeclaredConfig, read: PlainConfig) => {
     )
     .map(([name]) => `config.${name}`);
 };
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 /** The row, or `undefined` on a 404. Another organization's row fails, never reads as gone. */
 const findRow = (dnsProviderId: string) =>

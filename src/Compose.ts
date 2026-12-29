@@ -3,8 +3,6 @@ import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Data, Duration, Effect, Option, Redacted } from "effect";
 import * as ComposeApi from "./api/compose.ts";
 import * as DockerApi from "./api/docker.ts";
@@ -33,6 +31,7 @@ import {
   renderComposeFile,
   type ComposeModel,
 } from "./internal/ComposeFile.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import {
   checkDuration,
   DEFAULT_QUEUE_TIMEOUT,
@@ -1102,12 +1101,6 @@ const previousModel = (olds: ComposeProps | undefined) =>
   olds === undefined
     ? Effect.undefined
     : parseComposeFile(olds.composeFile).pipe(Effect.orElseSucceed(() => undefined));
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 /**
  * The `appName` this resource sends to `compose.create`. Dokploy adds `-`

@@ -4,7 +4,6 @@ import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Data, Effect, Result } from "effect";
 import * as BackupApi from "./api/backup.ts";
 import * as DatabaseApi from "./api/database.ts";
@@ -21,6 +20,7 @@ import {
   type PrefixRecord,
 } from "./internal/BackupPrefixes.ts";
 import { backupRun, CRON_REFUSALS, sameCron } from "./internal/Cron.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
@@ -631,12 +631,6 @@ const targetChange = (
   }
   return prefixes.includes(row.prefix) ? undefined : ("prefix" as const);
 };
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 const findBackup = (backupId: string) =>
   BackupApi.one(backupId).pipe(Effect.catchTag("Dokploy.BackupNotFound", () => Effect.undefined));

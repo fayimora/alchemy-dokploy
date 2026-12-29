@@ -10,6 +10,7 @@ import type {
 import type * as DockerApi from "../api/docker.ts";
 import { DatabaseServiceUnsupported, unsupportedService } from "./DatabaseDeploy.ts";
 import { DEFAULT_SETTLE, DEFAULT_TIMEOUT, MAX_SETTLE, MAX_TIMEOUT } from "./Deploy.ts";
+import { checkDuration } from "./DeployQueue.ts";
 import { envKeys, prepareEnv, type EnvMap } from "./Env.ts";
 import { renameUnsupportedMessage } from "./Rename.ts";
 import { UNUSABLE, type UnusableReason } from "./ServerPlacement.ts";
@@ -1084,26 +1085,23 @@ export const imageChange = (
     : "downgrade";
 };
 
-const checkDuration = (
+const duration = (
   engine: Engine,
-  field: string,
-  input: Duration.Input | undefined,
+  props: DatabaseProps,
+  field: "timeout" | "settle",
   fallback: Duration.Duration,
-  max: Duration.Duration,
 ) => {
-  if (input === undefined) return Effect.succeed(fallback);
-  const duration = Duration.fromInput(input);
-  return duration._tag === "Some" &&
-    Duration.isPositive(duration.value) &&
-    Duration.isLessThanOrEqualTo(duration.value, max)
-    ? Effect.succeed(duration.value)
-    : Effect.fail(
+  const value = checkDuration(field, props[field], fallback);
+  const max = field === "settle" ? MAX_SETTLE : MAX_TIMEOUT;
+  return value === undefined
+    ? Effect.fail(
         new DatabaseInvalidProps({
           engine,
           field,
           reason: `must be positive and at most ${Duration.format(max)}`,
         }),
-      );
+      )
+    : Effect.succeed(value);
 };
 
 /**
@@ -1276,14 +1274,8 @@ export const checkProps = Effect.fn(function* <
     password: password as Redacted.Redacted<string>,
     externalPort: port,
     identity,
-    timeout: yield* checkDuration(
-      engine.engine,
-      "timeout",
-      props.timeout,
-      DEFAULT_TIMEOUT,
-      MAX_TIMEOUT,
-    ),
-    settle: yield* checkDuration(engine.engine, "settle", props.settle, DEFAULT_SETTLE, MAX_SETTLE),
+    timeout: yield* duration(engine.engine, props, "timeout", DEFAULT_TIMEOUT),
+    settle: yield* duration(engine.engine, props, "settle", DEFAULT_SETTLE),
   } satisfies DesiredDatabase;
 });
 

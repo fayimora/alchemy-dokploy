@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Duration, Effect, Redacted } from "effect";
+import type { ApplicationDetail } from "../src/api/application.ts";
 import {
   checkProps,
   checkSupported,
@@ -342,7 +343,7 @@ const supported = {
   buildRegistryId: null,
   rollbackRegistryId: null,
   buildServerId: null,
-} as const;
+} as unknown as ApplicationDetail;
 
 describe("checkSupported", () => {
   it.effect("accepts an app on the server, from a public image, in replicated mode", () =>

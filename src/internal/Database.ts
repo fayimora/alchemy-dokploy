@@ -1,10 +1,8 @@
 import { Unowned } from "alchemy/AdoptPolicy";
 import { isResolved } from "alchemy/Diff";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Duration, Effect, Option, Redacted, Schedule } from "effect";
 import * as DatabaseApi from "../api/database.ts";
-import type { DatabaseDetail, Engine } from "../api/database.ts";
+import type { DatabaseDetail, DatabaseKind, Engine } from "../api/database.ts";
 import * as DockerApi from "../api/docker.ts";
 import { RequestFailed } from "../api/errors.ts";
 import * as ProjectApi from "../api/project.ts";
@@ -14,6 +12,7 @@ import { appNameBase } from "../Application.ts";
 import { keptOnDestroy } from "./Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./Claim.ts";
 import { refuseBindingCycles } from "./Connect.ts";
+import { currentOwner } from "./CurrentOwner.ts";
 import {
   identityChange,
   checkAdmission,
@@ -315,23 +314,9 @@ const publishedTcp = (
 // ---------------------------------------------------------------------------
 // Attributes.
 
-type Bookkeeping = Pick<
-  DatabaseAttributes,
-  | "nodeId"
-  | "envRevision"
-  | "passwordRevision"
-  | "rollout"
-  | "serviceId"
-  | "rolloutPending"
-  | "passwordPending"
-  | "neverDeployed"
-  | "markerValue"
-  | "target"
-  | "adopted"
-  | "claimed"
->;
+type Bookkeeping = Pick<DatabaseAttributes, keyof ReturnType<typeof bookkeeping>>;
 
-const bookkeeping = (attributes: DatabaseAttributes): Bookkeeping => ({
+const bookkeeping = (attributes: DatabaseAttributes) => ({
   ...(attributes.nodeId === undefined ? {} : { nodeId: attributes.nodeId }),
   envRevision: attributes.envRevision,
   passwordRevision: attributes.passwordRevision,
@@ -390,12 +375,6 @@ const randomRevision = Effect.sync(() =>
     byte.toString(16).padStart(2, "0"),
   ).join(""),
 );
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 /** The id the props name, a string once resolved, or `undefined`. */
 const propId = (engine: AnyEngine, props: object | undefined): unknown =>
@@ -1549,7 +1528,11 @@ const checkWitness = (engine: Engine, live: DatabaseDetail, value: string | unde
  * Fail with {@link DatabaseHasDependents} while backups, volume backups or
  * schedules reference the database. Dokploy keeps no backups for Redis.
  */
-const checkDependents = Effect.fn(function* (kind: Engine, databaseId: string, nuke: boolean) {
+export const checkDependents = Effect.fn(function* (
+  kind: DatabaseKind,
+  databaseId: string,
+  nuke: boolean,
+) {
   // At once, since the delete's last check follows that of the service.
   const [backupIds, volumeBackupIds, scheduleIds] = yield* Effect.all(
     [

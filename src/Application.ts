@@ -4,8 +4,6 @@ import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Data, Duration, Effect, Option, Redacted, Schedule, Schema } from "effect";
 import * as ApplicationApi from "./api/application.ts";
 import * as DeploymentApi from "./api/deployment.ts";
@@ -23,6 +21,7 @@ import * as SshKeyApi from "./api/sshKey.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { killedForMemory } from "./internal/BuildLog.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import {
   DEFAULT_QUEUE_TIMEOUT,
@@ -38,7 +37,7 @@ import {
   DeploymentFailed,
   type RolloutSucceeded,
 } from "./internal/Deploy.ts";
-import { outcomeUnknown } from "./internal/DeployQueue.ts";
+import { outcomeUnknown, checkDuration } from "./internal/DeployQueue.ts";
 import {
   droppedEnvKeys,
   envChange,
@@ -1395,19 +1394,18 @@ export interface DesiredApplication extends DesiredSource {
 const isPortNumber = (value: unknown) =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
 
-const checkDuration = (
-  field: string,
-  input: Duration.Input | undefined,
+const duration = (
+  props: ApplicationProps,
+  field: "queueTimeout" | "timeout" | "settle",
   fallback: Duration.Duration,
-  max: Duration.Duration,
 ) => {
-  if (input === undefined) return Effect.succeed(fallback);
-  const duration = Duration.fromInput(input);
-  return duration._tag === "Some" &&
-    Duration.isPositive(duration.value) &&
-    Duration.isLessThanOrEqualTo(duration.value, max)
-    ? Effect.succeed(duration.value)
-    : Effect.fail(invalid(field, `must be positive and at most ${Duration.format(max)}`));
+  const value = checkDuration(field, props.rollout?.[field], fallback);
+  const max = field === "settle" ? MAX_SETTLE : MAX_TIMEOUT;
+  return value === undefined
+    ? Effect.fail(
+        invalid(`rollout.${field}`, `must be positive and at most ${Duration.format(max)}`),
+      )
+    : Effect.succeed(value);
 };
 
 const bytes = (field: string, value: number | undefined) => {
@@ -1842,24 +1840,9 @@ export const checkProps = Effect.fn(function* (props: ApplicationProps) {
     ports,
     swarm: yield* checkSwarm(props),
     labels: yield* checkLabels(props.labels),
-    queueTimeout: yield* checkDuration(
-      "rollout.queueTimeout",
-      props.rollout?.queueTimeout,
-      DEFAULT_QUEUE_TIMEOUT,
-      MAX_TIMEOUT,
-    ),
-    timeout: yield* checkDuration(
-      "rollout.timeout",
-      props.rollout?.timeout,
-      DEFAULT_TIMEOUT,
-      MAX_TIMEOUT,
-    ),
-    settle: yield* checkDuration(
-      "rollout.settle",
-      props.rollout?.settle,
-      DEFAULT_SETTLE,
-      MAX_SETTLE,
-    ),
+    queueTimeout: yield* duration(props, "queueTimeout", DEFAULT_QUEUE_TIMEOUT),
+    timeout: yield* duration(props, "timeout", DEFAULT_TIMEOUT),
+    settle: yield* duration(props, "settle", DEFAULT_SETTLE),
   } satisfies DesiredApplication;
 });
 
@@ -1976,12 +1959,6 @@ const randomRevision = Effect.sync(() =>
   ).join(""),
 );
 
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
-
 /**
  * The `appName` this resource sends to `application.create`. Dokploy adds
  * `-` and six characters, so the service name stays within Docker's 63.
@@ -2072,35 +2049,9 @@ const changedLimits = (live: ApplicationLimits, desired: ApplicationLimits) => {
 };
 
 /** What attributes keep besides what the live row says. */
-type Bookkeeping = Pick<
-  ApplicationAttributes,
-  | "nodeId"
-  | "envRevision"
-  | "ports"
-  | "rollout"
-  | "deploymentId"
-  | "commit"
-  | "serviceId"
-  | "rolloutPending"
-  | "neverDeployed"
-  | "portsPending"
-  | "portsUnsettled"
-  | "mounts"
-  | "mountsUnsettled"
-  | "volumesVerified"
-  | "volumesDetached"
-  | "labelKeys"
-  | "labelsPending"
-  | "labelsUnsettled"
-  | "markerValue"
-  | "sourceRefs"
-  | "external"
-  | "target"
-  | "adopted"
-  | "claimed"
->;
+type Bookkeeping = Pick<ApplicationAttributes, keyof ReturnType<typeof bookkeeping>>;
 
-const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
+const bookkeeping = (attributes: ApplicationAttributes) => ({
   ...(attributes.nodeId === undefined ? {} : { nodeId: attributes.nodeId }),
   envRevision: attributes.envRevision,
   ports: attributes.ports,
@@ -2307,42 +2258,6 @@ const placementOf = Effect.fn(function* (
 const nodeOf = (placement: DockerApi.Placement): Pick<Bookkeeping, "nodeId"> =>
   placement._tag === "Server" ? { nodeId: placement.nodeId } : {};
 
-/** The source columns of an application row that say whether it holds a source yet. */
-type SourceColumns = Pick<
-  ApplicationApi.ApplicationDetail,
-  | "sourceType"
-  | "dockerImage"
-  | "githubId"
-  | "giteaId"
-  | "gitlabId"
-  | "owner"
-  | "repository"
-  | "branch"
-  | "buildPath"
-  | "giteaOwner"
-  | "giteaRepository"
-  | "giteaBranch"
-  | "giteaBuildPath"
-  | "gitlabProjectId"
-  | "gitlabPathNamespace"
-  | "gitlabOwner"
-  | "gitlabRepository"
-  | "gitlabBranch"
-  | "gitlabBuildPath"
-  | "customGitUrl"
-  | "customGitBranch"
-  | "customGitBuildPath"
-  | "customGitSSHKeyId"
-  | "enableSubmodules"
-  | "bitbucketId"
-  | "bitbucketOwner"
-  | "bitbucketRepository"
-  | "bitbucketRepositorySlug"
-  | "bitbucketBranch"
-  | "bitbucketBuildPath"
-  | "dropBuildPath"
->;
-
 const unset = (value: string | number | null) => value === null || value === "";
 
 /**
@@ -2357,7 +2272,7 @@ const unset = (value: string | number | null) => value === null || value === "";
  * registry account is left out: on a row this resource created, writing
  * the declared one back is the drift a deploy corrects.
  */
-const blankSource = (live: SourceColumns) =>
+const blankSource = (live: ApplicationApi.ApplicationDetail) =>
   live.sourceType === "github" &&
   live.dockerImage === null &&
   live.customGitUrl === null &&
@@ -2423,20 +2338,7 @@ export type Admission = "created" | "claimed" | "owned";
  * last. `admission` says which row a write may start from.
  */
 export const checkSupported = (
-  live: Pick<
-    ApplicationApi.ApplicationDetail,
-    | "applicationId"
-    | "modeSwarm"
-    | "hasEndpointSpec"
-    | "username"
-    | "registryUrl"
-    | "hasPassword"
-    | "registryId"
-    | "buildRegistryId"
-    | "rollbackRegistryId"
-    | "buildServerId"
-  > &
-    SourceColumns,
+  live: ApplicationApi.ApplicationDetail,
   admission: Admission,
   allowed: ReadonlyArray<SourceRefs> = [],
 ): Effect.Effect<void, ApplicationUnsupported | ApplicationLiveSettingOverridesProps> => {

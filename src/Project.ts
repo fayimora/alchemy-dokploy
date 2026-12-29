@@ -3,14 +3,13 @@ import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Data, Effect } from "effect";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
 import * as UserApi from "./api/user.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
@@ -381,12 +380,6 @@ const projectExists = (target: TargetStamp, projectId: string) =>
       projects.some((project) => project.projectId === projectId),
     ),
   );
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 /** The project's default environment as Dokploy returns it, or `ProjectIncomplete`. */
 const defaultEnvironmentOf = Effect.fn(function* (live: ProjectApi.ProjectDetail) {

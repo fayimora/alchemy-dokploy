@@ -2,12 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import type { ResourceState } from "alchemy/State";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as AiApi from "./api/ai.ts";
 import * as UserApi from "./api/user.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
@@ -407,12 +406,6 @@ const attemptName = (token: string) => `alchemy-create-attempt/v1/${token}`;
 
 /** Dokploy's comparison of AI URLs: trimmed, trailing slashes dropped. */
 const normalizeUrl = (url: string) => url.trim().replace(/\/+$/, "");
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 const findAi = (aiId: string) =>
   AiApi.one(aiId).pipe(Effect.catchTag("Dokploy.AiProviderNotFound", () => Effect.undefined));

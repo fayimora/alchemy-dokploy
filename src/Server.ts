@@ -4,14 +4,12 @@ import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Clock, Context, Data, Duration, Effect, Result } from "effect";
 import * as ServerApi from "./api/server.ts";
 import * as SshKeyApi from "./api/sshKey.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { ObjectGone } from "./internal/Gone.ts";
-import type { Owner } from "./internal/ProjectMarker.ts";
 import { requireFullView } from "./internal/References.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { attemptText, holdsToken, isRecordedOwner, tokenIsLost } from "./internal/RowOwnership.ts";
@@ -608,12 +606,6 @@ const checkProps = Effect.fn(function* (props: unknown) {
 /** The fixed fields of `declared` that differ from `recorded`. */
 const changedFields = (declared: Fixed, recorded: Fixed) =>
   FIXED.filter((field) => declared[field] !== recorded[field]);
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 /**
  * The server's row, or `undefined` once Dokploy has no server with the id.

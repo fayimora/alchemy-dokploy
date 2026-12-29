@@ -4,8 +4,6 @@ import { cached } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Clock, Context, Data, Duration, Effect, Redacted } from "effect";
 import { parse as parseYaml } from "yaml";
 import * as CertificateApi from "./api/certificate.ts";
@@ -26,6 +24,7 @@ import {
   type ServedRow,
 } from "./internal/CertificateChain.ts";
 import { organizationCount, routedHosts, type ServedHost } from "./internal/CertificateCoverage.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
@@ -1091,12 +1090,6 @@ const unapplied = (
   if (row.serverId !== serverId) fields.push("serverId");
   return fields;
 };
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 const findCertificate = (certificateId: string) =>
   CertificateApi.one(certificateId).pipe(

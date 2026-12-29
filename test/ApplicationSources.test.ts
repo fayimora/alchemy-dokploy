@@ -511,7 +511,7 @@ const supported = {
   buildRegistryId: null,
   rollbackRegistryId: null,
   buildServerId: null,
-} as const;
+} as unknown as ApplicationDetail;
 
 describe("gitRollout", () => {
   it.effect("records a Git URL's rollout in the shape it had before other sources", () =>

@@ -11,11 +11,11 @@ import * as DockerApi from "./api/docker.ts";
 import * as EnvironmentApi from "./api/environment.ts";
 import { environmentApplications } from "./Application.ts";
 import { refuseBindingCycles } from "./internal/Connect.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import type { DokployReadError } from "./internal/Deploy.ts";
 import { serializeEnv, swarmEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
-import type { Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { serverPlacement } from "./internal/ServerPlacement.ts";
 import {
@@ -357,10 +357,6 @@ const serviceExists = (target: TargetStamp, applicationId: string, environmentId
       entries.some((entry) => entry.applicationId === applicationId),
     ),
   );
-
-const currentOwner = Effect.fn(function* (fqn: string) {
-  return { stack: (yield* Stack).name, stage: yield* Stage, logicalId: fqn } satisfies Owner;
-});
 
 /** The checked props that decide the application and its code. */
 const checkInputs = Effect.fn(function* (news: ServiceInputs) {

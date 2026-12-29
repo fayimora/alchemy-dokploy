@@ -1,9 +1,6 @@
 import { cached } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Duration, Effect, Redacted } from "effect";
-import * as DatabaseApi from "../api/database.ts";
 import { DatabaseNotFound } from "../api/database.ts";
 import * as DockerApi from "../api/docker.ts";
 import { RequestFailed } from "../api/errors.ts";
@@ -17,15 +14,14 @@ import {
   libsqlEnv,
   type LibSQLDetail,
 } from "../api/libsql.ts";
-import * as ScheduleApi from "../api/schedule.ts";
-import * as VolumeBackupApi from "../api/volumeBackup.ts";
 import { appNameBase } from "../Application.ts";
 import { keptOnDestroy } from "./Adoption.ts";
+import { currentOwner } from "./CurrentOwner.ts";
+import { checkDependents } from "./Database.ts";
 import {
   DatabaseAppNameChanged,
   DatabaseConfigChanged,
   DatabaseDeleteUnconfirmed,
-  DatabaseHasDependents,
   DatabaseNotInEnvironment,
   DatabaseNotInOrganization,
   DatabaseNotOnServer,
@@ -163,19 +159,9 @@ export interface LibSQLAttributes {
 /** The rollback order written before a deploy; Dokploy's own is start-first. */
 const STOP_FIRST_ROLLBACK = { Parallelism: 1, Order: "stop-first" } as const;
 
-type Bookkeeping = Pick<
-  LibSQLAttributes,
-  | "rollout"
-  | "serviceId"
-  | "rolloutPending"
-  | "neverDeployed"
-  | "markerValue"
-  | "target"
-  | "adopted"
-  | "claimed"
->;
+type Bookkeeping = Pick<LibSQLAttributes, keyof ReturnType<typeof bookkeeping>>;
 
-const bookkeeping = (attributes: LibSQLAttributes): Bookkeeping => ({
+const bookkeeping = (attributes: LibSQLAttributes) => ({
   rollout: attributes.rollout,
   serviceId: attributes.serviceId,
   rolloutPending: attributes.rolloutPending,
@@ -202,12 +188,6 @@ const toAttributes = (live: LibSQLDetail, book: Bookkeeping): LibSQLAttributes =
   url: `http://${live.appName}:${LIBSQL_HTTP_PORT}`,
   dataVolume: `${live.appName}-data`,
   ...book,
-});
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
 });
 
 /**
@@ -551,34 +531,6 @@ const planRecovery = Effect.fn(function* (databaseId: string, output: LibSQLAttr
     return resolved._tag === "Absent";
   }).pipe(Effect.orElseSucceed(() => false));
   if (absent) yield* volumeShown(databaseId, output);
-});
-
-/**
- * Fail with {@link DatabaseHasDependents} while backups, volume backups or
- * schedules reference the database: Dokploy would delete them with it.
- */
-const checkDependents = Effect.fn(function* (databaseId: string) {
-  // At once, since the delete's last check follows that of the service.
-  const [backupIds, volumeBackupIds, scheduleIds] = yield* Effect.all(
-    [
-      Effect.map(DatabaseApi.backupsOf(KIND, databaseId), ({ backups }) =>
-        backups.map((backup) => backup.backupId),
-      ),
-      VolumeBackupApi.idsOf(KIND, databaseId),
-      ScheduleApi.idsOf(KIND, databaseId),
-    ],
-    { concurrency: "unbounded" },
-  );
-  if (backupIds.length + volumeBackupIds.length + scheduleIds.length > 0) {
-    return yield* new DatabaseHasDependents({
-      engine: KIND,
-      databaseId,
-      backupIds,
-      volumeBackupIds,
-      scheduleIds,
-      nuke: false,
-    });
-  }
 });
 
 // A failure that is Dokploy's answer: nothing was done.
@@ -1169,7 +1121,7 @@ export const libsqlProvider = () => {
         yield* onHost(live);
         // Before the dependents: an older release refuses to list a database's schedules.
         yield* target.assertDeletable;
-        yield* checkDependents(databaseId);
+        yield* checkDependents(KIND, databaseId, false);
         // Dokploy removes the service by name, so the delete goes ahead only
         // when a service of that name is the database's own, or none is.
         const service = yield* findService(
@@ -1177,7 +1129,7 @@ export const libsqlProvider = () => {
           "delete",
         );
         // Again, for one made during the Docker reads.
-        yield* checkDependents(databaseId);
+        yield* checkDependents(KIND, databaseId, false);
         const last = yield* guardWitness(databaseId, witness, output.environmentId, output.target);
         if (last.applicationStatus === "running") {
           return yield* new DatabaseStillDeploying({ engine: KIND, databaseId });

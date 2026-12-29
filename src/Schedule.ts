@@ -4,10 +4,10 @@ import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Data, Effect } from "effect";
 import * as ScheduleApi from "./api/schedule.ts";
 import { CRON_REFUSALS, nextRun, sameCron } from "./internal/Cron.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { confirmedExists, existsNow, ObjectGone } from "./internal/Gone.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
@@ -526,12 +526,6 @@ const unapplied = (row: ScheduleApi.ScheduleRow, write: ScheduleApi.ScheduleWrit
   if (row.enabled !== write.enabled) fields.push("enabled");
   return fields;
 };
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 const findSchedule = (scheduleId: string) =>
   ScheduleApi.one(scheduleId).pipe(

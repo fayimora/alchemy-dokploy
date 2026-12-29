@@ -11,11 +11,10 @@ import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as SshKeyApi from "./api/sshKey.ts";
 import * as UserApi from "./api/user.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
@@ -738,12 +737,6 @@ const holds = (material: SshKeyMaterial, current: SshKeyAttributes) => {
 
 /** The description a create sends: a random token only this attempt knows. */
 const attemptDescription = (token: string) => `alchemy-create-attempt/v1/${token}`;
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 /** The key's row from `sshKey.all`, which never holds a private key, or `undefined`. */
 const findKey = (sshKeyId: string) =>

@@ -5,15 +5,14 @@ import { cached } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import type { ResourceClass, ResourceLike } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Data, Effect, Redacted, Result, Schema } from "effect";
 import type { ApiError } from "../api/errors.ts";
 import * as GitProviderApi from "../api/gitProvider.ts";
 import { query } from "../api/operation.ts";
+import { currentOwner } from "./CurrentOwner.ts";
 import { guardDeclaration } from "./DeclarationGuard.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
-import { decodeMarker, type Owner } from "./ProjectMarker.ts";
+import { decodeMarker } from "./ProjectMarker.ts";
 import { gitConnectionUsers, readInventory } from "./References.ts";
 import { refuseRename, renameUnsupportedMessage } from "./Rename.ts";
 import {
@@ -488,11 +487,6 @@ export const connectionProvider = <
   const typedIdOf = (recorded: Recorded) =>
     (recorded as Record<string, unknown>)[kind.idKey] as string | undefined;
 
-  const owner = Effect.fn(function* (fqn: string) {
-    const stack = yield* Stack;
-    return { stack: stack.name, stage: yield* Stage, logicalId: fqn } satisfies Owner;
-  });
-
   const find = (typedId: string): Api<Row | undefined> =>
     kind
       .one(typedId)
@@ -611,7 +605,7 @@ export const connectionProvider = <
     const { current, typedId, desired } = input;
     const { gitProviderId } = current;
     const target = yield* Target;
-    const expected = workloadMarker(yield* owner(input.fqn), "created", gitProviderId);
+    const expected = workloadMarker(yield* currentOwner(input.fqn), "created", gitProviderId);
     const readLive = Effect.flatMap(find(typedId), (row) =>
       row === undefined
         ? Effect.fail(new GitProviderApi.GitConnectionNotFound({ provider, id: typedId }))
@@ -771,7 +765,7 @@ export const connectionProvider = <
             reason: "identity",
           });
         }
-        const expected = workloadMarker(yield* owner(fqn), "created", gitProviderId);
+        const expected = workloadMarker(yield* currentOwner(fqn), "created", gitProviderId);
         if (!witnessed(live.gitProvider.name, recorded, expected)) {
           return yield* new GitConnectionOwnershipChanged({
             provider,
@@ -937,7 +931,7 @@ export const connectionProvider = <
           });
         }
       } else {
-        const expected = workloadMarker(yield* owner(fqn), "created", gitProviderId);
+        const expected = workloadMarker(yield* currentOwner(fqn), "created", gitProviderId);
         if (!witnessed(live.gitProvider.name, recorded, expected)) {
           return yield* new GitConnectionOwnershipChanged({
             provider,

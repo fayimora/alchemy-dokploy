@@ -2,8 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import type { ResourceState } from "alchemy/State";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as TelemetryApi from "./api/telemetryProvider.ts";
@@ -14,6 +12,7 @@ import {
   type TelemetryType,
 } from "./api/telemetryProvider.ts";
 import * as UserApi from "./api/user.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { MASK } from "./internal/MaskedConfig.ts";
@@ -661,12 +660,6 @@ const unapplied = (row: TelemetryRow, desired: Desired, marker: string) => [
 const fieldsOf = (desired: Desired, marker: string): TelemetryApi.TelemetryFields => ({
   ...desired,
   extraConfig: { ...desired.extraConfig, [OWNER_KEY]: marker },
-});
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
 });
 
 /** The row, or `undefined` on a 404. Another organization's row fails, never reads as gone. */

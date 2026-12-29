@@ -3,12 +3,12 @@ import { havePropsChanged, isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Data, Effect, Result } from "effect";
 import * as NotificationApi from "./api/notification.ts";
 import type { ChannelType, Event } from "./api/notification.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as UserApi from "./api/user.ts";
+import { currentOwner } from "./internal/CurrentOwner.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import {
@@ -463,12 +463,6 @@ const scopeAttribute = (projectIds: ReadonlyArray<string> | null | undefined) =>
   const scope = scopeOf(projectIds);
   return scope === null ? {} : { projectIds: scope };
 };
-
-const currentOwner = Effect.fn(function* (logicalId: string) {
-  const stack = yield* Stack;
-  const stage = yield* Stage;
-  return { stack: stack.name, stage, logicalId } satisfies Owner;
-});
 
 const findNotification = (notificationId: string) =>
   NotificationApi.one(notificationId).pipe(
