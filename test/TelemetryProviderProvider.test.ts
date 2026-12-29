@@ -31,7 +31,7 @@ import {
 } from "../src/TelemetryProvider.ts";
 import { fakeIntegrations, INTEGRATION_CANARY, lost } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exported,
@@ -84,15 +84,7 @@ const declare = (props: TelemetryProviderProps = loki()) => TelemetryProvider("L
 
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
-const recorded = (stack: ScratchStack, fqn = "Logs") =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({
-      stack: stack.name,
-      stage: stack.stage,
-      fqn,
-    })) as unknown as Row | undefined;
-  });
+const recorded = (stack: ScratchStack, fqn = "Logs") => recordedAt<Row>(stack, fqn);
 
 const markerOf = (stack: ScratchStack, telemetryProviderId = "telemetry-1") =>
   workloadMarker(

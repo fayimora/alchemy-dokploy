@@ -1,3 +1,4 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   Artifacts,
@@ -135,6 +136,15 @@ export const inPlan = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
     Effect.provideService(ArtifactStore, store),
   );
 };
+
+/** The state row of `fqn` in `stack`. */
+export const recordedAt = <Row>(stack: ScratchStack, fqn: string) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn })) as unknown as
+      | Row
+      | undefined;
+  });
 
 /** State rows of the test stack and stage, by fqn. */
 export type Rows = Record<string, unknown>;

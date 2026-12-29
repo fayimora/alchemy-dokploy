@@ -20,7 +20,7 @@ import {
 import { Providers } from "../src/Providers.ts";
 import { fakeOrg, lost, SCOPE } from "./fakeOrg.ts";
 import { EMPTY } from "./fakeReferences.ts";
-import { inPlan, noteTaker, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, noteTaker, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 
 // The Member provider driven by the Alchemy engine, against a fake Dokploy
@@ -63,12 +63,7 @@ const once = onceOn(fake.intercepts);
 
 /** The state row of `Ops`. */
 const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Ops" })) as unknown as
-      | { readonly status: string; readonly props: any; readonly attr: any }
-      | undefined;
-  });
+  recordedAt<{ readonly status: string; readonly props: any; readonly attr: any }>(stack, "Ops");
 
 /** A member of another user in the organization, with no permission. */
 const addOther = (userId: string, role = "member") =>

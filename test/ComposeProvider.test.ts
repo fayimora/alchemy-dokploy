@@ -16,7 +16,15 @@ import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import { composeRow, fakeCompose, lost } from "./fakeCompose.ts";
-import { diffArgs, noteTaker, notFound, provide, providerOf, stamp } from "./providerHarness.ts";
+import {
+  diffArgs,
+  noteTaker,
+  notFound,
+  provide,
+  providerOf,
+  recordedAt,
+  stamp,
+} from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
@@ -68,13 +76,7 @@ const declare = (change: Partial<ComposeProps> = {}) => Compose("Web", props(cha
 type Row = { readonly status: string; readonly attr: ComposeAttributes; readonly props: unknown };
 
 /** The state row of `Web`. */
-const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Web" })) as unknown as
-      | Row
-      | undefined;
-  });
+const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Web");
 
 const ownerOf = (stack: ScratchStack) => ({
   stack: stack.name,

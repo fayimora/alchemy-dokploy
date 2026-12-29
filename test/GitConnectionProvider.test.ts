@@ -40,7 +40,7 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeGitProvider, GIT_CANARY, lost } from "./fakeGitProvider.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -112,13 +112,7 @@ const bitbucket = (change: Partial<BitbucketConnectionProps> = {}): BitbucketCon
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
 /** The state row of `fqn`. */
-const recorded = (stack: ScratchStack, fqn = "Git") =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn })) as unknown as
-      | Row
-      | undefined;
-  });
+const recorded = (stack: ScratchStack, fqn = "Git") => recordedAt<Row>(stack, fqn);
 
 const markerOf = (stack: ScratchStack, gitProviderId: string, fqn = "Git") =>
   workloadMarker(

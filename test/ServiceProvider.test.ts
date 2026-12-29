@@ -48,7 +48,7 @@ import { lost } from "./fakeDatabase.ts";
 import { serviceBody } from "./fakeDocker.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { blankRow, fakeService, NODE, SERVER } from "./fakeService.ts";
-import { inPlan, provide, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, provide, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { onceOn } from "./recordingDokploy.ts";
 
 // The Service provider driven by the Alchemy engine, against a fake
@@ -141,13 +141,7 @@ const destroyFailure = (stack: ScratchStack) =>
 type Row = { readonly status: string; readonly attr: any; readonly props: any };
 
 /** The state row of `Api`. */
-const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Api" })) as unknown as
-      | Row
-      | undefined;
-  });
+const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Api");
 
 const ownerOf = (stack: ScratchStack) => ({
   stack: stack.name,

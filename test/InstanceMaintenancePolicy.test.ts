@@ -32,7 +32,7 @@ import {
   SECOND_KEY,
   SETTINGS_ID,
 } from "./fakeMaintenanceSettings.ts";
-import { inPlan, stamp } from "./providerHarness.ts";
+import { inPlan, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -122,12 +122,7 @@ type Row = { status: string; attr: any; props: any; instanceId: string };
 
 /** The state row of `fqn` in `stack`. */
 const recorded = (stack: ScratchStack, fqn = ADDRESS.fqn) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn })) as unknown as
-      | Row
-      | undefined;
-  }).pipe(Effect.provide(stack.state));
+  recordedAt<Row>(stack, fqn).pipe(Effect.provide(stack.state));
 
 /** Rewrite the state row of `fqn` in `stack`. */
 const rewrite = (stack: ScratchStack, change: (row: Row) => Row, fqn = ADDRESS.fqn) =>

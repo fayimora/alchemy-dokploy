@@ -1,13 +1,13 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Provider from "alchemy/Provider";
-import * as State from "alchemy/State";
 import { Clock, Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import type { Engine } from "../src/api/database.ts";
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
 import { fakeDatabase, type Intercept } from "./fakeDatabase.ts";
+import { recordedAt } from "./providerHarness.ts";
 import { appliedThenLost, lostBefore, onceOn } from "./recordingDokploy.ts";
 
 export { appliedThenLost, lostBefore };
@@ -54,12 +54,7 @@ export const databaseTest = <ROut, RIn>(
 
   /** The state row of `Db`. */
   const recorded = (stack: ScratchStack) =>
-    Effect.gen(function* () {
-      const state = yield* yield* State.State;
-      return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Db" })) as unknown as
-        | { readonly status: string; readonly attr: Record<string, unknown> }
-        | undefined;
-    });
+    recordedAt<{ readonly status: string; readonly attr: Record<string, unknown> }>(stack, "Db");
 
   const once = onceOn(fake.intercepts);
 

@@ -33,7 +33,7 @@ import {
   OTHER_ORGANIZATION,
 } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -95,15 +95,7 @@ const declare = (config: DnsProviderConfig = CONFIGS.cloudflare) => DnsProvider(
 
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
-const recorded = (stack: ScratchStack, fqn = "Dns") =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({
-      stack: stack.name,
-      stage: stack.stage,
-      fqn,
-    })) as unknown as Row | undefined;
-  });
+const recorded = (stack: ScratchStack, fqn = "Dns") => recordedAt<Row>(stack, fqn);
 
 const markerOf = (stack: ScratchStack, dnsProviderId = "dns-1") =>
   compactMarker({ stack: stack.name, stage: stack.stage, logicalId: "Dns" }, dnsProviderId);

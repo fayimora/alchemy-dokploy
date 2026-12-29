@@ -44,7 +44,7 @@ import {
   recordVolumeBackupAttempt,
   recordVolumeBackupCreate,
 } from "./live/ledger.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -93,15 +93,7 @@ const declare = (change: Partial<VolumeBackupProps> = {}) => VolumeBackup("Uploa
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
 /** The state row of `Uploads`. */
-const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({
-      stack: stack.name,
-      stage: stack.stage,
-      fqn: "Uploads",
-    })) as unknown as Row | undefined;
-  });
+const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Uploads");
 
 const markerOf = (stack: ScratchStack, volumeBackupId = "vb1") =>
   workloadMarker(

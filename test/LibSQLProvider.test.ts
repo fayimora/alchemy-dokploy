@@ -4,7 +4,6 @@ import * as Drift from "alchemy/Drift";
 import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import * as State from "alchemy/State";
 import { Cause, Effect, Layer, Redacted } from "effect";
 import { Target } from "../src/internal/Target.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
@@ -13,7 +12,7 @@ import { Providers } from "../src/Providers.ts";
 import { appliedThenLost } from "./databaseProvider.ts";
 import { ENVIRONMENT_ID, fakeDatabase, PROJECT_ID, type Intercept } from "./fakeDatabase.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { inPlan } from "./providerHarness.ts";
+import { inPlan, recordedAt } from "./providerHarness.ts";
 import { ok, onceOn } from "./recordingDokploy.ts";
 
 // `Dokploy.LibSQL` driven by the Alchemy engine. LibSQL's rows live here,
@@ -232,12 +231,7 @@ const destroyFailure = (stack: Test.ScratchStack) =>
   );
 
 const recorded = (stack: Test.ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Db" })) as unknown as
-      | { readonly status: string; readonly attr: Record<string, unknown> }
-      | undefined;
-  });
+  recordedAt<{ readonly status: string; readonly attr: Record<string, unknown> }>(stack, "Db");
 
 describe("LibSQL", () => {
   test.provider("creates, deploys the fixed image once, and keeps the volume", (stack) =>

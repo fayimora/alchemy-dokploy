@@ -20,7 +20,7 @@ import {
 } from "../src/SshKey.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeSshKey, lost, PUBLIC_KEY, SSH_CANARY } from "./fakeSshKey.ts";
-import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { diffArgs, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   ed25519Pair,
@@ -69,15 +69,7 @@ const declare = (props: SshKeyProps = {}) =>
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
 /** The state row of `Deploy`. */
-const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({
-      stack: stack.name,
-      stage: stack.stage,
-      fqn: "Deploy",
-    })) as unknown as Row | undefined;
-  });
+const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Deploy");
 
 const markerOf = (stack: ScratchStack, sshKeyId = "key1") =>
   workloadMarker(

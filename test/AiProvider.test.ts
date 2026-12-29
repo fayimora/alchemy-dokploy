@@ -20,7 +20,7 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import { fakeIntegrations, lost } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { diffArgs, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -74,15 +74,7 @@ const declare = (change: Partial<AiProviderProps> = {}) => AiProvider("Assistant
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
 /** The state row of `Assistant`. */
-const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({
-      stack: stack.name,
-      stage: stack.stage,
-      fqn: "Assistant",
-    })) as unknown as Row | undefined;
-  });
+const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Assistant");
 
 const markerOf = (stack: ScratchStack, aiId = "ai-1") =>
   workloadMarker(

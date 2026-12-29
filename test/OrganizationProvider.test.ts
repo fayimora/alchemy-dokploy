@@ -18,7 +18,7 @@ import {
 } from "../src/Organization.ts";
 import { Providers } from "../src/Providers.ts";
 import { failure, fakeOrg, lost, SCOPE } from "./fakeOrg.ts";
-import { diffArgs, inPlan, stamp } from "./providerHarness.ts";
+import { diffArgs, inPlan, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import { recordingLogger } from "./telemetry.ts";
 
@@ -47,15 +47,7 @@ const declare = (change: Partial<OrganizationProps> = {}) => Organization("Org",
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
 /** The state row of `fqn`. */
-const recorded = (stack: ScratchStack, fqn = "Org") =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({
-      stack: stack.name,
-      stage: stack.stage,
-      fqn,
-    })) as unknown as Row | undefined;
-  });
+const recorded = (stack: ScratchStack, fqn = "Org") => recordedAt<Row>(stack, fqn);
 
 const once = onceOn(fake.intercepts);
 

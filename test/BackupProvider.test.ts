@@ -27,7 +27,7 @@ import { Providers } from "../src/Providers.ts";
 import { advance } from "./backupClock.ts";
 import { CANARY, fakeBackup, lost, managedBy, type Intercept } from "./fakeBackup.ts";
 import { refusal } from "./fakeDokploy.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
@@ -82,15 +82,7 @@ const quiet = (now = Date.now()) => {
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
 /** The state row of `Nightly`. */
-const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({
-      stack: stack.name,
-      stage: stack.stage,
-      fqn: "Nightly",
-    })) as unknown as Row | undefined;
-  });
+const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Nightly");
 
 const markerOf = (stack: ScratchStack, backupId = "bk1") =>
   compactMarker({ stack: stack.name, stage: stack.stage, logicalId: "Nightly" }, backupId);

@@ -46,7 +46,7 @@ import { combinedDokploy } from "./fakeBindings.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakePostgres } from "./fakePostgres.ts";
 import { fakeService } from "./fakeService.ts";
-import { noteTaker, providerOf } from "./providerHarness.ts";
+import { noteTaker, providerOf, recordedAt } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
@@ -162,11 +162,7 @@ const rowEnv = () => String([...service.rows.values()][0]?.env ?? "");
 const url = (password: string, host: string) => `postgresql://app:${password}@${host}:5432/app`;
 
 /** The state row at `fqn`. */
-const recorded = (stack: ScratchStack, fqn: string) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn })) as any;
-  });
+const recorded = (stack: ScratchStack, fqn: string) => recordedAt<any>(stack, fqn);
 
 /** Write each state row back as a store that serializes it would read it. */
 const serializeState = (stack: ScratchStack) =>

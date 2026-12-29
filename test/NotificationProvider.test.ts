@@ -28,7 +28,7 @@ import { Providers } from "../src/Providers.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeNotification, lost, NOTIFY_CANARY } from "./fakeNotification.ts";
 import { EMPTY } from "./fakeReferences.ts";
-import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { diffArgs, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -139,15 +139,7 @@ const declare = (change: Partial<NotificationProps> = {}) => Notification("Alert
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
 /** The state row of `Alerts`. */
-const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({
-      stack: stack.name,
-      stage: stack.stage,
-      fqn: "Alerts",
-    })) as unknown as Row | undefined;
-  });
+const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Alerts");
 
 const markerOf = (stack: ScratchStack, notificationId = "n1") =>
   workloadMarker(

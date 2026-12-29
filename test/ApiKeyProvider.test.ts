@@ -15,7 +15,7 @@ import { ApiKey, ApiKeyProvider, type ApiKeyAttributes, type ApiKeyProps } from 
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
 import { failure, fakeOrg, KEY_CANARY, lost, SCOPE, type Intercept } from "./fakeOrg.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -97,13 +97,7 @@ const declare = (props: ApiKeyProps = {}) => ApiKey("Key", props);
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
 /** The state row of `Key`. */
-const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Key" })) as unknown as
-      | Row
-      | undefined;
-  });
+const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Key");
 
 const once = onceOn(fake.intercepts);
 

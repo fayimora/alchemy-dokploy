@@ -17,7 +17,7 @@ import {
 } from "../src/Postgres.ts";
 import { Providers } from "../src/Providers.ts";
 import { fakePostgres, lost, pgRow, type PgRow } from "./fakePostgres.ts";
-import { noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
+import { noteTaker, provide, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, lostBefore, onceOn } from "./recordingDokploy.ts";
 
 // The Postgres provider driven by the Alchemy engine, against a fake
@@ -57,13 +57,7 @@ const refusal = <A, E, R>(run: Effect.Effect<A, E, R>) =>
 type Row = { readonly status: string; readonly attr: PostgresAttributes; readonly props: unknown };
 
 /** The state row of `Db`. */
-const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Db" })) as unknown as
-      | Row
-      | undefined;
-  });
+const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Db");
 
 const ownerOf = (stack: ScratchStack) => ({
   stack: stack.name,

@@ -32,7 +32,7 @@ import {
   SERVER_CANARY,
   traefik,
 } from "./fakeServer.ts";
-import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { diffArgs, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -83,12 +83,7 @@ const once = onceOn(fake.serverIntercepts);
 
 /** The state row of `Edge`. */
 const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Edge" })) as unknown as
-      | { readonly status: string; readonly attr: any }
-      | undefined;
-  });
+  recordedAt<{ readonly status: string; readonly attr: any }>(stack, "Edge");
 
 /** Record `markerValue` as the marker of `Edge`. */
 const recordMarker = (stack: ScratchStack, markerValue: string) =>

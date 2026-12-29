@@ -23,7 +23,7 @@ import {
 } from "../src/Schedule.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { DATABASES, fakeSchedule, lost, scheduleRow, serverHost } from "./fakeSchedule.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
@@ -75,13 +75,7 @@ const declare = (change: Partial<ScheduleProps> = {}) => Schedule("Job", props(c
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
 /** The state row of `Job`. */
-const recorded = (stack: ScratchStack) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Job" })) as unknown as
-      | Row
-      | undefined;
-  });
+const recorded = (stack: ScratchStack) => recordedAt<Row>(stack, "Job");
 
 const markerOf = (stack: ScratchStack, scheduleId = "sch1") =>
   workloadMarker(
