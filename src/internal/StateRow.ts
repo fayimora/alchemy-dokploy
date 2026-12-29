@@ -31,6 +31,12 @@ const resourceRow = Effect.fn(function* (fqn: string) {
 // resumes its generation as a create, until that reconcile returns.
 const IN_FLIGHT = new Set(["creating", "updating", "replacing", "replaced", "deleting"]);
 
+/** The row of the generation `instanceId` of the resource at `fqn` while it is in flight, or `undefined`. */
+const inFlightRow = Effect.fn(function* (fqn: string, resourceType: string, instanceId: string) {
+  const row = yield* stateRow(fqn, resourceType);
+  return row?.instanceId === instanceId && IN_FLIGHT.has(row.status) ? row : undefined;
+});
+
 /**
  * Record `attr` in the state row of the generation `instanceId` of the
  * resource at `fqn` while its reconcile runs. The engine writes attributes
@@ -51,15 +57,8 @@ export const checkpointAttributes = Effect.fn(function* (
   const state = yield* yield* State;
   const stack = yield* Stack;
   const stage = yield* Stage;
-  const row = yield* resourceRow(fqn);
-  if (
-    row === undefined ||
-    row.resourceType !== resourceType ||
-    row.instanceId !== instanceId ||
-    !IN_FLIGHT.has(row.status)
-  ) {
-    return false;
-  }
+  const row = yield* inFlightRow(fqn, resourceType, instanceId);
+  if (row === undefined) return false;
   yield* state.set({ stack: stack.name, stage, fqn, value: { ...row, attr } as ResourceState });
   return true;
 });
@@ -70,19 +69,8 @@ export const checkpointAttributes = Effect.fn(function* (
  * repair, whose rows stay `created` or `updated`, nor in a test that
  * calls a hook without the engine.
  */
-export const inFlight = Effect.fn(function* (
-  fqn: string,
-  resourceType: string,
-  instanceId: string,
-) {
-  const row = yield* resourceRow(fqn);
-  return (
-    row !== undefined &&
-    row.resourceType === resourceType &&
-    row.instanceId === instanceId &&
-    IN_FLIGHT.has(row.status)
-  );
-});
+export const inFlight = (fqn: string, resourceType: string, instanceId: string) =>
+  Effect.map(inFlightRow(fqn, resourceType, instanceId), (row) => row !== undefined);
 
 // The field of a `creating` row that records a create's intent.
 const INTENT = "createIntent";
@@ -105,11 +93,12 @@ export const recordCreateIntent = Effect.fn(function* (
   instanceId: string,
   intent: object,
 ) {
-  if (!(yield* inFlight(fqn, resourceType, instanceId))) return false;
+  // The row written is the row checked: a second read could be another generation's.
+  const row = yield* inFlightRow(fqn, resourceType, instanceId);
+  if (row === undefined) return false;
   const state = yield* yield* State;
   const stack = yield* Stack;
   const stage = yield* Stage;
-  const row = yield* resourceRow(fqn);
   yield* state.set({
     stack: stack.name,
     stage,
