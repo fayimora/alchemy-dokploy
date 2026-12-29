@@ -19,6 +19,7 @@ import { MASK } from "./internal/MaskedConfig.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { attemptText } from "./internal/RowOwnership.ts";
 import {
   checkpointAttributes,
   failGone,
@@ -28,6 +29,7 @@ import {
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import { isRequired, TELEMETRY_TYPE_INFO, type Credential } from "./internal/TelemetryTypes.ts";
+import { witnessed } from "./internal/Witness.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -609,9 +611,6 @@ const sendingCredentials = (
   ],
 });
 
-/** The value a create puts in `extraConfig["alchemy.owner"]`: a random token only this attempt knows. */
-const attemptValue = (token: string) => `alchemy-create-attempt/v1/${token}`;
-
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 /** The credentials `desired` sends, in a fixed order. */
@@ -671,7 +670,7 @@ const findRow = (telemetryProviderId: string) =>
 /** The telemetry provider an interrupted create made: the one row that holds the token. */
 const findAttempt = Effect.fn(function* (recorded: Recorded) {
   if (recorded.attempt === undefined) return undefined;
-  const token = attemptValue(recorded.attempt);
+  const token = attemptText(recorded.attempt);
   const found = (yield* TelemetryApi.all()).filter((row) => ownerValue(row) === token);
   if (found.length > 1) {
     return yield* new TelemetryProviderOwnershipAmbiguous({
@@ -682,17 +681,13 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 });
 
 /**
- * Whether the row's marker key is this resource's witness: the marker state
- * recorded, or, before the marker was recorded, the create's token or the
- * marker a write whose answer was lost left. While a reset of the settings
- * is recorded, a row with no marker counts too.
+ * Whether the row's marker key is this resource's witness, as
+ * {@link witnessed} tells. While a reset of the settings is recorded, a
+ * row with no marker counts too.
  */
-const witnessed = (value: unknown, recorded: Recorded, expected: string) =>
+const markerWitnessed = (value: unknown, recorded: Recorded, expected: string) =>
   (recorded.extraConfigReset === true && value === undefined) ||
-  (recorded.markerValue !== undefined
-    ? recorded.markerValue === expected && value === expected
-    : value === expected ||
-      (recorded.attempt !== undefined && value === attemptValue(recorded.attempt)));
+  witnessed(value, recorded, expected);
 
 /** Whether the row exists, a 404 confirmed by the list of every telemetry provider. */
 const rowExists = (recorded: TelemetryProviderAttributes) =>
@@ -853,7 +848,7 @@ const converge = Effect.fn(function* (input: {
     row === undefined ? Effect.fail(gone(telemetryProviderId)) : Effect.succeed(row),
   );
   const live = yield* readLive;
-  if (!witnessed(ownerValue(live), current, expected)) {
+  if (!markerWitnessed(ownerValue(live), current, expected)) {
     return yield* new TelemetryProviderOwnershipChanged({ telemetryProviderId });
   }
   const sameType = live.providerType === desired.providerType;
@@ -1049,7 +1044,7 @@ export const TelemetryProviderProvider = () =>
           "created",
           recorded.telemetryProviderId,
         );
-        if (!witnessed(ownerValue(live), recorded, expected)) {
+        if (!markerWitnessed(ownerValue(live), recorded, expected)) {
           return yield* new TelemetryProviderOwnershipChanged({
             telemetryProviderId: recorded.telemetryProviderId,
           });
@@ -1150,7 +1145,7 @@ export const TelemetryProviderProvider = () =>
         // Disabled until the full write, so nothing bound to it ships yet.
         const sent = yield* Effect.result(
           TelemetryApi.create({
-            ...fieldsOf(desired, attemptValue(token)),
+            ...fieldsOf(desired, attemptText(token)),
             enabled: false,
           }),
         );
@@ -1163,7 +1158,7 @@ export const TelemetryProviderProvider = () =>
           }
           return yield* new TelemetryProviderCreateUnconfirmed({ fqn });
         }
-        if (ownerValue(made) !== attemptValue(token)) {
+        if (ownerValue(made) !== attemptText(token)) {
           return yield* new TelemetryProviderOwnershipChanged({
             telemetryProviderId: made.telemetryProviderId,
           });
@@ -1217,7 +1212,7 @@ export const TelemetryProviderProvider = () =>
             listed?.origin === "created" &&
             listed.projectId === telemetryProviderId &&
             value === recorded.markerValue
-          : witnessed(
+          : markerWitnessed(
               value,
               recorded,
               workloadMarker(yield* currentOwner(fqn), "created", telemetryProviderId),

@@ -21,6 +21,7 @@ import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { readInventory, sshKeyUsers } from "./internal/References.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { attemptText } from "./internal/RowOwnership.ts";
 import {
   checkpointAttributes,
   refuseTypeChange,
@@ -28,6 +29,7 @@ import {
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
+import { witnessed } from "./internal/Witness.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -735,9 +737,6 @@ const holds = (material: SshKeyMaterial, current: SshKeyAttributes) => {
   return line !== undefined && declared !== undefined && line.blob.equals(declared.blob);
 };
 
-/** The description a create sends: a random token only this attempt knows. */
-const attemptDescription = (token: string) => `alchemy-create-attempt/v1/${token}`;
-
 /** The key's row from `sshKey.all`, which never holds a private key, or `undefined`. */
 const findKey = (sshKeyId: string) =>
   Effect.map(SshKeyApi.all(), (rows) => rows.find((row) => row.sshKeyId === sshKeyId));
@@ -764,7 +763,7 @@ const keyExists = (output: SshKeyAttributes) =>
 /** The key an interrupted create made: the one row holding the token and the public key sent. */
 const findAttempt = Effect.fn(function* (recorded: Recorded) {
   if (recorded.attempt === undefined) return undefined;
-  const description = attemptDescription(recorded.attempt);
+  const description = attemptText(recorded.attempt);
   const found = (yield* SshKeyApi.all()).filter(
     (row) => row.description === description && row.publicKey === recorded.publicKey,
   );
@@ -781,7 +780,7 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
  */
 const strays = Effect.fn(function* (recorded: Recorded, own: string | undefined) {
   if (recorded.attempt === undefined) return [];
-  const description = attemptDescription(recorded.attempt);
+  const description = attemptText(recorded.attempt);
   const publicKeys = [recorded.publicKey, ...(recorded.earlierPublicKeys ?? [])];
   return (yield* SshKeyApi.all())
     .filter(
@@ -823,17 +822,6 @@ const removeKeys = Effect.fn(function* (sshKeyIds: ReadonlyArray<string>) {
   const still = sshKeyIds.find((sshKeyId) => left.some((row) => row.sshKeyId === sshKeyId));
   if (still !== undefined) return yield* new SshKeyDeleteUnconfirmed({ sshKeyId: still });
 });
-
-/**
- * Whether the row's description is this resource's witness: the marker
- * state recorded, or, before the marker was recorded, the create's token
- * or the marker a write whose answer was lost left.
- */
-const witnessed = (description: string | null, recorded: Recorded, expected: string) =>
-  recorded.markerValue !== undefined
-    ? recorded.markerValue === expected && description === expected
-    : description === expected ||
-      (recorded.attempt !== undefined && description === attemptDescription(recorded.attempt));
 
 /** The fields of the declared row the live one does not hold. */
 const unapplied = (
@@ -1081,7 +1069,7 @@ export const SshKeyProvider = () =>
         const sent = yield* Effect.result(
           SshKeyApi.create({
             name,
-            description: attemptDescription(token),
+            description: attemptText(token),
             privateKey: pair.privateKey,
             publicKey: pair.publicKey,
             organizationId: stamp.organizationId,

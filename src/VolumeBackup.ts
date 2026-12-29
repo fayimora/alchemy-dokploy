@@ -15,7 +15,7 @@ import * as DockerApi from "./api/docker.ts";
 import { RequestFailed } from "./api/errors.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
-import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
+import { checkDestination, checkFolder } from "./internal/BackupChecks.ts";
 import { prefixProblem, storageOf, type Storage } from "./internal/BackupFolder.ts";
 import type { InventoryRow } from "./internal/BackupInventory.ts";
 import {
@@ -54,6 +54,7 @@ import {
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
+import { witnessed } from "./internal/Witness.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
 

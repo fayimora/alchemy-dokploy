@@ -24,6 +24,7 @@ import {
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { attemptText } from "./internal/RowOwnership.ts";
 import {
   checkpointAttributes,
   refuseTypeChange,
@@ -31,6 +32,7 @@ import {
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
+import { witnessed } from "./internal/Witness.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -387,9 +389,6 @@ export const checkProps = Effect.fn(function* (props: NotificationProps) {
   return { events, channel: checked.channel, projectIds } satisfies DesiredNotification;
 });
 
-/** The name a create sends: a random token only this attempt knows. */
-const attemptName = (token: string) => `alchemy-create-attempt/v1/${token}`;
-
 /** Every switch, `serverThreshold` off. */
 const switches = (events: NotificationAttributes["events"]): NotificationApi.Events => ({
   ...events,
@@ -472,7 +471,7 @@ const findNotification = (notificationId: string) =>
 /** The rows of the organization whose name is the token of `recorded`, of its type. */
 const attemptRows = Effect.fn(function* (recorded: Recorded) {
   if (recorded.attempt === undefined) return [];
-  const name = attemptName(recorded.attempt);
+  const name = attemptText(recorded.attempt);
   return (yield* NotificationApi.all()).filter(
     (row) => row.name === name && row.notificationType === recorded.type,
   );
@@ -488,17 +487,6 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
   }
   return found[0];
 });
-
-/**
- * Whether the row's name is this resource's witness: the marker state
- * recorded, or, before the marker was recorded, the create's token or the
- * marker a write whose answer was lost left.
- */
-const witnessed = (name: string, recorded: Recorded, expected: string) =>
-  recorded.markerValue !== undefined
-    ? recorded.markerValue === expected && name === expected
-    : name === expected ||
-      (recorded.attempt !== undefined && name === attemptName(recorded.attempt));
 
 /** Whether the row has the channel recorded: its type and, once recorded, its channel id. */
 const sameChannel = (live: NotificationApi.NotificationDetail, recorded: Recorded) => {
@@ -897,7 +885,7 @@ export const NotificationProvider = () =>
         // while its answer is lost sends nothing.
         const sent = yield* Effect.result(
           NotificationApi.create({
-            name: attemptName(token),
+            name: attemptText(token),
             events: SILENT,
             channel: desired.channel,
           }),

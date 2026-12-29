@@ -28,6 +28,7 @@ import {
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
+import { witnessed } from "./internal/Witness.ts";
 import { compactMarker, isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -399,17 +400,6 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
   return (yield* DnsProviderApi.all()).find((row) => row.name === name);
 });
 
-/**
- * Whether the row's name is this resource's witness: the marker state
- * recorded, or, before the marker was recorded, the create's token or the
- * marker a write whose answer was lost left.
- */
-const witnessed = (name: string, recorded: Recorded, expected: string) =>
-  recorded.markerValue !== undefined
-    ? recorded.markerValue === expected && name === expected
-    : name === expected ||
-      (recorded.attempt !== undefined && name === attemptName(recorded.attempt));
-
 /** Whether the DNS provider exists, a 404 confirmed by the list of every DNS provider. */
 const rowExists = (recorded: DnsProviderAttributes) =>
   confirmedExists(
@@ -461,7 +451,7 @@ const converge = Effect.fn(function* (input: {
     row === undefined ? Effect.fail(gone(dnsProviderId)) : Effect.succeed(row),
   );
   const live = yield* readLive;
-  if (!witnessed(live.name, current, expected)) {
+  if (!witnessed(live.name, current, expected, attemptName)) {
     return yield* new DnsProviderOwnershipChanged({ dnsProviderId });
   }
   yield* (yield* Target).assertWritable;
@@ -532,7 +522,7 @@ export const DnsProviderProvider = () =>
         const live = yield* findRow(recorded.dnsProviderId);
         if (live === undefined) return undefined;
         const expected = compactMarker(yield* currentOwner(fqn), recorded.dnsProviderId);
-        if (!witnessed(live.name, recorded, expected)) {
+        if (!witnessed(live.name, recorded, expected, attemptName)) {
           return yield* new DnsProviderOwnershipChanged({ dnsProviderId: recorded.dnsProviderId });
         }
         return { ...recorded, ...attributesOf(live, recorded.target) };
@@ -641,7 +631,12 @@ export const DnsProviderProvider = () =>
           ? // Nuke passes what `list` saw: a compact marker naming this id.
             isCompactMarkerOf(recorded.markerValue, dnsProviderId) &&
             live.name === recorded.markerValue
-          : witnessed(live.name, recorded, compactMarker(yield* currentOwner(fqn), dnsProviderId));
+          : witnessed(
+              live.name,
+              recorded,
+              compactMarker(yield* currentOwner(fqn), dnsProviderId),
+              attemptName,
+            );
       if (!owned) return yield* new DnsProviderOwnershipChanged({ dnsProviderId });
       yield* target.assertDeletable;
       yield* DnsProviderApi.remove(dnsProviderId).pipe(

@@ -31,6 +31,7 @@ import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
 import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
+import { witnessed } from "./internal/Witness.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -1061,17 +1062,6 @@ const ATTEMPT_PREFIX = "alchemy-create-attempt/v1/";
 /** The name a create sends: a random token only this attempt knows. */
 const attemptName = (token: string) => `${ATTEMPT_PREFIX}${token}`;
 
-/**
- * Whether the row's name is this resource's witness: the marker state
- * recorded, or, before the marker was recorded, the create's token or the
- * marker a write whose answer was lost left.
- */
-const witnessed = (name: string, recorded: Recorded, expected: string) =>
-  recorded.markerValue !== undefined
-    ? recorded.markerValue === expected && name === expected
-    : name === expected ||
-      (recorded.attempt !== undefined && name === attemptName(recorded.attempt));
-
 /** The fields of the declared write the row does not hold. */
 const unapplied = (
   row: CertificateApi.CertificateRow,
@@ -1451,7 +1441,7 @@ const converge = Effect.fn(function* (input: {
       : Effect.succeed(live),
   );
   const live = yield* readLive;
-  if (!witnessed(live.name, current, expected)) {
+  if (!witnessed(live.name, current, expected, attemptName)) {
     return yield* new CertificateOwnershipChanged({ certificateId });
   }
   const serverId = recordedServer(current);
@@ -1874,7 +1864,7 @@ export const CertificateProvider = () =>
         }
       } else {
         const expected = workloadMarker(yield* currentOwner(fqn), "created", certificateId);
-        if (!witnessed(live.name, recorded, expected)) {
+        if (!witnessed(live.name, recorded, expected, attemptName)) {
           return yield* new CertificateOwnershipChanged({ certificateId });
         }
       }

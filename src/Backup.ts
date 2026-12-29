@@ -10,7 +10,7 @@ import * as DatabaseApi from "./api/database.ts";
 import * as DestinationApi from "./api/destination.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as ProjectApi from "./api/project.ts";
-import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
+import { checkDestination, checkFolder } from "./internal/BackupChecks.ts";
 import { prefixProblem, storageOf, type Storage } from "./internal/BackupFolder.ts";
 import {
   claimedPrefixes,
@@ -35,6 +35,7 @@ import {
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
+import { witnessed } from "./internal/Witness.ts";
 import { compactMarker, isCompactMarkerOf, markerLabel } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
 

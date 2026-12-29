@@ -81,28 +81,3 @@ export const checkFolder = Effect.fn(function* <E, XE = never, XR = never>(
     );
   }
 });
-
-/** What state records of a resource's claim on its row. */
-interface Witness {
-  /** The ownership marker, once a write recorded it. */
-  readonly markerValue?: string | undefined;
-  /** The create's token, until the marker is recorded. */
-  readonly attempt?: string | undefined;
-}
-
-/**
- * Whether the row's name field holds this resource's witness: the marker
- * state recorded, or, before the marker was recorded, the create's token,
- * as `attemptName` spells it, or the marker a write whose answer was lost
- * left.
- */
-export const witnessed = (
-  name: string | null,
-  recorded: Witness,
-  expected: string,
-  attemptName: (token: string) => string,
-) =>
-  recorded.markerValue !== undefined
-    ? recorded.markerValue === expected && name === expected
-    : name === expected ||
-      (recorded.attempt !== undefined && name === attemptName(recorded.attempt));

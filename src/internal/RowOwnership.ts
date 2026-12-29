@@ -16,8 +16,9 @@ interface RecordedOwnership {
 }
 
 /**
- * What a create puts in the row's `name` until the declared name replaces
- * it: a random token only this attempt knows.
+ * What a create puts in the row's `name`, or in another field that will
+ * hold its marker, until the declared name or the marker replaces it: a
+ * random token only this attempt knows.
  */
 export const attemptText = (token: string) => `alchemy-create-attempt/v1/${token}`;
 

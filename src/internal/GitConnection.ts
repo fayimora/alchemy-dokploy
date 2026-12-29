@@ -15,6 +15,7 @@ import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker } from "./ProjectMarker.ts";
 import { gitConnectionUsers, readInventory } from "./References.ts";
 import { refuseRename, renameUnsupportedMessage } from "./Rename.ts";
+import { attemptText } from "./RowOwnership.ts";
 import {
   checkpointAttributes,
   refuseTypeChange,
@@ -22,6 +23,7 @@ import {
   typeChangedMessage,
 } from "./StateRow.ts";
 import { Target, type TargetStamp } from "./Target.ts";
+import { witnessed } from "./Witness.ts";
 import { workloadMarker } from "./WorkloadMarker.ts";
 
 // The lifecycle shared by the managed Git provider connections: Gitea,
@@ -451,9 +453,6 @@ interface HookInput {
   readonly force?: boolean;
 }
 
-/** The name a create sends: a random token only this attempt knows. */
-export const attemptName = (token: string) => `alchemy-create-attempt/v1/${token}`;
-
 const sameFields = (a: Fields, b: Fields) =>
   Object.keys(b).filter((key) => (a[key] ?? null) !== (b[key] ?? null));
 
@@ -501,7 +500,7 @@ export const connectionProvider = <
   /** The connection an interrupted create made: the one row whose name is the token. */
   const findAttempt = Effect.fn(function* (recorded: Recorded) {
     if (recorded.attempt === undefined) return undefined;
-    const name = attemptName(recorded.attempt);
+    const name = attemptText(recorded.attempt);
     const found = (yield* GitProviderApi.all()).filter(
       (row) => row.providerType === provider && row.name === name,
     );
@@ -517,17 +516,6 @@ export const connectionProvider = <
       ? undefined
       : { gitProviderId: row.gitProviderId, typedId };
   });
-
-  /**
-   * Whether the row's name is this resource's witness: the marker state
-   * recorded, or, before the marker was recorded, the create's token or the
-   * marker a write whose answer was lost left.
-   */
-  const witnessed = (name: string, recorded: Recorded, expected: string) =>
-    recorded.markerValue !== undefined
-      ? recorded.markerValue === expected && name === expected
-      : name === expected ||
-        (recorded.attempt !== undefined && name === attemptName(recorded.attempt));
 
   /** The managed fields the row holds, as attributes show them: each URL a write would refuse hidden. */
   const shown = (row: Row): Fields => {
@@ -662,7 +650,7 @@ export const connectionProvider = <
    */
   const strays = Effect.fn(function* (recorded: Recorded, own: string) {
     if (recorded.attempt === undefined) return [];
-    const name = attemptName(recorded.attempt);
+    const name = attemptText(recorded.attempt);
     const found: Array<{ gitProviderId: string; typedId: string }> = [];
     for (const row of yield* GitProviderApi.all()) {
       const typedId = kind.typedIdOf(row);
@@ -849,7 +837,7 @@ export const connectionProvider = <
           if (!(yield* checkpoint(attempt))) {
             return yield* new GitConnectionRepairNeedsDeploy({ provider, fqn });
           }
-          const sent = yield* Effect.result(kind.create(desired, attemptName(token), user.userId));
+          const sent = yield* Effect.result(kind.create(desired, attemptText(token), user.userId));
           const refused = Result.isFailure(sent) ? sent.failure : undefined;
           // Dokploy's handler has finished once an answer arrives, so then
           // the lookup is final.

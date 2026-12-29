@@ -12,6 +12,7 @@ import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gon
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { attemptText } from "./internal/RowOwnership.ts";
 import {
   checkpointAttributes,
   failGone,
@@ -20,6 +21,7 @@ import {
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
+import { witnessed } from "./internal/Witness.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -401,9 +403,6 @@ export const checkProps = Effect.fn(function* (props: AiProviderProps) {
   } satisfies DesiredAi;
 });
 
-/** The name a create sends: a random token only this attempt knows. */
-const attemptName = (token: string) => `alchemy-create-attempt/v1/${token}`;
-
 /** Dokploy's comparison of AI URLs: trimmed, trailing slashes dropped. */
 const normalizeUrl = (url: string) => url.trim().replace(/\/+$/, "");
 
@@ -413,7 +412,7 @@ const findAi = (aiId: string) =>
 /** The rows of the organization whose name is the token of `recorded`. */
 const attemptRows = Effect.fn(function* (recorded: Recorded) {
   if (recorded.attempt === undefined) return [];
-  const name = attemptName(recorded.attempt);
+  const name = attemptText(recorded.attempt);
   return (yield* AiApi.getAll()).filter((row) => row.name === name);
 });
 
@@ -425,17 +424,6 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
   }
   return found[0];
 });
-
-/**
- * Whether the row's name is this resource's witness: the marker state
- * recorded, or, before the marker was recorded, the create's token or the
- * marker a write whose answer was lost left.
- */
-const witnessed = (name: string, recorded: Recorded, expected: string) =>
-  recorded.markerValue !== undefined
-    ? recorded.markerValue === expected && name === expected
-    : name === expected ||
-      (recorded.attempt !== undefined && name === attemptName(recorded.attempt));
 
 /** The fields of the full write the row does not hold; the key is never read. */
 const unapplied = (live: AiApi.AiRow, name: string, desired: DesiredAi) => [
@@ -778,7 +766,7 @@ export const AiProviderProvider = () =>
         // answer is lost is offered to nothing.
         const sent = yield* Effect.result(
           AiApi.create({
-            name: attemptName(token),
+            name: attemptText(token),
             apiUrl: desired.apiUrl,
             apiKey: desired.apiKey,
             model: desired.model,
