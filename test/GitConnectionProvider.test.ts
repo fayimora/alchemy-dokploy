@@ -40,7 +40,7 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeGitProvider, GIT_CANARY, lost } from "./fakeGitProvider.ts";
-import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -531,14 +531,7 @@ describe("GiteaConnection interruptions", () => {
   );
 
   /** Drift detection of `stack`, with the providers the deploys use. */
-  const detect = (stack: ScratchStack) =>
-    Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  const detect = driftWith(layer, Drift.detect);
 
   test.provider("sees a field changed in the dashboard as drift, without secrets", (stack) =>
     Effect.gen(function* () {
@@ -599,15 +592,7 @@ describe("GiteaConnection interruptions", () => {
       yield* stack.deploy(declare());
       fake.typed.gitea.clear();
       fake.shared.clear();
-      const error: any = yield* Effect.flip(
-        Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-          Effect.provide(stack.state),
-          Effect.provide(layer()),
-          Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-          Effect.provideService(Stage, stack.stage),
-          inPlan,
-        ),
-      );
+      const error: any = yield* Effect.flip(driftWith(layer, Drift.repair)(stack));
       expect(error._tag).toBe("DriftResourceError");
       expect(error.cause).toMatchObject({ _tag: "Dokploy.GitConnectionRepairNeedsDeploy" });
       expect(fake.count("gitea.create")).toBe(1);

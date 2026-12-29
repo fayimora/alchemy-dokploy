@@ -27,7 +27,7 @@ import { Providers } from "../src/Providers.ts";
 import { advance } from "./backupClock.ts";
 import { CANARY, fakeBackup, lost, managedBy, type Intercept } from "./fakeBackup.ts";
 import { refusal } from "./fakeDokploy.ts";
-import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
@@ -602,14 +602,7 @@ describe("Backup interruptions", () => {
 
 describe("Backup drift repair", () => {
   /** Drift repair of `stack`, with the providers the deploys use. */
-  const repair = (stack: ScratchStack) =>
-    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  const repair = driftWith(layer, Drift.repair);
 
   test.provider("creates nothing it cannot record, so a deploy makes one backup", (stack) =>
     Effect.gen(function* () {
@@ -1601,14 +1594,7 @@ describe("Backup of a database on a remote server", () => {
   );
 
   describe("drift detection", () => {
-    const drift = (stack: ScratchStack) =>
-      Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-        Effect.provide(stack.state),
-        Effect.provide(layer()),
-        Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-        Effect.provideService(Stage, stack.stage),
-        inPlan,
-      );
+    const drift = driftWith(layer, Drift.repair);
     const pinned = { serverId: "srv1", nodeId: "node-remote" };
 
     for (const [title, change, failure] of [
@@ -1671,14 +1657,7 @@ describe("Backup of a database on a remote server", () => {
     );
 
     /** Drift detection of `stack`, which reports and repairs nothing. */
-    const detect = (stack: ScratchStack) =>
-      Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
-        Effect.provide(stack.state),
-        Effect.provide(layer()),
-        Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-        Effect.provideService(Stage, stack.stage),
-        inPlan,
-      );
+    const detect = driftWith(layer, Drift.detect);
     /** The provider error a failed drift read carries. */
     const readFailure = (error: unknown) => {
       expect(error).toMatchObject({ _tag: "DriftResourceError", operation: "read" });

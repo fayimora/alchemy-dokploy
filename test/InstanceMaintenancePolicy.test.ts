@@ -32,7 +32,7 @@ import {
   SECOND_KEY,
   SETTINGS_ID,
 } from "./fakeMaintenanceSettings.ts";
-import { inPlan, recordedAt, stamp } from "./providerHarness.ts";
+import { driftWith, inPlan, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -139,19 +139,8 @@ const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Exit.isFailure(exit) ? (Cause.squash(exit.cause) as any) : undefined,
   );
 
-/** Drift detection or repair of `stack`, with the providers its deploys use. */
-const drift =
-  (run: typeof Drift.detect) =>
-  (stack: ScratchStack): Effect.Effect<Drift.DriftResult, any> =>
-    run({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
-const detect = drift(Drift.detect);
-const repair = drift(Drift.repair);
+const detect = driftWith(layer, Drift.detect);
+const repair = driftWith(layer, Drift.repair);
 
 /** The provider, from the collection the layer builds. */
 const providerOf = () =>

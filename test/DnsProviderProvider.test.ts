@@ -33,7 +33,7 @@ import {
   OTHER_ORGANIZATION,
 } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -319,14 +319,7 @@ describe("DnsProvider interruptions", () => {
 });
 
 describe("DnsProvider drift repair", () => {
-  const repair = (stack: ScratchStack): Effect.Effect<Drift.DriftResult, any> =>
-    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  const repair = driftWith(layer, Drift.repair);
 
   test.provider("recreates nothing it cannot record, so a deploy makes one DNS provider", (stack) =>
     Effect.gen(function* () {

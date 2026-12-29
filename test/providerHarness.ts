@@ -6,6 +6,7 @@ import {
   createArtifactStore,
   makeScopedArtifacts,
 } from "alchemy/Artifacts";
+import type * as Drift from "alchemy/Drift";
 import * as Provider from "alchemy/Provider";
 import type { ProviderService } from "alchemy/Provider";
 import type { ResourceLike } from "alchemy/Resource";
@@ -136,6 +137,20 @@ export const inPlan = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
     Effect.provideService(ArtifactStore, store),
   );
 };
+
+/** Drift detection or repair of a stack, as `run` is, with a fresh `layer` of the providers. */
+export const driftWith =
+  <ROut, E, RIn>(layer: () => Layer.Layer<ROut, E, RIn>, run: typeof Drift.detect) =>
+  (stack: ScratchStack) =>
+    run({ name: stack.name, stage: stack.stage }).pipe(
+      // Only the run reads the state, not the layer, so the two stay apart.
+      // oxlint-disable-next-line effecttsgo/multiple-effect-provide
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
 
 /** The state row of `fqn` in `stack`. */
 export const recordedAt = <Row>(stack: ScratchStack, fqn: string) =>

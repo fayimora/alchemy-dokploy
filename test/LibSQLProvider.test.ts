@@ -2,8 +2,6 @@ import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Provider from "alchemy/Provider";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
 import { Cause, Effect, Layer, Redacted } from "effect";
 import { Target } from "../src/internal/Target.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
@@ -12,7 +10,7 @@ import { Providers } from "../src/Providers.ts";
 import { appliedThenLost } from "./databaseProvider.ts";
 import { ENVIRONMENT_ID, fakeDatabase, PROJECT_ID, type Intercept } from "./fakeDatabase.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { inPlan, recordedAt } from "./providerHarness.ts";
+import { driftWith, recordedAt } from "./providerHarness.ts";
 import { ok, onceOn } from "./recordingDokploy.ts";
 
 // `Dokploy.LibSQL` driven by the Alchemy engine. LibSQL's rows live here,
@@ -189,14 +187,7 @@ const layer = () =>
 const { test } = Test.make({ providers: layer() as never });
 
 /** Drift repair of `stack`, with the providers the deploys use. */
-const repair = (stack: Test.ScratchStack) =>
-  Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-    Effect.provide(stack.state),
-    Effect.provide(layer()),
-    Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-    Effect.provideService(Stage, stack.stage),
-    inPlan,
-  );
+const repair = driftWith(layer, Drift.repair);
 
 const reset = () => {
   fake.reset();

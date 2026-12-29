@@ -18,7 +18,7 @@ import {
 } from "../src/Organization.ts";
 import { Providers } from "../src/Providers.ts";
 import { failure, fakeOrg, lost, SCOPE } from "./fakeOrg.ts";
-import { diffArgs, inPlan, recordedAt, stamp } from "./providerHarness.ts";
+import { diffArgs, driftWith, inPlan, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import { recordingLogger } from "./telemetry.ts";
 
@@ -577,19 +577,8 @@ describe("Organization interruptions", () => {
 });
 
 describe("Organization drift", () => {
-  /** Drift detection or repair of `stack`, with the providers the deploys use. */
-  const drift =
-    (run: typeof Drift.detect) =>
-    (stack: ScratchStack): Effect.Effect<Drift.DriftResult, any> =>
-      run({ name: stack.name, stage: stack.stage }).pipe(
-        Effect.provide(stack.state),
-        Effect.provide(layer()),
-        Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-        Effect.provideService(Stage, stack.stage),
-        inPlan,
-      );
-  const detect = drift(Drift.detect);
-  const repair = drift(Drift.repair);
+  const detect = driftWith(layer, Drift.detect);
+  const repair = driftWith(layer, Drift.repair);
 
   test.provider("detects and repairs a name changed in the dashboard", (stack) =>
     Effect.gen(function* () {

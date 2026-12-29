@@ -32,7 +32,7 @@ import {
   SERVER_CANARY,
   traefik,
 } from "./fakeServer.ts";
-import { diffArgs, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { diffArgs, driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -1020,14 +1020,7 @@ describe("Server props", () => {
 });
 
 describe("Server drift detection", () => {
-  const detect = (stack: ScratchStack) =>
-    Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  const detect = driftWith(layer, Drift.detect);
 
   for (const [title, change, expected] of [
     [
@@ -1869,14 +1862,7 @@ describe("Server destroy", () => {
 });
 
 describe("Server drift repair", () => {
-  const repair = (stack: ScratchStack) =>
-    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  const repair = driftWith(layer, Drift.repair);
 
   test.provider("writes back no name while another row holds its token", (stack) =>
     Effect.gen(function* () {

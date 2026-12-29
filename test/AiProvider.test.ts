@@ -20,7 +20,7 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import { fakeIntegrations, lost } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { diffArgs, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { diffArgs, driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -337,24 +337,15 @@ describe("AiProvider interruptions", () => {
 });
 
 describe("AiProvider drift repair", () => {
-  /** Drift detection or repair of `stack`, with the providers the deploys use. */
-  const drift =
-    (run: typeof Drift.detect) =>
-    (stack: ScratchStack): Effect.Effect<Drift.DriftResult, any> =>
-      run({ name: stack.name, stage: stack.stage }).pipe(
-        Effect.provide(stack.state),
-        Effect.provide(layer()),
-        Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-        Effect.provideService(Stage, stack.stage),
-        inPlan,
-      );
+  const detect = driftWith(layer, Drift.detect);
+  const repair = driftWith(layer, Drift.repair);
 
   test.provider("recreates nothing it cannot record, so a deploy makes one row", (stack) =>
     Effect.gen(function* () {
       fake.reset();
       yield* stack.deploy(declare());
       fake.ais.delete("ai-1");
-      const error: any = yield* Effect.flip(drift(Drift.repair)(stack));
+      const error: any = yield* Effect.flip(repair(stack));
       expect(error._tag).toBe("DriftResourceError");
       expect(error.cause).toMatchObject({ _tag: "Dokploy.AiProviderRepairNeedsDeploy" });
       expect(writes()).toEqual(["ai.create", "ai.update"]);
@@ -368,7 +359,7 @@ describe("AiProvider drift repair", () => {
       fake.reset();
       yield* stack.deploy(declare());
       fake.ais.get("ai-1")!.model = "dashboard-model";
-      yield* drift(Drift.repair)(stack);
+      yield* repair(stack);
       expect(writes()).toEqual(["ai.create", "ai.update", "ai.update"]);
       expect(fake.ais.get("ai-1")!.model).toBe("alchemy-test-model");
     }),
@@ -379,7 +370,7 @@ describe("AiProvider drift repair", () => {
       fake.reset();
       yield* stack.deploy(declare());
       fake.ais.get("ai-1")!.apiUrl = `http://user:${URL_CANARY}@127.0.0.1:1/v1`;
-      const result = yield* drift(Drift.detect)(stack);
+      const result = yield* detect(stack);
       expect(JSON.stringify(result)).not.toContain(URL_CANARY);
       expect(JSON.stringify(result)).toContain(HIDDEN_URL);
     }),

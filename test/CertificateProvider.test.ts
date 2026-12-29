@@ -42,7 +42,7 @@ import {
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { domainRow } from "./fakeReferences.ts";
 import { selfSigned, type SelfSigned } from "./live/tls.ts";
-import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -838,17 +838,8 @@ describe("Certificate interrupted creates and writes", () => {
   );
 });
 
-/** Run a drift pass over the state of `stack`, as the CLI does. */
-const drift = (run: typeof Drift.detect | typeof Drift.repair) => (stack: ScratchStack) =>
-  run({ name: stack.name, stage: stack.stage }).pipe(
-    Effect.provide(stack.state),
-    Effect.provide(layer()),
-    Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-    Effect.provideService(Stage, stack.stage),
-    inPlan,
-  );
-const repair = drift(Drift.repair);
-const detect = drift(Drift.detect);
+const repair = driftWith(layer, Drift.repair);
+const detect = driftWith(layer, Drift.detect);
 
 describe("Certificate drift repair", () => {
   test.provider("creates nothing it cannot record, so a deploy makes one certificate", (stack) =>

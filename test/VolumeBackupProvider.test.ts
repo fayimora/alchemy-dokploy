@@ -44,7 +44,7 @@ import {
   recordVolumeBackupAttempt,
   recordVolumeBackupCreate,
 } from "./live/ledger.ts";
-import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -836,23 +836,9 @@ describe("VolumeBackup interruptions", () => {
 
 describe("VolumeBackup drift repair", () => {
   /** Drift repair of `stack`, with the providers the deploys use. */
-  const repair = (stack: ScratchStack) =>
-    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  const repair = driftWith(layer, Drift.repair);
   /** Drift detection of `stack`, with the providers the deploys use. */
-  const detect = (stack: ScratchStack) =>
-    Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  const detect = driftWith(layer, Drift.detect);
 
   for (const [title, change, fields] of [
     ["turnOff", { turnOff: true }, ["turnOff"]],

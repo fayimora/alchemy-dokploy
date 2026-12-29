@@ -15,7 +15,7 @@ import { ApiKey, ApiKeyProvider, type ApiKeyAttributes, type ApiKeyProps } from 
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
 import { failure, fakeOrg, KEY_CANARY, lost, SCOPE, type Intercept } from "./fakeOrg.ts";
-import { inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -381,14 +381,7 @@ describe("ApiKey interruptions", () => {
     }),
   );
 
-  const detect = (stack: ScratchStack) =>
-    Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  const detect = driftWith(layer, Drift.detect);
 
   test.provider("fails drift detection on a key renamed in the dashboard", (stack) =>
     Effect.gen(function* () {
@@ -411,15 +404,7 @@ describe("ApiKey interruptions", () => {
       reset();
       yield* stack.deploy(declare());
       fake.apiKeys.clear();
-      const error: any = yield* Effect.flip(
-        Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-          Effect.provide(stack.state),
-          Effect.provide(layer()),
-          Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-          Effect.provideService(Stage, stack.stage),
-          inPlan,
-        ),
-      );
+      const error: any = yield* Effect.flip(driftWith(layer, Drift.repair)(stack));
       expect(error._tag).toBe("DriftResourceError");
       expect(error.cause).toMatchObject({ _tag: "Dokploy.ApiKeyRepairNeedsDeploy" });
       expect(fake.count("user.createApiKey")).toBe(1);

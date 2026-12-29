@@ -20,7 +20,7 @@ import {
 import { Providers } from "../src/Providers.ts";
 import { fakeOrg, lost, SCOPE } from "./fakeOrg.ts";
 import { EMPTY } from "./fakeReferences.ts";
-import { inPlan, noteTaker, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { driftWith, inPlan, noteTaker, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 
 // The Member provider driven by the Alchemy engine, against a fake Dokploy
@@ -180,13 +180,7 @@ describe("Member created with an email", () => {
       fake.members.get(ops.memberId)!.role = "member";
       yield* stack.deploy(declare());
       expect((yield* recorded(stack))?.props.role).toBe("member");
-      yield* Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-        Effect.provide(stack.state),
-        Effect.provide(layer()),
-        Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-        Effect.provideService(Stage, stack.stage),
-        inPlan,
-      );
+      yield* driftWith(layer, Drift.repair)(stack);
       expect(fake.members.get(ops.memberId)?.role).toBe("member");
       expect(writes()).toEqual(["user.createUserWithCredentials"]);
     }),

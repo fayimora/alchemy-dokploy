@@ -20,7 +20,7 @@ import {
 } from "../src/SshKey.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeSshKey, lost, PUBLIC_KEY, SSH_CANARY } from "./fakeSshKey.ts";
-import { diffArgs, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { diffArgs, driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   ed25519Pair,
@@ -654,24 +654,10 @@ describe("SshKey interruptions", () => {
 
 describe("SshKey drift repair", () => {
   /** Drift repair of `stack`, with the providers the deploys use. */
-  const repair = (stack: ScratchStack) =>
-    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  const repair = driftWith(layer, Drift.repair);
 
   /** Drift detection of `stack`, with the providers the deploys use. */
-  const detect = (stack: ScratchStack) =>
-    Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  const detect = driftWith(layer, Drift.detect);
 
   test.provider("sees a name changed in the dashboard, and writes it back", (stack) =>
     Effect.gen(function* () {

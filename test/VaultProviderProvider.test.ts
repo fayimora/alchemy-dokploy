@@ -21,7 +21,7 @@ import {
 import { refusal } from "./fakeDokploy.ts";
 import { fakeIntegrations, lost } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { diffArgs, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
+import { diffArgs, driftWith, inPlan, providerOf, recordedAt, stamp } from "./providerHarness.ts";
 import { appliedThenLost, ok, onceOn, type Route } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
@@ -886,18 +886,8 @@ describe("VaultProvider ownership", () => {
 });
 
 describe("VaultProvider drift repair", () => {
-  const drift =
-    (run: typeof Drift.detect) =>
-    (stack: ScratchStack): Effect.Effect<Drift.DriftResult, any> =>
-      run({ name: stack.name, stage: stack.stage }).pipe(
-        Effect.provide(stack.state),
-        Effect.provide(layer()),
-        Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-        Effect.provideService(Stage, stack.stage),
-        inPlan,
-      );
-  const detect = drift(Drift.detect);
-  const repair = drift(Drift.repair);
+  const detect = driftWith(layer, Drift.detect);
+  const repair = driftWith(layer, Drift.repair);
 
   test.provider("detects and repairs a setting changed in the dashboard", (stack) =>
     Effect.gen(function* () {
