@@ -112,11 +112,6 @@ export const MARIADB: DatabaseEngine<"mariadb", "mariadbId", MariaDBProps> = {
     databaseUser: props.databaseUser,
     rootPassword: props.rootPassword,
   }),
-  credentials: (props) => ({
-    databaseName: props.databaseName,
-    databaseUser: props.databaseUser,
-    rootPassword: props.rootPassword,
-  }),
   rotation: "changePassword",
   // `buildMariadb` in Dokploy v0.31.4 (`docker.getConfig.mariadb.json`).
   containerEnv: (row) =>

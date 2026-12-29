@@ -23,18 +23,18 @@ describe("password change messages", () => {
 });
 
 // Checked by the type checker, never run: a descriptor's rotation and
-// create credentials must be those of its API engine.
+// create fields must be those of its API engine.
 export const mismatchedDescriptors = () => [
   databaseProvider({
     ...POSTGRES,
     // @ts-expect-error Postgres creates its database with a name and a user.
-    credentials: (props: PostgresProps) => ({ databaseUser: props.databaseUser }),
+    identity: (props: PostgresProps) => ({ databaseUser: props.databaseUser }),
   }),
   databaseProvider({
     ...POSTGRES,
     engine: "redis",
     idField: "redisId",
-    credentials: () => ({}),
+    identity: () => ({}),
     // @ts-expect-error Redis has no lasting `changePassword`.
     rotation: "changePassword",
   }),

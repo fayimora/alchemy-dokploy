@@ -95,7 +95,6 @@ export const MONGO: DatabaseEngine<"mongo", "mongoId", MongoProps> = {
   reservedEnv: /^(MONGO_INITDB_|WIREDTIGER_CONFIG$)/,
   dataEnvOutside: /^WIREDTIGER_CONFIG=/,
   identity: (props) => ({ databaseUser: props.databaseUser }),
-  credentials: (props) => ({ databaseUser: props.databaseUser }),
   rotation: "changePassword",
   // `buildMongo` in Dokploy v0.31.4 without replica sets
   // (`docker.getConfig.mongo.json`).

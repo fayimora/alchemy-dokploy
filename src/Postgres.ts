@@ -155,7 +155,6 @@ export const POSTGRES: DatabaseEngine<"postgres", "postgresId", PostgresProps> =
   // directory that may be outside the data volume.
   dataEnvOutside: /^POSTGRES_INITDB_WALDIR=|^POSTGRES_INITDB_ARGS=(.*\s)?(-X|--waldir)/,
   identity: (props) => ({ databaseName: props.databaseName, databaseUser: props.databaseUser }),
-  credentials: (props) => ({ databaseName: props.databaseName, databaseUser: props.databaseUser }),
   rotation: "changePassword",
   // `buildPostgres` in Dokploy v0.31.4 (`docker.getConfig.postgres.json`).
   containerEnv: (row) =>

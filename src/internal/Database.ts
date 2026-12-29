@@ -2306,7 +2306,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           description: news.description,
           password: desired.password,
           ...(news.serverId === undefined ? {} : { serverId: news.serverId }),
-          ...engine.credentials(news),
+          ...engine.identity(news),
         }).pipe(
           Effect.map((row) => row.databaseId),
           // On a server, a lost answer is recovered at once, with the node

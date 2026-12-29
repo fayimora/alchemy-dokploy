@@ -160,10 +160,11 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   readonly maxUserLength?: number;
   /** Database users the engine refuses. */
   readonly reservedUsers?: ReadonlyArray<string>;
-  /** The identity the props declare; each one is checked and never changes. */
-  identity(props: P): DatabaseIdentity;
-  /** What `create` takes besides the common fields. */
-  credentials(props: P): Credentials[E];
+  /**
+   * The identity the props declare; each one is checked and never changes.
+   * It is also what `create` takes besides the common fields.
+   */
+  identity(props: P): DatabaseIdentity & Credentials[E];
   /**
    * How the password changes: in the running database through
    * `changePassword`, or by writing the row and deploying, for an engine

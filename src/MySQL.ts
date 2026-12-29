@@ -112,11 +112,6 @@ export const MYSQL: DatabaseEngine<"mysql", "mysqlId", MySQLProps> = {
     databaseUser: props.databaseUser,
     rootPassword: props.rootPassword,
   }),
-  credentials: (props) => ({
-    databaseName: props.databaseName,
-    databaseUser: props.databaseUser,
-    rootPassword: props.rootPassword,
-  }),
   rotation: "changePassword",
   // `buildMysql` in Dokploy v0.31.4, for a user other than root
   // (`docker.getConfig.mysql.json`).

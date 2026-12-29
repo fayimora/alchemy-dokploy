@@ -97,7 +97,6 @@ export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
   // The key Dokploy gives the container the password under.
   reservedEnv: /^REDIS_PASSWORD$/,
   identity: () => ({}),
-  credentials: () => ({}),
   // Redis takes the password from its command line when it starts.
   // Dokploy's `changePassword` changes the running process and the row, but
   // not the task spec, so a restart brings the old password back.
