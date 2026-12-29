@@ -282,7 +282,7 @@ The provider refuses a row on a different server than the declaration or state r
 
 A [`Dokploy.Service`](service.md#database-bindings) can bind a database on a remote server only when the Service runs on the same server. A [`Dokploy.Backup`](backup.md) of a database on a remote server dumps the database there.
 
-The remote live test for each engine in `test/live/remote/` has run against a real remote server with Dokploy v0.31.4. The other checks follow the Dokploy v0.31.4 source and the probes of Postgres on a remote server. The tests for those checks use a fake.
+The remote live test for each engine in `test/live/remote/` has passed on a real remote server with Dokploy v0.32.1. The other checks follow the Dokploy v0.31.4 source and the probes of Postgres on a remote server. The tests for those checks use a fake.
 
 #### Interrupted creates and adoptions
 

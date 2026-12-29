@@ -73,7 +73,7 @@ If a requirement fails, the provider returns `WorkloadServerUnusable` and writes
 
 Before a create or an enabling write, the provider completes the other reads and the release check. For a create, it also records the create attempt in state. Then it checks the remote server and its node again. It reads the Compose row last so that it sees a transfer that occurs during the node read.
 
-The placement checks follow Dokploy v0.31.4's source and the remote probes. The tests for those checks use a fake. The live test in `test/live/remote/VolumeBackup.test.ts` has not run, so a volume backup has not been tested on a remote server.
+The placement checks follow Dokploy v0.31.4's source and the remote probes. The tests for those checks use a fake. The live test in `test/live/remote/VolumeBackup.test.ts` passed on a real remote server with Dokploy v0.32.1: it backed up a Compose volume from the server.
 
 ### Moving a Compose or its server
 

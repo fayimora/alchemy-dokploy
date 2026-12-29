@@ -93,7 +93,7 @@ Tests for workloads that run outside the Dokploy server use a second Hetzner VM.
 
 ### Cut or restore SSH
 
-If a check needs Dokploy to lose SSH access, run `remote-block.sh block`. The script removes only the test instance's firewall rule. It leaves the VM untouched and your SSH session open. Restore the rule before you resume work that needs Dokploy to reach the VM.
+If a check needs Dokploy to lose SSH access, run `remote-block.sh block`. The script removes only the test instance's firewall rule and closes the SSH connections that Dokploy keeps open. Your SSH session stays open. Restore the rule before you resume work that needs Dokploy to reach the VM.
 
 ```sh
 mise exec -- infra/remote-block.sh block     # cut SSH from the panel host to the VM
@@ -186,7 +186,7 @@ The key row holds the pair from `.alchemy/test-server/remote/dokploy_ed25519`. B
 
 The Alchemy state lives in `.alchemy/state/DokployTestRemoteRegistration/`, with one stage per panel, organization, and VM. The state holds the private key in plain text.
 
-If the record already passes the guard, bootstrap changes nothing. After `remote-rebuild.sh` or on a new VM, the next run registers a new server row. Remote bootstrap has not yet been run against a remote server.
+If the record already passes the guard, bootstrap changes nothing. After `remote-rebuild.sh` or on a new VM, the next run registers a new server row.
 
 ### The target guard
 

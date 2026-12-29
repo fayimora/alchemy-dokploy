@@ -101,7 +101,7 @@ If the file does not confirm the route, the deploy fails with `DomainRouteNotWri
 
 After a write to a domain that someone disabled in the dashboard, neither of its routers may remain. The provider uses the same checks as for [Destroy](#destroy).
 
-An earlier version of the remote checks ran against a real remote server. The current checks follow the Dokploy v0.31.4 source, and their tests use a fake. They have not run against a real remote server.
+These checks follow the Dokploy v0.31.4 source, and most of their tests use a fake. The live test in `test/live/remote/Application.test.ts` passed on a real remote server with Dokploy v0.32.1: it routed a domain through the server's Traefik, and it failed a domain write while Dokploy could not reach the server.
 
 ### Other domains in the route file
 

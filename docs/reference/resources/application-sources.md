@@ -138,7 +138,7 @@ Dokploy v0.31.4 runs the whole deploy on the remote server over SSH:
 
 Nixpacks, `pack`, and Railpack must be on the remote server. Dokploy installs them during server setup in `setup/server-setup.ts`. The remote server must reach the Git host, the image's host, and any push registry.
 
-These sources have not yet been tested on a remote server. The checks follow Dokploy v0.31.4's source, and the tests use a fake.
+The checks follow Dokploy v0.31.4's source, and most of their tests use a fake. The live tests in `test/live/remote/ApplicationSources.test.ts` passed on a real remote server with Dokploy v0.32.1. They build a pinned commit of a Git source there, and fail an image pull with wrong credentials. The other sources have not been tested on a remote server.
 
 ## Git source
 

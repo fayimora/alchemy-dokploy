@@ -97,7 +97,7 @@ If the provider cannot reach the server, the deploy or destroy fails the read an
 
 State records the `serverId` and `nodeId` before the provider sends the create. A later write or delete, including one for a create whose answer was lost, acts only on that recorded node. If the server reports another node, the operation fails with `WorkloadServerUnusable` (reason `node-changed`).
 
-These checks follow the Dokploy v0.31.4 source, and their tests use a fake. The live test in `test/live/remote/Certificate.test.ts` has not run. The provider's certificate resource has not been tested against a remote server.
+These checks follow the Dokploy v0.31.4 source, and their tests use a fake. The live test in `test/live/remote/Certificate.test.ts` passed on a real remote server with Dokploy v0.32.1: it served a chain from the server's Traefik and rotated it there.
 
 Dokploy writes the key file with the SSH user's default file mode. That mode commonly lets every local account read the file. A server that holds a certificate should therefore be dedicated to Dokploy. See [Limitations](../limitations.md).
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Cut or restore SSH from the Dokploy panel host to the remote test server, by
-# removing or restoring the panel's rule in the remote server's firewall. The
-# server itself is not touched, and SSH from this machine stays open. Tests
-# use it to see what Dokploy reports when it cannot reach the server.
+# removing or restoring the panel's rule in the remote server's firewall. SSH
+# from this machine stays open. Tests use it to see what Dokploy reports when
+# it cannot reach the server.
 #
 # The firewall lets a connection that is already open go on, and Dokploy keeps
 # its own open for the next command (packages/server/src/utils/process/sshPool.ts,
