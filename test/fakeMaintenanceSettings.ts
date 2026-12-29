@@ -4,7 +4,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { lost, type Intercept } from "./fakeOrg.ts";
-import { ok } from "./recordingDokploy.ts";
+import { ok, onceOn } from "./recordingDokploy.ts";
 
 export { lost, type Intercept };
 
@@ -204,13 +204,7 @@ export const fakeMaintenanceSettings = () => {
       ),
     );
 
-  /** Answer the next request to `procedure` with `answer`. */
-  const once = (procedure: string, answer: Intercept) => {
-    intercepts[procedure] = (body, url, respond) => {
-      delete intercepts[procedure];
-      return answer(body, url, respond);
-    };
-  };
+  const once = onceOn(intercepts);
 
   const reset = () => {
     sent.length = 0;

@@ -22,15 +22,9 @@ import {
   type ScheduleProps,
 } from "../src/Schedule.ts";
 import { refusal } from "./fakeDokploy.ts";
-import {
-  DATABASES,
-  fakeSchedule,
-  lost,
-  scheduleRow,
-  serverHost,
-  type Intercept,
-} from "./fakeSchedule.ts";
+import { DATABASES, fakeSchedule, lost, scheduleRow, serverHost } from "./fakeSchedule.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
 // The Schedule provider driven by the Alchemy engine, against a fake
@@ -105,19 +99,7 @@ const recordMarker = (stack: ScratchStack, markerValue: string) =>
     yield* state.set({ ...at, value: { ...row, attr: { ...row.attr, markerValue } } });
   });
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /** Run `change` just before the `nth` request to `procedure` from now is answered. */
 const atCall = (procedure: string, nth: number, change: () => void) => {

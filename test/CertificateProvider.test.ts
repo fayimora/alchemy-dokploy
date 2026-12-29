@@ -38,13 +38,12 @@ import {
   CHAIN,
   fakeCertificate,
   lost,
-  type Intercept,
 } from "./fakeCertificate.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { domainRow } from "./fakeReferences.ts";
 import { selfSigned, type SelfSigned } from "./live/tls.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
   recordingLogger,
@@ -193,13 +192,7 @@ const markerOf = (stack: ScratchStack, certificateId = "cert1") =>
     certificateId,
   );
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
+const once = onceOn(fake.intercepts);
 
 /**
  * Answer the first file read after the next certificate write with
@@ -213,12 +206,6 @@ const readBack = (answer: () => Reply) => {
     delete fake.intercepts["settings.readTraefikFile"];
     return answer();
   };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
 };
 
 /** The error the delete of a resource failed with, out of the engine's `DestroyError`. */

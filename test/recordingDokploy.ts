@@ -21,6 +21,36 @@ export interface Sent {
 /** A fixed answer, or one made from the JSON body of a mutation or the URL of a query. */
 export type Route = Reply | ((body: any, url: URL) => Reply | Effect.Effect<Reply>);
 
+/** Answers a request instead of the fake; `real` applies it as the fake would and answers. */
+export type Intercept = (body: any, url: URL, real: () => Reply) => Reply;
+
+/** A 502 from the gateway: the request may or may not have been applied. */
+export const lost: Reply = { status: 502, body: "<html>502 Bad Gateway</html>" };
+
+/** Dokploy applied the request, and its answer was lost. */
+export const appliedThenLost: Intercept = (_body, _url, real) => {
+  real();
+  return lost;
+};
+
+/** The request was lost before Dokploy saw it. */
+export const lostBefore: Intercept = () => lost;
+
+/**
+ * Sets an intercept in `intercepts` that answers the next request to
+ * `procedure` that `when` accepts with `answer`. It is gone before `answer`
+ * runs, so `answer` may set another.
+ */
+export const onceOn =
+  (intercepts: Record<string, Intercept>) =>
+  (procedure: string, answer: Intercept, when: (body: any) => boolean = () => true) => {
+    intercepts[procedure] = (body, url, real) => {
+      if (!when(body)) return real();
+      delete intercepts[procedure];
+      return answer(body, url, real);
+    };
+  };
+
 /**
  * A fake Dokploy that resolves to {@link stamp} and answers each procedure
  * from `routes`, recording every request with its body. Nothing leaves the

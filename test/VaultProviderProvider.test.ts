@@ -19,10 +19,10 @@ import {
   type VaultProviderProps,
 } from "../src/VaultProvider.ts";
 import { refusal } from "./fakeDokploy.ts";
-import { fakeIntegrations, lost, type Intercept } from "./fakeIntegrations.ts";
+import { fakeIntegrations, lost } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { ok, type Route } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn, type Route } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
   recordingLogger,
@@ -174,19 +174,7 @@ const recorded = (stack: ScratchStack) =>
     })) as unknown as Row | undefined;
   });
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /** The error the delete of `Vault` failed with, out of the engine's `DestroyError`. */
 const destroyFailure = (stack: ScratchStack) =>

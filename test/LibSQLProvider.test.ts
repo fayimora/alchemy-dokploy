@@ -14,7 +14,7 @@ import { appliedThenLost } from "./databaseProvider.ts";
 import { ENVIRONMENT_ID, fakeDatabase, PROJECT_ID, type Intercept } from "./fakeDatabase.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { inPlan } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { ok, onceOn } from "./recordingDokploy.ts";
 
 // `Dokploy.LibSQL` driven by the Alchemy engine. LibSQL's rows live here,
 // answered as Dokploy v0.31.4 does (`probes/fixtures/databases/libsql.*`):
@@ -206,13 +206,7 @@ const reset = () => {
   for (const key of Object.keys(intercepts)) delete intercepts[key];
 };
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  intercepts[procedure] = (body, url, realAnswer) => {
-    delete intercepts[procedure];
-    return answer(body, url, realAnswer);
-  };
-};
+const once = onceOn(intercepts);
 
 const writes = () =>
   fake.sent

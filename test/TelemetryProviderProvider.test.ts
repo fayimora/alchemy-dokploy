@@ -29,10 +29,10 @@ import {
   type TelemetryProviderAttributes,
   type TelemetryProviderProps,
 } from "../src/TelemetryProvider.ts";
-import { fakeIntegrations, INTEGRATION_CANARY, lost, type Intercept } from "./fakeIntegrations.ts";
+import { fakeIntegrations, INTEGRATION_CANARY, lost } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exported,
   exportedWithValue,
@@ -106,17 +106,7 @@ const writes = () =>
     .map((call) => call.procedure)
     .filter((procedure) => /^telemetryProvider\.(create|update|remove)$/.test(procedure));
 
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 const destroyFailure = (stack: ScratchStack) =>
   Effect.map(

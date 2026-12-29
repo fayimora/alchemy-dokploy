@@ -22,7 +22,7 @@ import { Providers } from "../src/Providers.ts";
 import { timed } from "./databaseProvider.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { lost, type Intercept } from "./fakePostgres.ts";
-import { ok, recordingDokploy } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn, recordingDokploy } from "./recordingDokploy.ts";
 
 // The Network provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps network rows and Docker networks in memory and
@@ -392,19 +392,7 @@ const { test } = Test.make({
 
 const declare = (props: NetworkProps = {}) => Network("Shared", props);
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 type StateRow = { readonly status: string; readonly attr: any };
 

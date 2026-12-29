@@ -28,6 +28,7 @@ import { advance } from "./backupClock.ts";
 import { CANARY, fakeBackup, lost, managedBy, type Intercept } from "./fakeBackup.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
 // The Backup provider driven by the Alchemy engine, against a fake Dokploy
@@ -94,19 +95,7 @@ const recorded = (stack: ScratchStack) =>
 const markerOf = (stack: ScratchStack, backupId = "bk1") =>
   compactMarker({ stack: stack.name, stage: stack.stage, logicalId: "Nightly" }, backupId);
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /** The error the delete of `Nightly` failed with, out of the engine's `DestroyError`. */
 const destroyFailure = (stack: ScratchStack) =>

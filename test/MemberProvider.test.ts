@@ -18,9 +18,10 @@ import {
   type MemberProps,
 } from "../src/Member.ts";
 import { Providers } from "../src/Providers.ts";
-import { fakeOrg, lost, SCOPE, type Intercept } from "./fakeOrg.ts";
+import { fakeOrg, lost, SCOPE } from "./fakeOrg.ts";
 import { EMPTY } from "./fakeReferences.ts";
 import { inPlan, noteTaker, providerOf, stamp } from "./providerHarness.ts";
+import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 
 // The Member provider driven by the Alchemy engine, against a fake Dokploy
 // that keeps the organization's members and invitations in memory.
@@ -58,19 +59,7 @@ const writes = () =>
       ].includes(procedure),
     );
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /** The state row of `Ops`. */
 const recorded = (stack: ScratchStack) =>

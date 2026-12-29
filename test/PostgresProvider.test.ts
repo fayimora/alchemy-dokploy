@@ -16,8 +16,9 @@ import {
   type PostgresProps,
 } from "../src/Postgres.ts";
 import { Providers } from "../src/Providers.ts";
-import { fakePostgres, lost, pgRow, type Intercept, type PgRow } from "./fakePostgres.ts";
+import { fakePostgres, lost, pgRow, type PgRow } from "./fakePostgres.ts";
 import { noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
+import { appliedThenLost, lostBefore, onceOn } from "./recordingDokploy.ts";
 
 // The Postgres provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps rows and services in memory. Each deploy waits one
@@ -70,23 +71,7 @@ const ownerOf = (stack: ScratchStack) => ({
   logicalId: "Db",
 });
 
-/** Answer the next request to `procedure` that `when` accepts with `answer`. */
-const once = (procedure: string, answer: Intercept, when: (body: any) => boolean = () => true) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    if (!when(body)) return real();
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
-
-/** The request was lost before Dokploy saw it. */
-const lostBefore: Intercept = () => lost;
+const once = onceOn(fake.intercepts);
 
 const labelWrite = (body: any) => body.labelsSwarm !== undefined;
 const configWrite = (body: any) => body.labelsSwarm === undefined;

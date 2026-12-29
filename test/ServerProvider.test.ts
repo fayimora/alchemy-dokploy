@@ -31,10 +31,9 @@ import {
   readyHost,
   SERVER_CANARY,
   traefik,
-  type Intercept,
 } from "./fakeServer.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
   recordingLogger,
@@ -80,19 +79,7 @@ const declare = (props: Partial<ServerProps> = {}) =>
 const markerOf = (stack: ScratchStack, serverId = "server1") =>
   workloadMarker({ stack: stack.name, stage: stack.stage, logicalId: "Edge" }, "created", serverId);
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.serverIntercepts[procedure] = (body, url, real) => {
-    delete fake.serverIntercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.serverIntercepts);
 
 /** The state row of `Edge`. */
 const recorded = (stack: ScratchStack) =>

@@ -7,20 +7,14 @@ import { TestClock } from "effect/testing";
 import type { Engine } from "../src/api/database.ts";
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
-import { fakeDatabase, lost, type Intercept } from "./fakeDatabase.ts";
+import { fakeDatabase, type Intercept } from "./fakeDatabase.ts";
+import { appliedThenLost, lostBefore, onceOn } from "./recordingDokploy.ts";
+
+export { appliedThenLost, lostBefore };
 
 // One database engine's provider driven by the Alchemy engine, against the
 // fake Dokploy of `fakeDatabase.ts`. Each deploy waits one poll of the
 // waiter, about a second.
-
-/** Dokploy applied the request, and its answer was lost. */
-export const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
-
-/** The request was lost before Dokploy saw it. */
-export const lostBefore: Intercept = () => lost;
 
 /** The 500 Dokploy answers when the connection ends before the procedure does. */
 export const connectionEnded: Intercept = () => ({
@@ -67,18 +61,7 @@ export const databaseTest = <ROut, RIn>(
         | undefined;
     });
 
-  /** Answer the next request to `procedure` that `when` accepts with `answer`. */
-  const once = (
-    procedure: string,
-    answer: Intercept,
-    when: (body: any) => boolean = () => true,
-  ) => {
-    fake.intercepts[procedure] = (body, url, real) => {
-      if (!when(body)) return real();
-      delete fake.intercepts[procedure];
-      return answer(body, url, real);
-    };
-  };
+  const once = onceOn(fake.intercepts);
 
   const serviceOf = (row: { readonly appName: string }) => fake.services.get(row.appName)!.inspect;
 

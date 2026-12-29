@@ -15,9 +15,9 @@ import {
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
-import { composeRow, fakeCompose, lost, type Intercept } from "./fakeCompose.ts";
+import { composeRow, fakeCompose, lost } from "./fakeCompose.ts";
 import { diffArgs, noteTaker, notFound, provide, providerOf, stamp } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import { exportedWithValue, recordingLogger, recordingTracer } from "./telemetry.ts";
 
 // The Compose provider driven by the Alchemy engine, against a fake
@@ -85,20 +85,7 @@ const ownerOf = (stack: ScratchStack) => ({
 const markerOf = (stack: ScratchStack, composeId = "cmp1") =>
   workloadMarker(ownerOf(stack), "created", composeId);
 
-/** Answer the next request to `procedure` that `when` accepts with `answer`. */
-const once = (procedure: string, answer: Intercept, when: (body: any) => boolean = () => true) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    if (!when(body)) return real();
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /** Run `change` on the `n`th request to `procedure`, then answer it. */
 const onCall = (procedure: string, n: number, change: () => void) => {

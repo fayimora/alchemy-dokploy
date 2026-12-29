@@ -17,10 +17,10 @@ import {
   type OrganizationInvitationProps,
 } from "../src/OrganizationInvitation.ts";
 import { Providers } from "../src/Providers.ts";
-import { failure, fakeOrg, INVITATION_CANARY, lost, SCOPE, type Intercept } from "./fakeOrg.ts";
+import { failure, fakeOrg, INVITATION_CANARY, SCOPE } from "./fakeOrg.ts";
 import { EMPTY } from "./fakeReferences.ts";
 import { inPlan, noteTaker, providerOf, stamp } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 
 // The OrganizationInvitation provider driven by the Alchemy engine, against
 // a fake Dokploy that keeps invitations, members and the channels that can
@@ -70,19 +70,7 @@ const writes = () =>
       ].includes(procedure),
     );
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /** The one invitation the fake holds. */
 const only = () => {

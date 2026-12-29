@@ -18,10 +18,10 @@ import {
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
-import { fakeIntegrations, lost, type Intercept } from "./fakeIntegrations.ts";
+import { fakeIntegrations, lost } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
   recordingLogger,
@@ -97,19 +97,7 @@ const writes = () =>
     .map((call) => call.procedure)
     .filter((procedure) => /^ai\.(create|update|delete|saveCustomProviders)$/.test(procedure));
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /** The error the delete of `Assistant` failed with, out of the engine's `DestroyError`. */
 const destroyFailure = (stack: ScratchStack) =>

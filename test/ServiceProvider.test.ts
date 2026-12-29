@@ -44,11 +44,12 @@ import {
   ServiceProvider,
   ServiceRolloutReads,
 } from "../src/ServiceProvider.ts";
-import { lost, type Intercept } from "./fakeDatabase.ts";
+import { lost } from "./fakeDatabase.ts";
 import { serviceBody } from "./fakeDocker.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { blankRow, fakeService, NODE, SERVER } from "./fakeService.ts";
 import { inPlan, provide, providerOf, stamp } from "./providerHarness.ts";
+import { onceOn } from "./recordingDokploy.ts";
 
 // The Service provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps application rows and domains, and a rollout whose
@@ -154,13 +155,7 @@ const ownerOf = (stack: ScratchStack) => ({
   logicalId: "Api",
 });
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
+const once = onceOn(fake.intercepts);
 
 /**
  * Run `deploy` with the answer of its create lost, and every lookup of the
@@ -178,12 +173,6 @@ const createLost = <A, E, R>(deploy: Effect.Effect<A, E, R>) =>
     }),
     Effect.sync(() => void delete fake.intercepts["project.one"]),
   );
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
 
 /** Writes and uploads since `count` of them. */
 const writesSince = (count: number) => fake.writes().slice(count);

@@ -19,9 +19,9 @@ import {
   type SshKeyProps,
 } from "../src/SshKey.ts";
 import { refusal } from "./fakeDokploy.ts";
-import { fakeSshKey, lost, PUBLIC_KEY, SSH_CANARY, type Intercept } from "./fakeSshKey.ts";
+import { fakeSshKey, lost, PUBLIC_KEY, SSH_CANARY } from "./fakeSshKey.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   ed25519Pair,
   rsaOpenSshPair,
@@ -86,19 +86,7 @@ const markerOf = (stack: ScratchStack, sshKeyId = "key1") =>
     sshKeyId,
   );
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /** The error the delete of `Deploy` failed with, out of the engine's `DestroyError`. */
 const destroyFailure = (stack: ScratchStack) =>

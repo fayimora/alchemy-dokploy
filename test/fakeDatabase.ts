@@ -4,7 +4,9 @@ import { ID_FIELDS, type Engine } from "../src/api/database.ts";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { swarmEnv } from "../src/internal/Env.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
-import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
+import { lost, ok, recordingDokploy, type Intercept, type Route } from "./recordingDokploy.ts";
+
+export { lost, type Intercept };
 
 // A Dokploy instance that keeps the database rows of one engine and their
 // Swarm services in memory and answers as Dokploy v0.32.1 does
@@ -53,12 +55,6 @@ const TASK_LINES: Record<TaskState, { state: string; currentState: string }> = {
   stopping: { state: "Shutdown", currentState: "Running 3 seconds ago" },
   shutdown: { state: "Shutdown", currentState: "Shutdown 1 second ago" },
 };
-
-/** Answers a request instead of the fake; `real` applies it as the fake would and answers. */
-export type Intercept = (body: any, url: URL, real: () => Reply) => Reply;
-
-/** A 502 from the gateway: the request may or may not have been applied. */
-export const lost: Reply = { status: 502, body: "<html>502 Bad Gateway</html>" };
 
 /** The id Docker gives `dokploy-network`, as a service's task template names it. */
 export const DEFAULT_NETWORK_ID = "l90df3wk1vt2jsiz2pdvcx1ii";

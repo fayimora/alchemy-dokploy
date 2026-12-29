@@ -26,10 +26,10 @@ import {
 } from "../src/Notification.ts";
 import { Providers } from "../src/Providers.ts";
 import { refusal } from "./fakeDokploy.ts";
-import { fakeNotification, lost, NOTIFY_CANARY, type Intercept } from "./fakeNotification.ts";
+import { fakeNotification, lost, NOTIFY_CANARY } from "./fakeNotification.ts";
 import { EMPTY } from "./fakeReferences.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
   recordingLogger,
@@ -156,19 +156,7 @@ const markerOf = (stack: ScratchStack, notificationId = "n1") =>
     notificationId,
   );
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /** The error the delete of `Alerts` failed with, out of the engine's `DestroyError`. */
 const destroyFailure = (stack: ScratchStack) =>

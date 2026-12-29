@@ -33,7 +33,7 @@ import {
   SETTINGS_ID,
 } from "./fakeMaintenanceSettings.ts";
 import { inPlan, stamp } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { appliedThenLost, ok } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
   recordingLogger,
@@ -47,12 +47,6 @@ import {
 // the access log trimmed at midnight, as the test instance's does.
 
 const fake = fakeMaintenanceSettings();
-
-/** Dokploy applies the request, and the answer never arrives. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
 
 /** Dokploy applies the request, and answers `body`. */
 const appliedThen =

@@ -45,6 +45,7 @@ import {
   recordVolumeBackupCreate,
 } from "./live/ledger.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { appliedThenLost, onceOn } from "./recordingDokploy.ts";
 import {
   exportedWithValue,
   recordingLogger,
@@ -109,19 +110,7 @@ const markerOf = (stack: ScratchStack, volumeBackupId = "vb1") =>
     volumeBackupId,
   );
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /**
  * The create was applied and its answer lost, and the Compose's list stays

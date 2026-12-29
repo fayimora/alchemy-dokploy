@@ -17,9 +17,9 @@ import {
   type OrganizationProps,
 } from "../src/Organization.ts";
 import { Providers } from "../src/Providers.ts";
-import { failure, fakeOrg, lost, SCOPE, type Intercept } from "./fakeOrg.ts";
+import { failure, fakeOrg, lost, SCOPE } from "./fakeOrg.ts";
 import { diffArgs, inPlan, stamp } from "./providerHarness.ts";
-import { ok } from "./recordingDokploy.ts";
+import { appliedThenLost, ok, onceOn } from "./recordingDokploy.ts";
 import { recordingLogger } from "./telemetry.ts";
 
 // The Organization provider driven by the Alchemy engine, against a fake
@@ -57,19 +57,7 @@ const recorded = (stack: ScratchStack, fqn = "Org") =>
     })) as unknown as Row | undefined;
   });
 
-/** Answer the next request to `procedure` with `answer`. */
-const once = (procedure: string, answer: Intercept) => {
-  fake.intercepts[procedure] = (body, url, real) => {
-    delete fake.intercepts[procedure];
-    return answer(body, url, real);
-  };
-};
-
-/** Dokploy applied the request, and its answer was lost. */
-const appliedThenLost: Intercept = (_body, _url, real) => {
-  real();
-  return lost;
-};
+const once = onceOn(fake.intercepts);
 
 /** The procedures of every request that writes an organization. */
 const writes = () =>
