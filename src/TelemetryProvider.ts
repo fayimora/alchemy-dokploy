@@ -101,13 +101,13 @@ export interface TelemetryProviderAttributes {
    */
   keySentTo?: ReadonlyArray<KeySent>;
   /**
-   * The credentials writes Dokploy has not confirmed may have stored, by
-   * the provider type they were sent for. Names only.
+   * The names of the credentials the row may hold, by the provider type it
+   * may have, while a write that Dokploy has not confirmed was sent.
    */
   credentialsSent?: CredentialsSent;
 }
 
-/** Which credentials were sent, by provider type: Dokploy clears them all when the type changes. */
+/** Dokploy clears every credential when the type changes, so what a row holds goes with its type. */
 type CredentialsSent = Partial<Readonly<Record<TelemetryType, ReadonlyArray<Credential>>>>;
 
 /**
@@ -599,14 +599,24 @@ export const checkProps = Effect.fn(function* (props: TelemetryProviderProps) {
   } satisfies Desired;
 });
 
-/** `sent` with the credentials a write of `desired` may store, recorded before it is sent. */
+/** The credentials a row of type `live` may hold: those state confirmed, unless later writes were sent. */
+const mayHold = (recorded: Recorded, live: string): ReadonlyArray<Credential> =>
+  recorded.credentialsSent?.[live as TelemetryType] ??
+  ("credentials" in recorded ? recorded.credentials : []);
+
+/**
+ * What a row may hold once `desired` is sent to it, recorded before that:
+ * it was not applied, and a row of type `live` holds what it held; or it
+ * was, which adds to that, or replaces it when the type changed.
+ */
 const sendingCredentials = (
-  sent: CredentialsSent | undefined,
+  live: string,
+  held: ReadonlyArray<Credential>,
   desired: Desired,
 ): CredentialsSent => ({
-  ...sent,
+  [live]: held,
   [desired.providerType]: [
-    ...new Set([...(sent?.[desired.providerType] ?? []), ...credentialsOf(desired)]),
+    ...new Set([...(live === desired.providerType ? held : []), ...credentialsOf(desired)]),
   ],
 });
 
@@ -830,15 +840,8 @@ const converge = Effect.fn(function* (input: {
   const before = "credentials" in current ? current.credentials : [];
   // Dokploy keeps a stored credential a write leaves out, and has no way
   // to clear one short of a type change.
-  // A write whose answer was lost may have stored others than state records,
-  // or changed the type, which cleared the ones state records.
-  const sent = current.credentialsSent?.[desired.providerType];
-  const cleared =
-    sent !== undefined &&
-    "providerType" in current &&
-    current.providerType !== desired.providerType;
-  const stored = [...(cleared ? [] : before), ...(sent ?? [])];
-  const kept = sameType ? stored.filter((field) => !credentials.includes(field)) : [];
+  const held = mayHold(current, live.providerType);
+  const kept = sameType ? held.filter((field) => !credentials.includes(field)) : [];
   if (kept.length > 0) {
     return yield* invalid(
       kept[0]!,
@@ -862,8 +865,10 @@ const converge = Effect.fn(function* (input: {
   }
   const endpointDigest = desired.endpoint === undefined ? undefined : digest(desired.endpoint);
   const recordedDigest = "credentials" in current ? current.endpointDigest : undefined;
+  // A write Dokploy has not confirmed left the row's credentials unknown.
   const ships =
     input.secretsChanged ||
+    current.credentialsSent !== undefined ||
     !sameType ||
     !sameSignals(live.signals, desired.signals) ||
     live.enabled !== desired.enabled ||
@@ -932,18 +937,24 @@ const converge = Effect.fn(function* (input: {
       reset,
     );
   }
-  if (ships && (!sameType || credentials.some((field) => !before.includes(field)))) {
+  const settled = dropped.length > 0 ? { ...current, extraConfigReset: true } : current;
+  const adds = ships && (!sameType || credentials.some((field) => !held.includes(field)));
+  if (adds) {
     // Recorded before it is sent: with the answer lost, only this says that
     // Dokploy may hold a credential a later declaration leaves out.
     yield* checkpoint({
-      ...current,
-      ...(dropped.length > 0 ? { extraConfigReset: true } : {}),
-      credentialsSent: sendingCredentials(current.credentialsSent, desired),
-    } as TelemetryProviderAttributes);
+      ...settled,
+      credentialsSent: sendingCredentials(live.providerType, held, desired),
+    } as Recorded);
   }
   // Dokploy's update is partial: a write that ships nothing new sends the
   // name alone, so it never restores a credential rotated in the dashboard.
-  yield* write(ships ? fieldsOf(desired, expected) : { name: desired.name }, attributes);
+  yield* write(ships ? fieldsOf(desired, expected) : { name: desired.name }, attributes).pipe(
+    // A 400 is an answer: Dokploy refused, and stored nothing.
+    Effect.tapErrorTag("Dokploy.RequestFailed", (error) =>
+      adds && error.reason === "BadRequest" ? checkpoint(settled as Recorded) : Effect.void,
+    ),
+  );
   const fields = unapplied(yield* readLive, desired, expected);
   if (fields.length > 0) {
     return yield* new TelemetryProviderWriteNotApplied({ telemetryProviderId, fields });
@@ -1105,7 +1116,11 @@ export const TelemetryProviderProvider = () =>
           attempt: token,
           target: stamp,
           keySentTo,
-          credentialsSent: sendingCredentials(recorded?.credentialsSent, desired),
+          credentialsSent: sendingCredentials(
+            desired.providerType,
+            recorded?.credentialsSent?.[desired.providerType] ?? [],
+            desired,
+          ),
         };
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) {

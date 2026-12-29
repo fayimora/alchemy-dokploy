@@ -791,6 +791,67 @@ describe("TelemetryProvider credentials an interrupted write may have stored", (
       expect(logs).toMatchObject({ providerType: "datadog", credentials: ["apiKey"] });
     }),
   );
+
+  /** Deploy `props`, whose update Dokploy applies while its answer is lost. */
+  const interrupted = (stack: ScratchStack, props: TelemetryProviderProps) => {
+    once("telemetryProvider.update", appliedThenLost);
+    return Effect.flip(stack.deploy(declare(props)));
+  };
+
+  const elastic: TelemetryProviderProps = {
+    ...loki({ providerType: "elasticsearch" }),
+    extraConfig: {},
+  };
+
+  test.provider("remembers a key added after a type change, both answers lost", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare(elastic));
+      yield* interrupted(stack, keyless);
+      yield* interrupted(stack, loki());
+      expect(fake.telemetry.get("telemetry-1")!.apiKey).toBe(Redacted.value(loki().apiKey!));
+      expect(yield* Effect.flip(stack.deploy(declare(elsewhere)))).toMatchObject(refusal);
+      expect(fake.telemetry.get("telemetry-1")!.endpoint).toBe(loki().endpoint);
+    }),
+  );
+
+  test.provider("sends a key again that a lost type change left out", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare(elastic));
+      yield* interrupted(stack, keyless);
+      const logs = yield* stack.deploy(declare(loki()));
+      expect(logs.credentials).toEqual(["endpoint", "apiKey"]);
+      expect(fake.telemetry.get("telemetry-1")!.apiKey).toBe(Redacted.value(loki().apiKey!));
+    }),
+  );
+
+  test.provider("forgets a key that a later type change cleared, every answer lost", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare(keyless));
+      yield* interrupted(stack, loki());
+      yield* interrupted(stack, datadog());
+      yield* interrupted(stack, keyless);
+      expect(fake.telemetry.get("telemetry-1")!.apiKey).toBeNull();
+      const logs = yield* stack.deploy(declare(keyless));
+      expect(logs).toMatchObject({ providerType: "loki", credentials: ["endpoint"] });
+      expect(logs.credentialsSent).toBeUndefined();
+    }),
+  );
+
+  test.provider("lets a key go that Dokploy refused to store", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare(keyless));
+      once("telemetryProvider.update", () => failure("telemetryProvider.update", 400, "refused"));
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        reason: "BadRequest",
+      });
+      expect((yield* stack.deploy(declare(keyless))).credentials).toEqual(["endpoint"]);
+    }),
+  );
 });
 
 describe("TelemetryProvider drift repair", () => {
