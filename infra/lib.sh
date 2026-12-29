@@ -189,6 +189,8 @@ remote_stack() {
     fi
   fi
   # The stack reads every value while it loads, even to destroy.
+  # It writes to a pipe of its own: a test runs these scripts with a socket as
+  # their output, which alchemy shuts down for all of them when it exits.
   REMOTE_OPERATOR_PUBLIC_KEY="$(cat "$REMOTE_SSH_KEY.pub" 2>/dev/null || echo unused)" \
     REMOTE_DOKPLOY_PUBLIC_KEY="$(cat "$REMOTE_DOKPLOY_KEY.pub" 2>/dev/null || echo unused)" \
     REMOTE_SERVER_NAME="$REMOTE_NAME" \
@@ -196,7 +198,7 @@ remote_stack() {
     REMOTE_SERVER_TYPE="$server_type" \
     REMOTE_OPERATOR_CIDR="$2" \
     REMOTE_PANEL_CIDR="$3" \
-    pnpm exec alchemy "$1" infra/remote.run.ts --stage "$STAGE" --yes --no-input
+    pnpm exec alchemy "$1" infra/remote.run.ts --stage "$STAGE" --yes --no-input 2>&1 | cat
 }
 
 # The inbound rules of the firewalls applied to the server JSON $1, one line
