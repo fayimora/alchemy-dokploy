@@ -2,7 +2,7 @@ import * as Retry from "@distilled.cloud/dokploy/Retry";
 import * as DokployTelemetryProvider from "@distilled.cloud/dokploy/telemetry_provider";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { RequestFailed } from "./errors.ts";
-import { mutation, query, queryNarrowed, whenNotFound, type ErrorRule } from "./operation.ts";
+import { query, queryNarrowed, whenNotFound, type ErrorRule } from "./operation.ts";
 
 // Telemetry providers of the caller's organization
 // (`probes/fixtures/org-b/telemetry/`). No read returns the endpoint, the
@@ -39,6 +39,10 @@ export const TelemetryRow = Schema.Struct({
   enabled: Schema.Boolean,
 });
 export type TelemetryRow = typeof TelemetryRow.Type;
+
+// `extraConfig` holds any text someone typed in the dashboard, so the span of
+// each call that answers rows ends without them.
+const narrowed = <A>(decoded: A) => Effect.succeed(decoded);
 
 /** A row as a write answers it, and whether a bound agent could not be rewritten. */
 export interface Written {
@@ -154,20 +158,21 @@ export const create = (fields: TelemetryFields) =>
     name: fields.name,
     providerType: fields.providerType,
     signals: [...fields.signals],
-  }).pipe(mutation("telemetryProvider.create", TelemetryRow));
+  }).pipe(Retry.none, queryNarrowed("telemetryProvider.create", TelemetryRow, narrowed));
 
 /** Every telemetry provider of the caller's organization. */
 export const all = () =>
   DokployTelemetryProvider.listTelemetryProviders({}).pipe(
-    query("telemetryProvider.all", Schema.Array(TelemetryRow)),
+    queryNarrowed("telemetryProvider.all", Schema.Array(TelemetryRow), narrowed),
   );
 
 /** Read one telemetry provider. */
 export const one = (telemetryProviderId: string) =>
   DokployTelemetryProvider.getTelemetryProvider({ telemetryProviderId }).pipe(
-    query(
+    queryNarrowed(
       "telemetryProvider.one",
       TelemetryRow,
+      narrowed,
       missing(telemetryProviderId),
       foreign(telemetryProviderId),
     ),

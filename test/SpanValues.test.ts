@@ -23,6 +23,9 @@ const telemetryRow = {
   warning: `ssh: ${CANARY}`,
 };
 
+/** A row with a note typed in the dashboard. */
+const noted = { ...telemetryRow, extraConfig: { note: CANARY } };
+
 const task = {
   containerId: "t1",
   state: "Shutdown",
@@ -41,6 +44,13 @@ it.effect.each<readonly [string, unknown, ApiCall<unknown, unknown>]>([
   ["deployment.readLogs", `build ${CANARY}`, DeploymentApi.readLogs("d", 10)],
   ["docker.getServiceContainersByAppName", [task], DockerApi.tasks("app", DockerApi.LOCAL)],
   ["telemetryProvider.update", telemetryRow, TelemetryApi.update("t", { name: "logs" })],
+  ["telemetryProvider.one", noted, TelemetryApi.one("t")],
+  ["telemetryProvider.all", [noted], TelemetryApi.all()],
+  [
+    "telemetryProvider.create",
+    noted,
+    TelemetryApi.create({ name: "logs", providerType: "loki", signals: ["logs"], enabled: true }),
+  ],
 ])("%s ends its span without the text the provider drops", ([procedure, body, call]) =>
   Effect.gen(function* () {
     const traced = recordingTracer();
