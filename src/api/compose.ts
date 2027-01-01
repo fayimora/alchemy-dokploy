@@ -20,9 +20,10 @@ export class ComposeNotFound extends Data.TaggedError("Dokploy.ComposeNotFound")
 // and the message "Service not found" (`compose/deploy/compose.one.not-found.json`,
 // `compose.update.not-found.json`, `compose.deploy.not-found.json`,
 // `compose.delete.not-found.json`, `deployment.allByCompose.not-found.json`).
-// The dependents' lists check the id with the same finder first.
+// The dependents' lists check the id with the same finder first. One deleted
+// while the request runs is "Compose not found" (`findComposeById`).
 export const missingCompose = (composeId: string) =>
-  whenNotFound(/^Service not found$/, () => new ComposeNotFound({ composeId }));
+  whenNotFound(/^(Service|Compose) not found$/, () => new ComposeNotFound({ composeId }));
 
 // Dokploy returns a Compose service's `env` and its Compose file in plain
 // text from `create`, `one`, `update` and `delete`, and `one` nests the

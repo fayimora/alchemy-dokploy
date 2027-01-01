@@ -16,6 +16,7 @@ import {
   failAgainst,
   fakeDokploy,
   fixtureReply,
+  refusal,
   type Reply,
 } from "./fakeDokploy.ts";
 
@@ -259,6 +260,13 @@ describe("application", () => {
         const error = yield* failAgainst(procedure, fixtureReply(fixture), call);
         expect(error).toMatchObject({ _tag: "Dokploy.ApplicationNotFound", applicationId: id });
       }
+      // Deleted between Dokploy's access check and its read of the row.
+      const error = yield* failAgainst(
+        "application.one",
+        refusal("application.one", 404, "Application not found"),
+        ApplicationApi.one(id),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationNotFound", applicationId: id });
     }),
   );
 

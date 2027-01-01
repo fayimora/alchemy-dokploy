@@ -291,6 +291,8 @@ describe("absence", () => {
       const missing = "alchemy-test-compose-missing-id";
       const cases: ReadonlyArray<readonly [string, Reply, ApiCall]> = [
         ["compose.one", fixture("deploy/compose.one.not-found"), ComposeApi.one(missing)],
+        // Deleted between Dokploy's access check and its read of the row.
+        ["compose.one", refusal("compose.one", 404, "Compose not found"), ComposeApi.one(missing)],
         [
           "compose.update",
           fixture("deploy/compose.update.not-found"),

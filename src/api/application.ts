@@ -395,9 +395,14 @@ export type DeletedApplication = typeof DeletedApplication.Type;
 // `deploy/application.update.not-found.json`,
 // `deploy/application.saveDockerProvider.not-found.json`,
 // `deploy/application.deploy.not-found.json`,
-// `deploy/application.delete.not-found.json`).
+// `deploy/application.delete.not-found.json`). One deleted while the request
+// runs, after Dokploy checked access to it, is "Application not found"
+// (`findApplicationById`).
 export const missingApplication = (applicationId: string) =>
-  whenNotFound(/^Service not found$/, () => new ApplicationNotFound({ applicationId }));
+  whenNotFound(
+    /^(Service|Application) not found$/,
+    () => new ApplicationNotFound({ applicationId }),
+  );
 
 /**
  * The refusals `application.create` sends only before it inserts the row,
