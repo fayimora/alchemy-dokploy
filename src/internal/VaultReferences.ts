@@ -4,6 +4,7 @@ import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { readApplication } from "../api/application.ts";
 import { readCompose } from "../api/compose.ts";
 import { DATABASE_IDS, ENGINES, readDatabase, type DatabaseKind } from "../api/database.ts";
+import { keepsRollbacks } from "../api/deployment.ts";
 import { missingEnvironment } from "../api/environment.ts";
 import { IdsOf, query } from "../api/operation.ts";
 import * as UserApi from "../api/user.ts";
@@ -87,7 +88,6 @@ const Projects = Schema.Array(
 
 const EnvOnly = Schema.Struct({ env: Names });
 
-// The deployments' rollback ids say whether saved rollback contexts exist.
 const ApplicationEnv = Schema.Struct({
   env: Names,
   buildArgs: Names,
@@ -95,7 +95,6 @@ const ApplicationEnv = Schema.Struct({
   previewEnv: Names,
   previewBuildArgs: Names,
   previewBuildSecrets: Names,
-  deployments: Schema.Array(Schema.Struct({ rollbackId: Schema.NullOr(Schema.String) })),
 });
 
 // A row deleted after `project.all` listed it names nothing.
@@ -112,6 +111,11 @@ const applicationEnv = (applicationId: string) =>
     Effect.catchTag("Dokploy.ApplicationNotFound", none),
   );
 
+const applicationRollbacks = (applicationId: string) =>
+  keepsRollbacks(applicationId).pipe(
+    Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
+  );
+
 const composeEnv = (composeId: string) =>
   readCompose(composeId, EnvOnly).pipe(Effect.catchTag("Dokploy.ComposeNotFound", none));
 
@@ -122,10 +126,10 @@ const databaseEnv = (kind: DatabaseKind, databaseId: string) =>
  * The rows within `within` whose env text names the vault provider
  * `name`, read fresh: `user.get` must give an owner's or an admin's role,
  * then `project.all`, and `environment.one` and each service's `one`
- * per environment within, empty environments included, and every other
- * application's `one`. A project's env counts when any of its environments
- * is within, or the project itself is when it has none. One request per
- * environment within, per service within and per application.
+ * per environment within, empty environments included, and the
+ * deployments of every application. A project's env counts when any of its
+ * environments is within, or the project itself is when it has none. One
+ * request per environment within, per service within and per application.
  *
  * Fails with {@link VaultInventoryIncomplete} when any application of the
  * organization keeps saved rollback contexts and nothing else names the
@@ -165,9 +169,9 @@ export const vaultUsers = Effect.fn("Dokploy.VaultReferences")(function* (
       }
       // Rollbacks are checked everywhere: one saved elsewhere may resolve here.
       for (const applicationId of environment.applications) {
-        const app = yield* applicationEnv(applicationId);
-        if (app === undefined) continue;
         if (scoped) {
+          const app = yield* applicationEnv(applicationId);
+          if (app === undefined) continue;
           names("application", applicationId, [
             ...app.env,
             ...app.buildArgs,
@@ -177,9 +181,7 @@ export const vaultUsers = Effect.fn("Dokploy.VaultReferences")(function* (
             ...app.previewBuildSecrets,
           ]);
         }
-        if (app.deployments.some((deployment) => deployment.rollbackId !== null)) {
-          rollbacks.push(applicationId);
-        }
+        if (yield* applicationRollbacks(applicationId)) rollbacks.push(applicationId);
       }
       if (!scoped) continue;
       for (const composeId of environment.compose) {

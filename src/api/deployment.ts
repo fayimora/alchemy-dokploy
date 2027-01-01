@@ -30,7 +30,7 @@ const IsSet = Schema.NullOr(Schema.String).pipe(
 );
 
 // After a Git build, Dokploy sets a row's description to `Commit: <hash>`
-// once the status is final (`extras/deployment.all.git-finished.json`).
+// right before the final status (`extras/deployment.all.git-finished.json`).
 // Only a full hash is kept; any other description, ours included, is dropped.
 const COMMIT = /^Commit: ([0-9a-f]{40})$/;
 const Commit = Schema.optional(Schema.NullOr(Schema.String)).pipe(
@@ -85,6 +85,20 @@ export type QueueJob = typeof QueueJob.Type;
 export const all = (applicationId: string) =>
   DokployDeployment.listDeployments({ applicationId }).pipe(
     query("deployment.all", Schema.Array(DeploymentRow), missingApplication(applicationId)),
+  );
+
+/**
+ * Whether any deployment of an application keeps a saved rollback context,
+ * which its row names in `rollbackId`. `application.one` lists no deployments.
+ */
+export const keepsRollbacks = (applicationId: string) =>
+  DokployDeployment.listDeployments({ applicationId }).pipe(
+    query(
+      "deployment.all",
+      Schema.Array(Schema.Struct({ rollbackId: Schema.NullOr(Schema.String) })),
+      missingApplication(applicationId),
+    ),
+    Effect.map((rows) => rows.some((row) => row.rollbackId !== null)),
   );
 
 /**

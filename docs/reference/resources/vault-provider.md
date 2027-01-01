@@ -103,7 +103,7 @@ These rules apply:
 
 - A reference fails the change with `VaultProviderStillReferenced`. The error lists the kind and id of each row, and never its env.
 - The scan needs an owner's or an admin's API key, and a vault provider is managed only with one. Another key fails with `VaultProviderUnsupported` (reason `role`).
-- The scan costs one request per environment and per service that it reads, and one per application of the organization.
+- The scan costs one request per environment and per service that it reads, and one more per application of the organization, which shows whether it keeps saved rollback contexts.
 - The provider does not see a reference that a dashboard user adds after the scan and before the write.
 
 Saved rollback contexts can also block the change. No Dokploy read returns their env. A rollback redeploys the env of the environment that it was saved in, and the application may have left that environment since. When nothing else names the vault provider, any application of the organization that keeps saved rollback contexts fails the change with `VaultInventoryIncomplete`.

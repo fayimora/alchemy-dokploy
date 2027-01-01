@@ -13,7 +13,7 @@ import { secretTrail } from "./secretTrail.ts";
 
 // Which env text names a vault provider, read across an organization held
 // in memory: projects, environments and every kind of service, each with
-// its env text, as Dokploy v0.31.4 answers `project.all` and each row's `one`.
+// its env text, as Dokploy v0.32.3 answers `project.all` and each row's `one`.
 
 /** In every env text; never in a result, an error, a log line or a span. */
 const CANARY = "alchemy-test-vault-env-canary-61f2";
@@ -39,6 +39,8 @@ interface Org {
   environments: Map<string, { env: string }>;
   /** Each service, with the environment it is in and the fields its `one` answers. */
   services: Map<string, { kind: ServiceKind; environmentId: string; fields: Record<string, any> }>;
+  /** The `rollbackId` of each deployment of an application, when it has any. */
+  rollbackIds: Map<string, Array<string | null>>;
 }
 
 const org: Org = {
@@ -46,6 +48,7 @@ const org: Org = {
   projects: new Map(),
   environments: new Map(),
   services: new Map(),
+  rollbackIds: new Map(),
 };
 
 const idField = (kind: ServiceKind) =>
@@ -92,6 +95,12 @@ const routes: Record<string, Route> = {
       : ok({ environmentId, name: environmentId, env: row.env });
   },
   "application.one": serviceOne("applications", "application.one"),
+  "deployment.all": (_body: unknown, url: URL) => {
+    const id = url.searchParams.get("applicationId") ?? "";
+    return org.services.has(id)
+      ? ok((org.rollbackIds.get(id) ?? []).map((rollbackId) => ({ rollbackId })))
+      : refusal("deployment.all", 404, "Application not found");
+  },
   "compose.one": serviceOne("compose", "compose.one"),
   ...Object.fromEntries(
     (Object.keys(DATABASES) as Array<Database>).map((kind) => [
@@ -108,6 +117,7 @@ const reset = () => {
   org.projects.clear();
   org.environments.clear();
   org.services.clear();
+  org.rollbackIds.clear();
   fake.sent.length = 0;
 };
 
@@ -125,10 +135,9 @@ const APPLICATION = {
   previewEnv: null,
   previewBuildArgs: null,
   previewBuildSecrets: null,
-  deployments: [],
 };
 
-const ENV_FIELDS = Object.keys(APPLICATION).filter((key) => key !== "deployments");
+const ENV_FIELDS = Object.keys(APPLICATION);
 
 const addApplication = (id: string, environmentId: string, fields: Record<string, any> = {}) =>
   org.services.set(id, {
@@ -212,9 +221,10 @@ describe("vaultUsers", () => {
         "user.get",
         "project.all",
         // a1, outside, only for its saved rollback contexts.
-        "application.one",
+        "deployment.all",
         "environment.one",
         "application.one",
+        "deployment.all",
       ]);
     }),
   );
@@ -235,8 +245,10 @@ describe("vaultUsers", () => {
     Effect.gen(function* () {
       reset();
       addProject("p1", { e1: "" });
-      addApplication("a1", "e1", { deployments: [{ rollbackId: "rb-1" }, { rollbackId: null }] });
-      addApplication("a2", "e1", { deployments: [{ rollbackId: null }] });
+      addApplication("a1", "e1");
+      org.rollbackIds.set("a1", ["rb-1", null]);
+      addApplication("a2", "e1");
+      org.rollbackIds.set("a2", [null]);
       const error = yield* Effect.flip(scan("team"));
       expect(error).toMatchObject({ reason: "rollback", applicationIds: ["a1"] });
       // A reference found refuses the change already, rollbacks or not.
@@ -251,7 +263,8 @@ describe("vaultUsers", () => {
       addProject("p1", { e1: "", e2: "" });
       addProject("p2", { e3: "" });
       // Saved in e1, then moved to e3, which keeps the provider.
-      addApplication("a1", "e3", { deployments: [{ rollbackId: "rb-1" }] });
+      addApplication("a1", "e3");
+      org.rollbackIds.set("a1", ["rb-1"]);
       const within: Within = (projectId, environmentId) =>
         projectId === "p1" && environmentId === "e1";
       const error = yield* Effect.flip(scan("team", within));

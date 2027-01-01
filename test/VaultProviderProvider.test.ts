@@ -117,9 +117,9 @@ const orgRoutes: Record<string, Route> = {
           previewEnv: null,
           previewBuildArgs: null,
           previewBuildSecrets: null,
-          deployments: [],
         });
   },
+  "deployment.all": () => ok([]),
 };
 
 const integrations = (routes: Record<string, Route> = {}) =>
