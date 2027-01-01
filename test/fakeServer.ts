@@ -7,7 +7,7 @@ import { intercepted, ok } from "./recordingDokploy.ts";
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps servers, and the SSH keys they use, in
-// memory, and answers as Dokploy v0.32.1 does (`probes/fixtures/deps-a/server/`,
+// memory, and answers as Dokploy v0.32.3 does (`probes/fixtures/deps-a/server/`,
 // `routers/server.ts`, `routers/cluster.ts`, `routers/docker.ts`,
 // `setup/server-validate.ts`, `setup/server-setup.ts`). What
 // `server.validate`, `cluster.getNodes`, the container listing and

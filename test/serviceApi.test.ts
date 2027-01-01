@@ -270,7 +270,6 @@ const OTHER_COLUMNS = {
   isStaticSpa: false,
   createdAt: "2026-12-03T18:40:00.000Z",
   domains: [{ domainId: "d1", host: `${CANARY}.invalid` }],
-  deployments: [{ deploymentId: "dep-1", title: CANARY, errorMessage: CANARY }],
   redirects: [],
   security: [{ username: "u", password: CANARY }],
   gitlab: null,

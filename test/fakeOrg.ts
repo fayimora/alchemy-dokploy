@@ -5,7 +5,7 @@ import { intercepted, ok, recordingDokploy, type Route } from "./recordingDokplo
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps organizations, members, invitations and the
-// API keys of one user in memory, and answers as Dokploy v0.32.1 does
+// API keys of one user in memory, and answers as Dokploy v0.32.3 does
 // (`probes/fixtures/org-a/`): `user.get` says whether the key's user owns the
 // instance, and only that user may create an organization (Dokploy's
 // `routers/organization.ts` and `routers/user.ts`). The
@@ -143,7 +143,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
     );
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
-    "settings.getDokployVersion": () => ok("v0.32.1"),
+    "settings.getDokployVersion": () => ok("v0.32.3"),
     "user.get": () => {
       const caller = members.get(SCOPE.id)!;
       return ok({

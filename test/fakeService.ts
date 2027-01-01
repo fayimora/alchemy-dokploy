@@ -197,7 +197,7 @@ export const fakeService = () => {
     /** The organization the API key belongs to. */
     organizationId: "org-1",
     /** The Dokploy release the instance reports. */
-    version: "v0.32.1",
+    version: "v0.32.3",
     /** The Swarm nodes, as `swarm.getNodes` lists them. */
     nodes: [{ Status: "Ready", Availability: "Active" }] as Array<{
       Status: string;

@@ -404,9 +404,9 @@ See [`coverage/README.md`](coverage/README.md).
 
 `alchemy` is a beta. Check these packages together with `pnpm peers check` and run the build after each upgrade. With beta.88 the check reports one mismatch: `@alchemy.run/hetzner`, which only the test servers in `infra/` use, pins SDK packages that ask for `effect` 4.1. The Dokploy SDK requires `effect` `~4.2.0`. Keep the provider’s peer range within the SDK’s supported range.
 
-`@distilled.cloud/core` must have the version that `@distilled.cloud/dokploy` pins. Only `src/api/sdkGaps.ts` imports it. That file sends the inputs and the operation that Dokploy v0.32.1 has and the SDK does not list yet. When you upgrade the SDK, check whether it lists them, and remove what it does.
+`@distilled.cloud/core` must have the version that `@distilled.cloud/dokploy` pins. Only `src/api/sdkGaps.ts` imports it. That file sends the inputs and the operation that Dokploy v0.32.3 has and the SDK does not list yet. When you upgrade the SDK, check whether it lists them, and remove what it does.
 
-The provider reads cron expressions with the version of `cron-parser` that the supported Dokploy release uses. It is 5.11.0 for v0.32.1. Before you change it, check that it still caps the length of an expression and the number of values in a field. The provider has no cap of its own.
+The provider reads cron expressions with the version of `cron-parser` that the supported Dokploy release uses. It is 5.11.0 for v0.32.3. Before you change it, check that it still caps the length of an expression and the number of values in a field. The provider has no cap of its own.
 
 Import each SDK router from its own subpath, for example `import * as DokployApplication from "@distilled.cloud/dokploy/application"`.
 

@@ -10,7 +10,7 @@ export { lost, type Intercept };
 
 // A Dokploy instance that keeps database backups, the databases they dump,
 // their S3 destinations, run rows and dump files in memory, and answers as
-// Dokploy v0.32.1 does (`probes/fixtures/backups/`, `routers/backup.ts`,
+// Dokploy v0.32.3 does (`probes/fixtures/backups/`, `routers/backup.ts`,
 // `services/backup.ts`). Postgres rows are those of `fakeDatabase.ts`, so a
 // `Postgres` resource can run beside a `Backup`; MySQL, MariaDB and Mongo
 // rows are kept here, with only what a backup reads. Every answer that
@@ -120,7 +120,7 @@ export const fakeBackup = () => {
   /** Each manual run and file listing, with the server it ran on, `null` for the Dokploy server. */
   const ranOn: Array<{ readonly procedure: string; readonly serverId: string | null }> = [];
   const initialState = () => ({
-    version: "v0.32.1",
+    version: "v0.32.3",
     ids: 0,
     runs: 0,
     role: "owner",
@@ -200,7 +200,6 @@ export const fakeBackup = () => {
         .map((backup) => ({
           ...backup,
           destination: nestedDestination(backup!.destinationId),
-          deployments: [],
         })),
     });
   };

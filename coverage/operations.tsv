@@ -18,6 +18,9 @@ environment.remove	POST	deleteEnvironment	resource-lifecycle	yes	Delete empty no
 environment.update	POST	updateEnvironment	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/environment.ts:210`	tested
 environment.duplicate	POST	duplicateEnvironment	action	yes	Copy metadata and env, not services. `apps/dokploy/server/api/routers/environment.ts:277`	missing
 environment.search	GET	searchEnvironment	resource-lifecycle	yes	Paginated summaries. `apps/dokploy/server/api/routers/environment.ts:324`	missing
+environment.connections	GET		internal	no	Dashboard map of which services of an environment refer to each other (v0.32.3). `apps/dokploy/server/api/routers/environment.ts:168`	missing
+environment.usage	GET		internal	no	Dashboard resource usage of the services of an environment (v0.32.3). `apps/dokploy/server/api/routers/environment.ts:177`	missing
+environment.volumeSizes	GET		internal	no	Dashboard sizes of the volumes of an environment (v0.32.3). `apps/dokploy/server/api/routers/environment.ts:186`	missing
 application.create	POST	createApplication	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/application.ts:97`	tested
 application.deployNginxQuickstart	POST	deployApplicationNginxQuickstart	internal	yes	Opinionated onboarding flow; creates and queues sample. `apps/dokploy/server/api/routers/application.ts:157`	missing
 application.one	GET	getApplication	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/application.ts:273`	tested

@@ -64,7 +64,7 @@ export const instance = (routes: Record<string, Reply | ((url: URL) => Reply)>) 
     "user.get": { status: 200, body: { organizationId: "org-1", role: "owner" } },
     "settings.isCloud": fixtureReply("settings.isCloud"),
     "settings.getWebServerSettings": { status: 200, body: { id: "instance-1" } },
-    "settings.getDokployVersion": { status: 200, body: "v0.32.1" },
+    "settings.getDokployVersion": { status: 200, body: "v0.32.3" },
     ...routes,
   });
 

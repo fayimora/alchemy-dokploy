@@ -9,7 +9,7 @@ export { lost, type Intercept };
 
 // A Dokploy instance that keeps schedules, and the applications, Compose
 // services and databases they run in, in memory, and answers as Dokploy
-// v0.32.1 does (`probes/fixtures/compose/schedules/`,
+// v0.32.3 does (`probes/fixtures/compose/schedules/`,
 // `routers/schedule.ts`, `services/schedule.ts`). Like Dokploy's process, it keeps a job for each
 // enabled row: a create registers one only for an enabled row, an update
 // cancels the row's job and registers it again while enabled, and a

@@ -210,7 +210,7 @@ describe.each(ENGINES)("$engine destroy", ({ engine, suite, declare }) => {
       });
       expect(fake.writes()).not.toContain(`${engine}.remove`);
       delete fake.intercepts["schedule.list"];
-      fake.state.version = "v0.32.1";
+      fake.state.version = "v0.32.3";
       yield* stack.destroy();
     }),
   );

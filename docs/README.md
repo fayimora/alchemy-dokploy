@@ -2,11 +2,11 @@
 
 ## Dokploy version
 
-This version of the provider supports Dokploy v0.32.1 only. The [table in the README](../README.md#status) lists the Dokploy release for each provider version. On another release, every write fails with [`UnsupportedDokployVersion`](reference/errors.md#credential-and-target-errors).
+This version of the provider supports Dokploy v0.32.3 only. The [table in the README](../README.md#status) lists the Dokploy release for each provider version. On another release, every write fails with [`UnsupportedDokployVersion`](reference/errors.md#credential-and-target-errors).
 
 The live test suite passed on v0.32.1. So did an upgrade of a stack from provider v0.1.1 on Dokploy v0.31.4: the new provider planned no change, and the containers kept running. The tests on a real remote server also passed on v0.32.1. The API probes that these pages cite, remote ones included, ran on v0.31.4.
 
-## Upgrade to Dokploy v0.32.1
+## Upgrade to Dokploy v0.32.3
 
 These steps are for a stack that you deployed with provider v0.1.1 on Dokploy v0.31.4. Each provider version refuses to write to the other's release, so upgrade the panel and the provider together. Keep your state: the new provider uses it as it is, and an unchanged stack plans no change.
 
@@ -22,8 +22,8 @@ Do these with provider v0.1.1:
 
 ### Upgrade
 
-1. Upgrade the panel to v0.32.1.
-2. Upgrade the provider to the version for v0.32.1.
+1. Upgrade the panel to v0.32.3.
+2. Upgrade the provider to 0.2.
 3. Run `pnpm exec alchemy plan`, read the plan, and deploy.
 
 ### After the upgrade
@@ -33,6 +33,7 @@ Do these with provider v0.1.1:
 - **Previews.** Applications from before the upgrade share their volumes with their previews. Turn on [isolated volumes](reference/preview-actions.md#your-data) before you deploy a preview of one.
 - **Organizations.** Only the instance owner's API key can [create an organization](reference/resources/organization.md).
 - **Remote Compose services.** Each deploy logs the remote server in to [every registry saved in the organization](reference/resources/compose.md#remote-servers).
+- **Remote Compose directories.** Destroying a Compose on a remote server now leaves [its directory](reference/resources/compose.md#remote-destroy) there, without the files that the provider deployed.
 - **Local monitoring.** Dokploy runs a new agent in place of the old service once someone sets up monitoring again. The [lookup](reference/resources/monitoring-configuration.md) no longer returns `port` or `containerRefreshRate`.
 - **Resource limit profiles.** The provider does not support them. See [Limitations](reference/limitations.md#applications).
 

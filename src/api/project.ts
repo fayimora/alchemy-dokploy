@@ -169,7 +169,7 @@ export const update = ({
     mutation("project.update", ProjectRow, missing(input.projectId)),
   );
 
-/** Remove a project with everything in it. */
+/** Remove a project and its environments. Dokploy refuses one that still holds services. */
 export const remove = (projectId: string) =>
   DokployProject.deleteProject({ projectId }).pipe(
     mutation("project.remove", ProjectRow, missing(projectId)),

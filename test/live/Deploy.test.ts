@@ -289,7 +289,6 @@ test.provider(
           buildType: "dockerfile",
           createEnvFile: false,
         });
-        // The overwrite of our row with the commit follows the final status.
         const git = { timeout: "8 minutes", settle: "10 seconds" } as const;
         const image = `${appName}:latest`;
         const first = yield* deploy(application, image, git);

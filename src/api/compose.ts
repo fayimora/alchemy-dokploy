@@ -173,8 +173,10 @@ export const deploy = (input: {
   );
 
 /**
- * Delete the row, then take the project down and remove its directory.
- * Named volumes are always kept: `deleteVolumes` is never set. Dokploy
+ * Delete the row, then take the project down and remove its files.
+ * Named volumes are always kept: `deleteVolumes` is never set. On a remote
+ * server that also keeps the project's directory, all but its `code`
+ * folder (`services/compose.ts` `removeCompose`, v0.32.3). Dokploy
  * swallows every cleanup error and answers the row as it was before the
  * delete, env included (`compose/remove/compose.delete.dc-keep.json`), so
  * nothing of the answer is kept and it proves nothing about the server.

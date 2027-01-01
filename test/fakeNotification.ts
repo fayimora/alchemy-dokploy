@@ -7,7 +7,7 @@ import { intercepted, ok, recordingDokploy, type Route } from "./recordingDokplo
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps notifications and their channel rows in
-// memory, and answers as Dokploy v0.32.1 does
+// memory, and answers as Dokploy v0.32.3 does
 // (`probes/fixtures/deps-b/channels/`, `routers/notification.ts`,
 // `services/notification.ts`). Every read nests the channel with its
 // secrets; seeded rows carry {@link NOTIFY_CANARY} there. Creates and
@@ -163,7 +163,7 @@ export const fakeNotification = (routes: Record<string, Route> = {}) => {
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
     ...services.routes,
-    "settings.getDokployVersion": () => ok("v0.32.1"),
+    "settings.getDokployVersion": () => ok("v0.32.3"),
     ...Object.fromEntries(
       CHANNEL_TYPES.flatMap((type) => [
         [`notification.create${capitalized(type)}`, create(type)],

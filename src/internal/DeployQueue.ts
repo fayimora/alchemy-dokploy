@@ -6,9 +6,10 @@ import type { RequestFailed } from "../api/errors.ts";
 // before the job starts, and the job makes its deployment row when it
 // starts. This module finds and follows one deploy's job and row for any
 // workload whose jobs name it in one `data` field. The job and row carry the
-// title we send; a Git build overwrites the row's title when it ends, so a
-// row stays ours by id once it was seen with our title. What the deploy left
-// running is the workload's to check once our row is `done`.
+// title we send; a Git build overwrites the row's title right before its
+// final status, so a row stays ours by id once it was seen with our title.
+// What the deploy left running is the workload's to check once our row is
+// `done`.
 
 /** How often the waiter reads Dokploy. */
 export const POLL_INTERVAL = Duration.seconds(1);
@@ -170,7 +171,7 @@ export interface QueuePolicy {
 
 /** What the correlation carries from one poll to the next. Times are monotonic nanoseconds. */
 export interface QueueMemory {
-  /** Our row, once it was seen with our title; Git builds change the title when they end. */
+  /** Our row, once it was seen with our title; Git builds change the title before they end. */
   readonly ownRowId: string | undefined;
   readonly rowSeenAt: bigint | undefined;
   /** Consecutive polls that saw neither our job nor our row, and when the first was. */

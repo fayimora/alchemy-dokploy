@@ -6,7 +6,7 @@
 #
 # The firewall lets a connection that is already open go on, and Dokploy keeps
 # its own open for the next command (packages/server/src/utils/process/sshPool.ts,
-# v0.32.1), so a block also closes the panel's.
+# v0.32.3), so a block also closes the panel's.
 #
 #   infra/remote-block.sh block    # remove the panel's rule
 #   infra/remote-block.sh restore  # put it back (infra/remote-up.sh does too)

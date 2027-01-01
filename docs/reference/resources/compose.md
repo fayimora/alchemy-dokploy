@@ -283,9 +283,9 @@ Dokploy answers a delete even when it cannot reach the remote server, and leaves
 
 If the remote row takes its file from Git, destroy fails with `ComposeUnsupported` (field `sourceType`). Such a project runs the file from the checkout, not the file that the provider checked.
 
-In Dokploy v0.31.4, deleting a remote Compose also runs `rm -rf /etc/dokploy/compose/<appName>` on the Dokploy server. The delete procedure in `apps/dokploy/server/api/routers/compose.ts:272` calls `removeComposeDirectory` without the server id. See `packages/server/src/utils/filesystem/directory.ts:66-80`.
+Deleting a remote Compose also runs `rm -rf /etc/dokploy/compose/<appName>` on the Dokploy server. The delete procedure in `apps/dokploy/server/api/routers/compose.ts:272` calls `removeComposeDirectory` without the server id. See `packages/server/src/utils/filesystem/directory.ts:66-80`.
 
-Dokploy removes the project directory on the remote server with `removeCompose`. See `packages/server/src/services/compose.ts:442-470`. The provider relies on neither directory removal.
+On the remote server, Dokploy removes only the `code` folder of the project directory, which holds the Compose file and its `.env`. It leaves the directory and anything else in it. See `removeCompose` in `packages/server/src/services/compose.ts`. The provider relies on neither removal.
 
 Dokploy gives each new project name a suffix of six random characters and never changes the name. The directory for a remote project normally does not exist on the Dokploy server. The database does not require a unique project name or rule out `..`. The provider sends the delete only if the row's `appName` matches state and ends in a hyphen followed by six lowercase letters or digits. Otherwise destroy fails with `ComposeOwnershipChanged` (reason `appName`) and deletes nothing.
 

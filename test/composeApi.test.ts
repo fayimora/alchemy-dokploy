@@ -142,7 +142,6 @@ describe("one", () => {
             autoDeploy: null,
             serviceNetworks: null,
             domains: [],
-            deployments: [],
           });
         }),
         ComposeApi.one("KhfRtPX6M06NMzDAsZCj3"),

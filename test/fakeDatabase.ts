@@ -16,7 +16,7 @@ import {
 export { lost, type Intercept };
 
 // A Dokploy instance that keeps the database rows of one engine and their
-// Swarm services in memory and answers as Dokploy v0.32.1 does
+// Swarm services in memory and answers as Dokploy v0.32.3 does
 // (`probes/fixtures/databases/`): create adds the data mount row, deploy
 // builds the service from the row the way the engine's builder in
 // `utils/databases/` does, and every request is recorded. As probed for
@@ -258,7 +258,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   /**
    * Remote servers by id. A Docker read with a `serverId` asks that
    * server's Docker, one without asks the Dokploy host's, as Dokploy
-   * v0.32.1 does (`services/docker.ts`, `routers/cluster.ts`). A server
+   * v0.32.3 does (`services/docker.ts`, `routers/cluster.ts`). A server
    * that cannot be reached answers every CLI read empty and
    * `cluster.getNodes` with a 500 (`remote/main/*.cut-one.json`).
    */
@@ -274,7 +274,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     tasks: 0,
     suffix: "x1y2z3",
     /** The release `settings.getDokployVersion` answers. */
-    version: "v0.32.1",
+    version: "v0.32.3",
   });
   const state = initialState();
   /** Services whose newest task starts after this many more task listings. */

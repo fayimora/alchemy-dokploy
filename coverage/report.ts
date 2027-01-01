@@ -21,7 +21,7 @@ const HEADER = [
 ];
 const STATUSES = ["missing", "implemented", "tested", "deferred"] as const;
 const CATEGORIES = ["resource-lifecycle", "action", "binding", "internal", "out-of-scope"];
-const EXPECTED_ROWS = 664;
+const EXPECTED_ROWS = 667;
 
 type Status = (typeof STATUSES)[number];
 type Counts = Record<Status, number>;
