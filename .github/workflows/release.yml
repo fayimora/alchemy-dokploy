@@ -80,13 +80,15 @@ jobs:
           set -euo pipefail
           pnpm pack --pack-destination dist
           tarball="dist/alchemy-dokploy-$VERSION.tgz"
-          tar tzf "$tarball" | grep -qx package/LICENSE
+          # Listed to a file: `grep -q` stops reading at a match, which fails a tar that still writes.
+          tar tzf "$tarball" > "$RUNNER_TEMP/files"
+          grep -qx package/LICENSE "$RUNNER_TEMP/files"
           tar xzOf "$tarball" package/package.json | node -e '
             const p = JSON.parse(require("fs").readFileSync(0, "utf8"));
             if (p.version !== process.env.VERSION) throw new Error("packed version " + p.version);
             if (p.exports["."].default !== "./lib/index.js") throw new Error("exports do not point at lib/");
           '
-          tar tzf "$tarball" | grep -qx package/lib/index.js
+          grep -qx package/lib/index.js "$RUNNER_TEMP/files"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
