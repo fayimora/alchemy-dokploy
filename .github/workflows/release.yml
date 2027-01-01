@@ -135,6 +135,8 @@ jobs:
           DIST_TAG: ${{ needs.pack.outputs.prerelease == 'true' && 'next' || 'latest' }}
         run: |
           set -uo pipefail
+          # GitHub runs the step with -e, which would end it before the output of a failed publish is printed.
+          set +e
           if [ -n "$(pnpm view "alchemy-dokploy@$VERSION" version 2>/dev/null)" ]; then
             echo "npm already has alchemy-dokploy@$VERSION. Skipping the publish."
             exit 0
