@@ -48,9 +48,9 @@ export interface DefaultEnvironmentProps {
 
 export interface ProjectProps {
   /**
-   * Project name. Dokploy does not require names to be unique. Changing it
-   * renames the project in place. Defaults to a name generated from the
-   * stack, logical id and stage.
+   * Project name, which Dokploy stores without spaces around it. Dokploy does
+   * not require names to be unique. Changing it renames the project in place.
+   * Defaults to a name generated from the stack, logical id and stage.
    */
   name?: string;
   /** Left as it is in Dokploy when omitted. */
@@ -624,7 +624,7 @@ export const ProjectProvider = () =>
       const defaultEnv = (yield* prepareEnv(props.defaultEnvironment?.env))?.revision;
       const description = props.defaultEnvironment?.description;
       const changed =
-        (props.name !== undefined && props.name !== output.name) ||
+        (props.name !== undefined && props.name.trim() !== output.name) ||
         (props.description !== undefined && props.description !== output.description) ||
         (env !== undefined && env !== output.envRevision) ||
         (defaultEnv !== undefined && defaultEnv !== output.defaultEnvironmentEnvRevision) ||
@@ -804,7 +804,7 @@ export const ProjectProvider = () =>
         if (props.projectId !== undefined) {
           return yield* new ProjectApi.ProjectNotFound({ projectId: props.projectId });
         }
-        const name = props.name ?? (yield* createPhysicalName({ id, instanceId }));
+        const name = props.name?.trim() ?? (yield* createPhysicalName({ id, instanceId }));
         yield* target.assertWritable;
         const created = yield* ProjectApi.create({
           name,
@@ -852,7 +852,7 @@ export const ProjectProvider = () =>
       const adopted = output?.adopted ?? false;
       const marker = yield* ensureMarker(live, owner, adopted ? "adopted" : "created");
 
-      const name = props.name ?? output?.name ?? live.name;
+      const name = props.name?.trim() ?? output?.name ?? live.name;
       const projectChange = {
         ...(live.name === name ? {} : { name }),
         ...(props.description === undefined || props.description === live.description

@@ -30,6 +30,42 @@ const deleting = {
   downstream: [],
 };
 
+describe("Project diff", () => {
+  it.effect("plans no update for a name Dokploy stored without the spaces around it", () =>
+    Effect.gen(function* () {
+      const fake = instance({
+        "project.one": {
+          status: 200,
+          body: {
+            projectId: "p1",
+            name: "app",
+            description: null,
+            organizationId: "org-1",
+            env: "",
+            environments: [],
+            projectTags: [],
+          },
+        },
+      });
+      const plan = (name: string) =>
+        Effect.flatMap(providerOf<Project>("Dokploy.Project"), (provider) =>
+          provider.diff!({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: {},
+            news: { name },
+            output,
+            oldBindings: [],
+            newBindings: [],
+          }),
+        ).pipe(provide(fake));
+      expect(yield* plan(" app ")).toBeUndefined();
+      expect(yield* plan("other")).toEqual({ action: "update" });
+    }),
+  );
+});
+
 describe("Project reconcile", () => {
   it.effect("makes no new project for a resumed destroy whose project is gone", () =>
     Effect.gen(function* () {
