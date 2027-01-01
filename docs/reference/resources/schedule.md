@@ -127,7 +127,7 @@ Dokploy v0.31.4 accepted a `serverId` on a schedule in a workload. Dokploy v0.32
 
 The provider never sets the override. A row that names its own server fails every write or delete with `ScheduleServerOverridden`, including destroy. The error names the server, and the provider sends nothing. Dokploy v0.32.0 does not let an update change the field. Delete the schedule in the dashboard, which also removes its log folder on that server. The next deploy makes the schedule again.
 
-These checks follow the Dokploy v0.31.4 source. The tests for the checks run against a fake. The live test in `test/live/remote/Schedule.test.ts` passed on a real remote server with Dokploy v0.32.1: a schedule ran in an application's container on the server.
+These checks follow the Dokploy v0.31.4 source. The tests for the checks run against a fake. The live test in `test/live/remote/Schedule.test.ts` passed on a real remote server with Dokploy v0.32.3: a schedule ran in an application's container on the server.
 
 ## Drift
 

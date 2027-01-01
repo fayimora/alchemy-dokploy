@@ -84,7 +84,7 @@ On a remote server, Dokploy runs the dump and upload over SSH in that server's h
 
 On the first deploy, the provider records the node only after it finds the database's Swarm service with the database's own id. Otherwise the provider returns `BackupDatabaseUnplaced` before sending the create. The database row alone cannot show that a server registration still points at the database's machine.
 
-The placement checks follow Dokploy v0.31.4's source and the remote probes. The tests for those checks use a fake. The live test in `test/live/remote/Backup.test.ts` passed on a real remote server with Dokploy v0.32.1: it backed up a Postgres on the server.
+The placement checks follow Dokploy v0.31.4's source and the remote probes. The tests for those checks use a fake. The live test in `test/live/remote/Backup.test.ts` passed on a real remote server with Dokploy v0.32.3: it backed up a Postgres on the server.
 
 ### Moving a database or its server
 

@@ -119,7 +119,7 @@ Dokploy opens a new connection to the server's address for each read. The provid
 
 Otherwise the read fails with `NetworkReadUnframed`. State keeps the network or the create's record. An unreachable server fails deploy or destroy. Only a reply from Docker that the row's name has no network makes the Docker inspect read as gone.
 
-These checks follow the Dokploy v0.31.4 source. The tests for the checks run against a fake. The live test in `test/live/remote/Network.test.ts` passed on a real remote server with Dokploy v0.32.1: a network with the same name on the Dokploy server stayed separate.
+These checks follow the Dokploy v0.31.4 source. The tests for the checks run against a fake. The live test in `test/live/remote/Network.test.ts` passed on a real remote server with Dokploy v0.32.3: a network with the same name on the Dokploy server stayed separate.
 
 ## Drift
 

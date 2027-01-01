@@ -177,7 +177,7 @@ If state still holds the Compose and the server now reports a different node, th
 
 If a retry finds no Compose from an earlier intent on the declared server, the provider treats that attempt as having created nothing. The retry sends the create to the machine that the server's registration names now. The provider notes that it replaced the intent if the engine has not already cleared the intent from state.
 
-These checks follow the Dokploy v0.31.4 source and the remote probes. The tests for the checks run against a fake. The live tests in `test/live/remote/Compose.test.ts` passed on a real remote server with Dokploy v0.32.1. They deploy, update, and destroy a raw Compose, and fail a destroy while Dokploy cannot reach the server.
+These checks follow the Dokploy v0.31.4 source and the remote probes. The tests for the checks run against a fake. The live tests in `test/live/remote/Compose.test.ts` passed on a real remote server with Dokploy v0.32.3. They deploy, update, and destroy a raw Compose, and fail a destroy while Dokploy cannot reach the server.
 
 ## Networks on another server
 

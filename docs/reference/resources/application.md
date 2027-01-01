@@ -163,7 +163,7 @@ The provider rechecks the Swarm right before an adoption label, each write, and 
 
 The dashboard can move an application to another server without changing its id. The provider checks the server before a write, deploy, delete, adoption label removal, or state write. If the server differs from the one declared or recorded, the provider fails with `ApplicationNotOnServer` before making the change. This check also applies during adoption and destroy.
 
-The checks follow Dokploy v0.31.4's source, and most of their tests use a fake. The live tests in `test/live/remote/Application.test.ts` passed on a real remote server with Dokploy v0.32.1.
+The checks follow Dokploy v0.31.4's source, and most of their tests use a fake. The live tests in `test/live/remote/Application.test.ts` passed on a real remote server with Dokploy v0.32.3.
 
 ## Writes
 
